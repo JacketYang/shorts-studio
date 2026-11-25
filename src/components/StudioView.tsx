@@ -17,6 +17,13 @@ import type { StudioState } from '../types/ui';
 import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
 import { clampTempoScale } from '../workbench/engine/presets';
 import { buildScene } from '../workbench/scenes';
+import {
+  arenaLabel,
+  describeSpecPublishStage,
+  formatUtc8DateTime,
+  mechanicLabel,
+  shortCode,
+} from '../lib/studio-display';
 import { CreativeAudioTuner } from './CreativeAudioTuner';
 import { SimulationPlayer } from './SimulationPlayer';
 
@@ -84,6 +91,8 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
   const [dirty, setDirty] = useState(false);
   const [savingCreative, setSavingCreative] = useState(false);
   const [creativeNotice, setCreativeNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
+  const [renderActionMsg, setRenderActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const selectedRender =
     state.renders.find((r) => r.id === selectedRenderId) ?? state.renders[0] ?? null;
@@ -287,33 +296,47 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
 
   const handleRetryRender = async (renderId: string) => {
     setBusy(true);
+    setRenderActionMsg(null);
     try {
       const res = await fetch(`/api/renders/${renderId}/retry`, { method: 'POST' });
       const data = await res.json();
+      if (!res.ok) {
+        setRenderActionMsg({ ok: false, text: data.error ?? '重新渲染失败' });
+        return;
+      }
       await onRefresh();
       if (data.render?.id) setSelectedRenderId(data.render.id);
+      setRenderActionMsg({ ok: true, text: `已重新生成确定性仿真 (${shortCode('渲染', data.render?.id ?? renderId)})` });
+    } catch (err) {
+      setRenderActionMsg({ ok: false, text: err instanceof Error ? err.message : '重新渲染失败' });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDeleteRender = async (renderId: string, title: string) => {
-    const ok = window.confirm(
-      `确定删除这条渲染记录？\n\n「${title}」\n\n将同时删除磁盘上的 MP4 与缓存文件，创意本身保留。`
-    );
-    if (!ok) return;
+  const confirmDeleteRender = async () => {
+    if (!deleteConfirm) return;
+    const { id: renderId } = deleteConfirm;
     setBusy(true);
+    setRenderActionMsg(null);
     try {
       const res = await fetch(`/api/renders/${renderId}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) {
-        window.alert(data.error ?? '删除失败');
+        setRenderActionMsg({ ok: false, text: data.error ?? '删除渲染失败' });
       } else {
         const mb = ((data.freedBytes ?? 0) / 1048576).toFixed(1);
-        window.alert(`已删除渲染记录，清理 ${data.deletedFiles ?? 0} 个文件（释放 ${mb} MB）`);
+        setRenderActionMsg({
+          ok: true,
+          text: `已删除渲染记录 ${shortCode('渲染', renderId)}，清理 ${data.deletedFiles ?? 0} 个文件（释放 ${mb} MB）`,
+        });
         if (selectedRenderId === renderId) setSelectedRenderId('');
         await onRefresh();
       }
+      setDeleteConfirm(null);
+    } catch (err) {
+      setRenderActionMsg({ ok: false, text: err instanceof Error ? err.message : '删除渲染失败' });
+      setDeleteConfirm(null);
     } finally {
       setBusy(false);
     }
@@ -330,6 +353,8 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
       } else {
         await onRefresh();
       }
+    } catch (err) {
+      setQaError(err instanceof Error ? err.message : '视觉抽检请求失败');
     } finally {
       setBusy(false);
     }
@@ -361,6 +386,8 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
         setCompMsg(`合集「${data.compilation.title}」已生成 (${data.compilation.duration_sec}s)，可下载 MP4 并复制章节。`);
         await onRefresh();
       }
+    } catch (err) {
+      setCompMsg(err instanceof Error ? err.message : '生成合集请求失败');
     } finally {
       setBusy(false);
     }
@@ -386,10 +413,22 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
             <p className="mt-1 text-xs text-slate-500">
               相同 Spec + 种子 + 模板版本输出完全一致的仿真哈希与音画事件；右侧支持随时微调节奏/曲目/音色。
             </p>
+            {renderActionMsg && (
+              <div
+                className={`mt-3 rounded border px-3 py-2 text-xs font-medium ${
+                  renderActionMsg.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {renderActionMsg.text}
+              </div>
+            )}
             <div className="mt-3 divide-y divide-slate-100">
               {state.renders.map((rnd) => {
                 const spec = state.specs.find((s) => s.id === rnd.spec_id);
                 const isSelected = selectedRender?.id === rnd.id;
+                const stage = spec ? describeSpecPublishStage(spec, state.videos, state.remote_videos) : null;
                 return (
                   <div
                     key={rnd.id}
@@ -402,11 +441,36 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
                       onClick={() => setSelectedRenderId(rnd.id)}
                       className="min-w-0 flex-1 text-left"
                     >
+                      <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                        <span
+                          title={rnd.id}
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                        >
+                          {shortCode('渲染', rnd.id)}
+                        </span>
+                        {spec && (
+                          <span
+                            title={spec.id}
+                            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                          >
+                            {shortCode('规格', spec.id)}
+                          </span>
+                        )}
+                        {stage && (
+                          <span
+                            title={stage.detail}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${stage.toneClass}`}
+                          >
+                            {stage.label}
+                          </span>
+                        )}
+                      </div>
                       <div className="truncate text-sm font-medium text-slate-900">
                         {spec?.spec.publish.title ?? rnd.spec_id}
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                        {rnd.workbench_meta ? `工坊:${rnd.workbench_meta.engine}` : rnd.worker} · sim:{rnd.sim_hash.slice(0, 10)} · 差异度 {rnd.novelty.score}/100
+                        {rnd.workbench_meta ? `工坊:${rnd.workbench_meta.engine}` : rnd.worker} · 差异度 {rnd.novelty.score}/100
+                        {rnd.ended_at ? ` · ${formatUtc8DateTime(rnd.ended_at)}` : ''}
                         {rnd.workbench_meta && (
                           <span className={rnd.media_ready ? ' text-emerald-700' : ' text-amber-700'}>
                             {' · '}
@@ -438,7 +502,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => handleRetryRender(rnd.id)}
+                        onClick={() => void handleRetryRender(rnd.id)}
                         aria-label={`重新渲染 ${rnd.id}`}
                         className="rounded border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
                       >
@@ -448,7 +512,10 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
                         type="button"
                         disabled={busy}
                         onClick={() =>
-                          handleDeleteRender(rnd.id, spec?.spec.publish.title ?? rnd.spec_id)
+                          setDeleteConfirm({
+                            id: rnd.id,
+                            title: spec?.spec.publish.title ?? rnd.spec_id,
+                          })
                         }
                         aria-label={`删除渲染 ${rnd.id}`}
                         title="删除渲染记录与磁盘文件"
@@ -540,10 +607,35 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span
+                      title={selectedRender.id}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                    >
+                      {shortCode('渲染', selectedRender.id)}
+                    </span>
+                    <span
+                      title={selectedSpec.id}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                    >
+                      {shortCode('规格', selectedSpec.id)}
+                    </span>
+                    {(() => {
+                      const stage = describeSpecPublishStage(selectedSpec, state.videos, state.remote_videos);
+                      return (
+                        <span
+                          title={stage.detail}
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${stage.toneClass}`}
+                        >
+                          {stage.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <h2 className="text-base font-semibold text-slate-900">{liveSpecForPlayer.publish.title}</h2>
                   <div className="mt-1 font-mono text-xs text-slate-500">
-                    {selectedSpec.spec.axes.mechanic} · {selectedSpec.spec.axes.arena} · seed {liveSpecForPlayer.scene.seed} ·
-                    SHA {selectedRender.file_sha256.slice(0, 12)}
+                    {mechanicLabel(selectedSpec.spec.axes.mechanic)} · {arenaLabel(selectedSpec.spec.axes.arena)} · 种子 {liveSpecForPlayer.scene.seed} ·
+                    校验 {selectedRender.file_sha256.slice(0, 12)}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -805,8 +897,19 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
             {state.compilations.slice(0, 3).map((cmp) => (
               <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium text-slate-900">
-                    {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      title={cmp.id}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                    >
+                      {shortCode('合集', cmp.id)}
+                    </span>
+                    <span className="font-medium text-slate-900">
+                      {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {formatUtc8DateTime(cmp.created_at)}
+                    </span>
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
                     {cmp.chapters.map((c) => `${c.timecode} ${c.title}`).join(' | ')}
@@ -834,6 +937,46 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
           </div>
         )}
       </div>
+
+      {deleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="studio-delete-dialog-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div>
+              <h3 id="studio-delete-dialog-title" className="text-sm font-semibold text-slate-900">
+                确认删除渲染记录？
+              </h3>
+              <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                将删除「<span className="font-medium text-slate-900">{deleteConfirm.title}</span>」对应的渲染记录（
+                <span className="font-mono">{shortCode('渲染', deleteConfirm.id)}</span>
+                ）及磁盘上的 MP4 与缓存文件；创意库里的 Spec 本身保留。
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDeleteConfirm(null)}
+                className="rounded border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void confirmDeleteRender()}
+                className="rounded bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {busy ? '删除中…' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

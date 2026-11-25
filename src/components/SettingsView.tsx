@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, Bot, CheckCircle2, Copy, Database, KeyRound, RefreshCw, Server, Unlink, XCircle } from 'lucide-react';
+import { Activity, Bot, CheckCircle2, Copy, Database, KeyRound, RefreshCw, Unlink } from 'lucide-react';
 import type { StorageDriver, StorageStatusSummary } from '../domain/types';
+import {
+  aiProviderLabel,
+  aiPurposeLabel,
+  formatUtc8DateTime,
+  jobStatusLabel,
+  jobTypeLabel,
+  shortCode,
+} from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { AiSettingsCard } from './settings/AiSettingsCard';
 import { SecretsCard } from './settings/SecretsCard';
@@ -83,6 +91,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
       if (!popup) {
         setOauthMsg('浏览器拦截了弹窗，请允许当前站点弹出窗口后重试。');
       }
+    } catch (err) {
+      setOauthMsg(err instanceof Error ? `获取授权链接失败：${err.message}` : '获取授权链接失败');
     } finally {
       setBusy(false);
     }
@@ -93,10 +103,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
     setOauthMsg(null);
     try {
       const res = await fetch(`/api/channels/${state.channel.id}/disconnect`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setOauthMsg('已断开当前频道 OAuth 授权并清除凭据。');
         await onRefresh();
+      } else {
+        setOauthMsg(data.error ?? '断开 OAuth 授权失败');
       }
+    } catch (err) {
+      setOauthMsg(err instanceof Error ? `断开授权失败：${err.message}` : '断开 OAuth 授权失败');
     } finally {
       setBusy(false);
     }
@@ -114,16 +129,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
 
   const handleTriggerCronTick = async () => {
     setBusy(true);
+    setSaveMsg(null);
     try {
       const res = await fetch('/api/cron/tick', { method: 'POST' });
       const data = await res.json();
+      if (!res.ok) {
+        setSaveMsg(data.error ?? '运行后台 Tick 失败');
+        return;
+      }
       setSaveMsg(
-        `Tick 完成：处理任务 ${data.processedJobs ?? 0} 条 · L1 过审 ${data.l1AutoApproved ?? 0} 条 · 清理缓存 ${data.cacheCleaned ?? 0} 个${
+        `后台检查完成：处理任务 ${data.processedJobs ?? 0} 条 · L1 过审 ${data.l1AutoApproved ?? 0} 条 · 清理缓存 ${data.cacheCleaned ?? 0} 个${
           data.lowPoolChannels?.length ? ` · 低水位告警: ${data.lowPoolChannels.join(', ')}` : ''
         }`
       );
       await onRefresh();
       await refreshStorageStatus();
+    } catch (err) {
+      setSaveMsg(err instanceof Error ? `运行后台 Tick 异常：${err.message}` : '运行后台 Tick 失败');
     } finally {
       setBusy(false);
     }
@@ -186,7 +208,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
       <div className="flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
         {([
           { id: 'channels', label: '频道与授权', icon: KeyRound, badge: state.channel.oauth_connected ? '已连接' : null },
-          { id: 'ai', label: 'AI 与凭据', icon: Bot, badge: configuredSecretCount ? `${configuredSecretCount} 项` : null },
+          {
+            id: 'ai',
+            label: 'AI 与凭据',
+            icon: Bot,
+            badge: `${aiProviderLabel(state.ai_config.provider).split(' ')[0]} · ${configuredSecretCount} 项`,
+          },
           { id: 'storage', label: '存储与数据库', icon: Database, badge: null },
           { id: 'ops', label: '运行监控', icon: Activity, badge: null },
         ] as const).map((tab) => {
@@ -204,7 +231,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
               <Icon className="h-3.5 w-3.5" />
               {tab.label}
               {tab.badge ? (
-                <span className={`rounded px-1 py-px font-mono text-[10px] ${active ? 'bg-slate-100 text-slate-600' : 'bg-slate-200/70 text-slate-600'}`}>
+                <span className={`rounded px-1.5 py-px font-mono text-[10px] ${active ? 'bg-slate-100 text-slate-700' : 'bg-slate-200/70 text-slate-600'}`}>
                   {tab.badge}
                 </span>
               ) : null}
@@ -345,6 +372,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
                 <AiSettingsCard
                   aiConfig={state.ai_config}
                   defaultAiConfig={state.default_ai_config}
+                  secrets={state.secrets ?? []}
                   busy={busy}
                   setBusy={setBusy}
                   onRefresh={onRefresh}
@@ -371,6 +399,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
 
       {activeSection === 'ops' && (
         <div className="space-y-6">
+          {saveMsg && (
+            <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-800">
+              {saveMsg}
+            </div>
+          )}
                 {/* Ops Monitor: Background Jobs & AI Cost Ledger */}
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                   <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
@@ -386,23 +419,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
                         className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                       >
                         <RefreshCw className="h-3 w-3" />
-                        手动运行 Tick
+                        手动运行巡检
                       </button>
                     </div>
                     <div className="divide-y divide-slate-100 text-xs">
                       {state.jobs.slice(0, 6).map((j) => (
-                        <div key={j.id} className="flex items-center justify-between py-2">
-                          <div>
-                            <div className="font-mono font-medium text-slate-900">
-                              {j.type} · {j.status}
+                        <div key={j.id} className="flex items-center justify-between gap-3 py-2">
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900">
+                              <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                {shortCode('任务', j.id)}
+                              </span>
+                              {jobTypeLabel(j.type)} · {jobStatusLabel(j.status)}
                             </div>
-                            <div className="font-mono text-slate-500">{j.idempotency_key}</div>
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
+                              执行时间 {formatUtc8DateTime(j.run_at)} (UTC+8)
+                            </div>
                           </div>
-                          <span className="font-mono text-slate-500 tabular-nums">
+                          <span className="font-mono text-slate-500 tabular-nums shrink-0">
                             {j.attempts}/{j.max_attempts} 次
                           </span>
                         </div>
                       ))}
+                      {state.jobs.length === 0 && (
+                        <div className="py-6 text-center text-slate-500">当前暂无后台队列任务。</div>
+                      )}
                     </div>
                   </div>
 
@@ -415,11 +456,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
                     </div>
                     <div className="divide-y divide-slate-100 text-xs">
                       {state.ai_calls.slice(0, 6).map((a) => (
-                        <div key={a.id} className="flex items-center justify-between py-2">
-                          <div className="font-mono text-slate-700">
-                            {a.purpose} · {a.model}
+                        <div key={a.id} className="flex items-center justify-between gap-3 py-2">
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-800 truncate">
+                              <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                {shortCode('调用', a.id)}
+                              </span>
+                              {aiPurposeLabel(a.purpose)} · <span className="font-mono text-[11px] text-slate-500">{a.model}</span>
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                              {formatUtc8DateTime(a.created_at)} (UTC+8)
+                            </div>
                           </div>
-                          <div className="font-mono text-slate-900 tabular-nums">
+                          <div className="font-mono text-slate-900 tabular-nums shrink-0">
                             {a.tokens_in + a.tokens_out} tok · ${a.cost_usd.toFixed(5)}
                           </div>
                         </div>
@@ -430,8 +479,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
                     </div>
                   </div>
                 </div>
-
-
         </div>
       )}
 

@@ -1,28 +1,121 @@
 import { GoogleGenAI } from '@google/genai';
 import type { AiProviderConfig, AiProviderType, ThinkingLevel } from '../domain/types.ts';
 import { DEFAULT_AI_CONFIG, normalizeAiConfig } from './store.ts';
-import { resolveSecret } from './secrets.ts';
+import { resolveSecret, type SecretKey } from './secrets.ts';
 
 export const GEMINI_MODEL_T1 = 'gemini-4-hydrogen';
 
-export function resolveServerAiKey(provider: AiProviderType): string | null {
-  const validCustom = resolveSecret('custom_ai_api_key');
-  const validGemini = resolveSecret('gemini_api_key');
-  const validAnthropic = resolveSecret('anthropic_api_key');
-
+export function providerSecretMeta(provider: AiProviderType): {
+  secretKey: SecretKey;
+  envName: string;
+  label: string;
+  providerLabel: string;
+} {
   if (provider === 'anthropic') {
-    return validAnthropic ?? validCustom ?? validGemini;
+    return {
+      secretKey: 'anthropic_api_key',
+      envName: 'ANTHROPIC_API_KEY',
+      label: 'Anthropic Key',
+      providerLabel: 'Anthropic 原生协议',
+    };
   }
   if (provider === 'openai-compatible') {
-    return validCustom ?? validGemini ?? validAnthropic;
+    return {
+      secretKey: 'custom_ai_api_key',
+      envName: 'CUSTOM_AI_API_KEY',
+      label: 'OpenAI 兼容 Key',
+      providerLabel: 'OpenAI 兼容接口',
+    };
   }
-  return validGemini ?? validCustom;
+  return {
+    secretKey: 'gemini_api_key',
+    envName: 'GEMINI_API_KEY',
+    label: 'Gemini API Key',
+    providerLabel: 'Gemini 原生接口',
+  };
+}
+
+export function missingProviderKeyMessage(provider: AiProviderType): string {
+  const meta = providerSecretMeta(provider);
+  return `当前生效引擎为「${meta.providerLabel}」，未检测到对应的「${meta.label} (${meta.envName})」。请在「频道与设置 → AI 与凭据」填写对应 Key，或切换全站生效的 AI 引擎。`;
+}
+
+/**
+ * 严格按协议隔离密钥：绝不跨厂商混用 Key（防止同时配置 Gemini 与 OpenAI Key 时误拿 A 厂商 Key 调 B 厂商报错）。
+ */
+export function resolveServerAiKey(provider: AiProviderType): string | null {
+  const meta = providerSecretMeta(provider);
+  return resolveSecret(meta.secretKey);
+}
+
+/**
+ * 从模型输出中稳健提取 JSON（支持直接 JSON、代码块包裹、或前后带解释文字的 JSON 片段）。
+ */
+export function extractJsonPayload(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return trimmed;
+  try {
+    JSON.parse(trimmed);
+    return trimmed;
+  } catch {
+    // continue
+  }
+
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  if (fenceMatch) {
+    const inner = fenceMatch[1].trim();
+    try {
+      JSON.parse(inner);
+      return inner;
+    } catch {
+      // continue to balanced search inside fence or whole string
+    }
+  }
+
+  const scanSource = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  for (let start = 0; start < scanSource.length; start++) {
+    const open = scanSource[start];
+    if (open !== '{' && open !== '[') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < scanSource.length; i++) {
+      const ch = scanSource[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth === 0) {
+          const candidate = scanSource.slice(start, i + 1).trim();
+          try {
+            JSON.parse(candidate);
+            return candidate;
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
 export function stripJsonFence(text: string): string {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fenced ? fenced[1].trim() : trimmed;
+  return extractJsonPayload(text);
 }
 
 export function defaultModelForProvider(provider: AiProviderType): string {
@@ -91,6 +184,11 @@ export function buildThinkingCascade(
   ];
 }
 
+function formatProviderFailure(provider: AiProviderType, rawMsg: string): string {
+  const meta = providerSecretMeta(provider);
+  return `[当前生效引擎: ${meta.providerLabel} · 凭据: ${meta.label}] ${rawMsg}`;
+}
+
 export async function fetchAvailableAiModels(params: {
   provider: AiProviderType;
   base_url?: string;
@@ -98,13 +196,7 @@ export async function fetchAvailableAiModels(params: {
   const provider = params.provider;
   const apiKey = resolveServerAiKey(provider);
   if (!apiKey) {
-    throw new Error(
-      provider === 'anthropic'
-        ? '未检测到服务端 ANTHROPIC_API_KEY 或 CUSTOM_AI_API_KEY，无法从远端端口拉取模型列表。'
-        : provider === 'openai-compatible'
-          ? '未检测到服务端 CUSTOM_AI_API_KEY 或 GEMINI_API_KEY，无法拉取模型列表。'
-          : '未检测到服务端 GEMINI_API_KEY，无法拉取模型列表。'
-    );
+    throw new Error(missingProviderKeyMessage(provider));
   }
 
   const rawBase = (params.base_url ?? '').trim().replace(/\/+$/, '');
@@ -115,7 +207,7 @@ export async function fetchAvailableAiModels(params: {
     const res = await fetch(endpoint, { method: 'GET' });
     const data = (await res.json()) as { models?: Array<{ name?: string }>; error?: { message?: string } };
     if (!res.ok) {
-      throw new Error(data.error?.message || `获取 Gemini 模型失败 (HTTP ${res.status})`);
+      throw new Error(formatProviderFailure(provider, data.error?.message || `获取 Gemini 模型失败 (HTTP ${res.status})`));
     }
     const models = (data.models ?? [])
       .map((m) => String(m.name || '').replace(/^models\//, ''))
@@ -135,7 +227,7 @@ export async function fetchAvailableAiModels(params: {
     });
     const data = (await res.json()) as { data?: Array<{ id?: string }>; error?: { message?: string } };
     if (!res.ok) {
-      throw new Error(data.error?.message || `获取 Anthropic 模型失败 (HTTP ${res.status})`);
+      throw new Error(formatProviderFailure(provider, data.error?.message || `获取 Anthropic 模型失败 (HTTP ${res.status})`));
     }
     const models = (data.data ?? []).map((m) => String(m.id || '')).filter(Boolean);
     return { models: Array.from(new Set(models)), endpoint };
@@ -152,7 +244,7 @@ export async function fetchAvailableAiModels(params: {
   });
   const data = (await res.json()) as { data?: Array<{ id?: string }>; error?: { message?: string } };
   if (!res.ok) {
-    throw new Error(data.error?.message || `获取 OpenAI 兼容模型失败 (HTTP ${res.status})`);
+    throw new Error(formatProviderFailure(provider, data.error?.message || `获取 OpenAI 兼容模型失败 (HTTP ${res.status})`));
   }
   const models = (data.data ?? []).map((m) => String(m.id || '')).filter(Boolean);
   return { models: Array.from(new Set(models)), endpoint };
@@ -174,13 +266,7 @@ export async function callStructuredAi(params: {
   const cfg = normalizeAiConfig(params.aiConfig ?? DEFAULT_AI_CONFIG);
   const apiKey = resolveServerAiKey(cfg.provider);
   if (!apiKey) {
-    throw new Error(
-      cfg.provider === 'anthropic'
-        ? '未检测到服务端 ANTHROPIC_API_KEY 或 CUSTOM_AI_API_KEY，请在服务端 .env / Secrets 配置后调用 AI。'
-        : cfg.provider === 'openai-compatible'
-          ? '未检测到服务端 CUSTOM_AI_API_KEY 或 GEMINI_API_KEY，请在服务端 .env / Secrets 配置后调用 AI。'
-          : '未检测到服务端 GEMINI_API_KEY，请在服务端 .env / Secrets 配置后调用 AI。'
-    );
+    throw new Error(missingProviderKeyMessage(cfg.provider));
   }
 
   const activeModel = cfg.model.trim() || defaultModelForProvider(cfg.provider);
@@ -234,7 +320,7 @@ export async function callStructuredAi(params: {
       if (res.ok) {
         const textBlock = (data.content ?? []).find((b) => b.type === 'text' || typeof b.text === 'string');
         return {
-          text: stripJsonFence(textBlock?.text ?? (params.expectArray ? '[]' : '{}')),
+          text: extractJsonPayload(textBlock?.text ?? (params.expectArray ? '[]' : '{}')),
           tokensIn: data.usage?.input_tokens ?? 900,
           tokensOut: data.usage?.output_tokens ?? 600,
           model: activeModel,
@@ -246,7 +332,7 @@ export async function callStructuredAi(params: {
         break;
       }
     }
-    throw new Error(lastError);
+    throw new Error(formatProviderFailure(cfg.provider, lastError));
   }
 
   if (cfg.provider === 'openai-compatible') {
@@ -288,7 +374,7 @@ export async function callStructuredAi(params: {
       };
       if (res.ok) {
         return {
-          text: stripJsonFence(data.choices?.[0]?.message?.content ?? (params.expectArray ? '[]' : '{}')),
+          text: extractJsonPayload(data.choices?.[0]?.message?.content ?? (params.expectArray ? '[]' : '{}')),
           tokensIn: data.usage?.prompt_tokens ?? 900,
           tokensOut: data.usage?.completion_tokens ?? 600,
           model: activeModel,
@@ -300,7 +386,7 @@ export async function callStructuredAi(params: {
         break;
       }
     }
-    throw new Error(lastError);
+    throw new Error(formatProviderFailure(cfg.provider, lastError));
   }
 
   // Gemini native
@@ -334,7 +420,7 @@ export async function callStructuredAi(params: {
         config,
       });
       return {
-        text: stripJsonFence(response.text ?? (params.expectArray ? '[]' : '{}')),
+        text: extractJsonPayload(response.text ?? (params.expectArray ? '[]' : '{}')),
         tokensIn: response.usageMetadata?.promptTokenCount ?? 1000,
         tokensOut: response.usageMetadata?.candidatesTokenCount ?? 700,
         model: activeModel,
@@ -344,7 +430,8 @@ export async function callStructuredAi(params: {
       lastErr = err;
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error('Gemini 接口调用失败');
+  const msg = lastErr instanceof Error ? lastErr.message : 'Gemini 接口调用失败';
+  throw new Error(formatProviderFailure(cfg.provider, msg));
 }
 
 export async function testAiConnection(aiConfigInput: Partial<AiProviderConfig>): Promise<{

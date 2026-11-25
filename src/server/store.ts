@@ -21,6 +21,8 @@ import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_P
 import type {
   AICallEntry,
   AiProviderConfig,
+  AiProviderSlotConfig,
+  AiProviderType,
   AuditLogEntry,
   Channel,
   ChannelProfile,
@@ -39,6 +41,7 @@ import type {
   ServerEnvStatus,
   SpecRecord,
   StorageConfig,
+  ThinkingLevel,
   TrendSignalRecord,
   VideoRecord,
   VideoSpec,
@@ -71,11 +74,30 @@ import { songById } from '../workbench/catalog/songs.ts';
 import { clampTempoScale } from '../workbench/engine/presets.ts';
 import { THEMES } from '../workbench/engine/util.ts';
 
+export function defaultSlotForProvider(provider: AiProviderType): AiProviderSlotConfig {
+  if (provider === 'openai-compatible') {
+    return { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', thinking_level: 'max' };
+  }
+  if (provider === 'anthropic') {
+    return { base_url: 'https://api.anthropic.com', model: 'claude-3-7-sonnet-20250219', thinking_level: 'max' };
+  }
+  return { base_url: '', model: 'gemini-4-hydrogen', thinking_level: 'max' };
+}
+
+function normalizeThinkingLevel(raw: unknown, fallback: ThinkingLevel = 'max'): ThinkingLevel {
+  return raw === 'off' || raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'max' ? raw : fallback;
+}
+
 export const DEFAULT_AI_CONFIG: AiProviderConfig = {
   provider: 'gemini',
   base_url: '',
   model: 'gemini-4-hydrogen',
   thinking_level: 'max',
+  providers: {
+    gemini: defaultSlotForProvider('gemini'),
+    'openai-compatible': defaultSlotForProvider('openai-compatible'),
+    anthropic: defaultSlotForProvider('anthropic'),
+  },
   prompts: {
     specgen_system: `你是一个 YouTube Shorts 频道的创意总监，频道发布"代码渲染的物理 + 旋律模拟"短视频。你的目标不是"生成一个能渲染的 JSON"，而是写出"头 2 秒留得住人、中间有升级、结尾有高潮、观众想转发"的视频规格。
 
@@ -116,21 +138,45 @@ export const DEFAULT_AI_CONFIG: AiProviderConfig = {
 export function normalizeAiConfig(
   raw?: (Omit<Partial<AiProviderConfig>, 'prompts'> & { prompts?: Partial<AiProviderConfig['prompts']> }) | null
 ): AiProviderConfig {
-  const provider =
+  const provider: AiProviderType =
     raw?.provider === 'openai-compatible' || raw?.provider === 'anthropic' ? raw.provider : 'gemini';
-  const thinking_level =
-    raw?.thinking_level === 'off' ||
-    raw?.thinking_level === 'low' ||
-    raw?.thinking_level === 'medium' ||
-    raw?.thinking_level === 'high' ||
-    raw?.thinking_level === 'max'
-      ? raw.thinking_level
-      : 'max';
+
+  const providers: Record<AiProviderType, AiProviderSlotConfig> = {
+    gemini: defaultSlotForProvider('gemini'),
+    'openai-compatible': defaultSlotForProvider('openai-compatible'),
+    anthropic: defaultSlotForProvider('anthropic'),
+  };
+
+  for (const key of ['gemini', 'openai-compatible', 'anthropic'] as AiProviderType[]) {
+    const slotRaw = raw?.providers?.[key];
+    if (slotRaw && typeof slotRaw === 'object') {
+      const def = defaultSlotForProvider(key);
+      providers[key] = {
+        base_url: typeof slotRaw.base_url === 'string' ? slotRaw.base_url.trim() : def.base_url,
+        model: typeof slotRaw.model === 'string' && slotRaw.model.trim() ? slotRaw.model.trim() : def.model,
+        thinking_level: normalizeThinkingLevel(slotRaw.thinking_level, def.thinking_level),
+      };
+    }
+  }
+
+  const activeDef = providers[provider];
+  const activeBaseUrl = typeof raw?.base_url === 'string' ? raw.base_url.trim() : activeDef.base_url;
+  const activeModel =
+    typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : activeDef.model;
+  const activeThinking = normalizeThinkingLevel(raw?.thinking_level, activeDef.thinking_level);
+
+  providers[provider] = {
+    base_url: activeBaseUrl,
+    model: activeModel,
+    thinking_level: activeThinking,
+  };
+
   return {
     provider,
-    base_url: typeof raw?.base_url === 'string' ? raw.base_url.trim() : '',
-    model: typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_AI_CONFIG.model,
-    thinking_level,
+    base_url: activeBaseUrl,
+    model: activeModel,
+    thinking_level: activeThinking,
+    providers,
     prompts: {
       specgen_system:
         typeof raw?.prompts?.specgen_system === 'string' && raw.prompts.specgen_system.trim()

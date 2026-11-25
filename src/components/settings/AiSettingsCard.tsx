@@ -1,6 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, CheckCircle2, Loader2, RefreshCw, RotateCcw, Save, Wifi } from 'lucide-react';
-import type { AiProviderConfig, AiProviderType, ThinkingLevel } from '../../domain/types';
+import {
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+import type {
+  AiProviderConfig,
+  AiProviderSlotConfig,
+  AiProviderType,
+  ThinkingLevel,
+} from '../../domain/types';
+import { aiProviderLabel } from '../../lib/studio-display';
 
 export interface SecretItem {
   key: string;
@@ -24,32 +40,38 @@ interface AiSettingsCardProps {
 interface ProviderMeta {
   keyName: string;
   keyLabel: string;
+  shortName: string;
   baseUrlPlaceholder: string;
   modelPlaceholder: string;
   note: string;
 }
 
+const PROVIDER_ORDER: AiProviderType[] = ['gemini', 'openai-compatible', 'anthropic'];
+
 const PROVIDER_META: Record<AiProviderType, ProviderMeta> = {
   gemini: {
     keyName: 'gemini_api_key',
     keyLabel: 'Gemini API Key',
+    shortName: 'Gemini 原生',
     baseUrlPlaceholder: '官方端点，无需填写',
     modelPlaceholder: 'gemini-4-hydrogen',
-    note: 'Gemini 原生协议使用官方端点，Base URL 固定不可改。',
+    note: 'Gemini 原生协议使用官方端点，仅读取 Gemini API Key。',
   },
   'openai-compatible': {
     keyName: 'custom_ai_api_key',
     keyLabel: 'OpenAI 兼容 Key',
+    shortName: 'OpenAI 兼容',
     baseUrlPlaceholder: 'https://api.openai.com/v1 或 DeepSeek / OneAPI 地址',
     modelPlaceholder: 'gpt-4o-mini / deepseek-chat',
-    note: '适用于 DeepSeek、OpenRouter、OneAPI 等兼容 /chat/completions 的服务。',
+    note: '仅读取 OpenAI 兼容 Key，适用于 DeepSeek、OpenRouter、OneAPI 等服务。',
   },
   anthropic: {
     keyName: 'anthropic_api_key',
     keyLabel: 'Anthropic Key',
+    shortName: 'Claude 原生',
     baseUrlPlaceholder: 'https://api.anthropic.com 或中转代理地址',
     modelPlaceholder: 'claude-3-7-sonnet-20250219',
-    note: '走 /v1/messages 协议，支持官方或兼容中转。',
+    note: '仅读取 Anthropic Key，走 /v1/messages 协议。',
   },
 };
 
@@ -59,6 +81,38 @@ const PRESET_MODELS: Record<AiProviderType, string[]> = {
   anthropic: ['claude-3-7-sonnet-20250219', 'claude-sonnet-4-20250514', 'claude-3-5-haiku-20241022'],
 };
 
+const DEFAULT_PROVIDER_SLOTS: Record<AiProviderType, AiProviderSlotConfig> = {
+  gemini: { base_url: '', model: 'gemini-4-hydrogen', thinking_level: 'max' },
+  'openai-compatible': {
+    base_url: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    thinking_level: 'high',
+  },
+  anthropic: {
+    base_url: 'https://api.anthropic.com',
+    model: 'claude-3-7-sonnet-20250219',
+    thinking_level: 'high',
+  },
+};
+
+function buildInitialSlots(aiConfig: AiProviderConfig): Record<AiProviderType, AiProviderSlotConfig> {
+  const fromCfg = aiConfig.providers ?? {};
+  const slots: Record<AiProviderType, AiProviderSlotConfig> = {
+    gemini: { ...DEFAULT_PROVIDER_SLOTS.gemini, ...(fromCfg.gemini ?? {}) },
+    'openai-compatible': {
+      ...DEFAULT_PROVIDER_SLOTS['openai-compatible'],
+      ...(fromCfg['openai-compatible'] ?? {}),
+    },
+    anthropic: { ...DEFAULT_PROVIDER_SLOTS.anthropic, ...(fromCfg.anthropic ?? {}) },
+  };
+  slots[aiConfig.provider] = {
+    base_url: aiConfig.provider === 'gemini' ? '' : aiConfig.base_url ?? slots[aiConfig.provider].base_url,
+    model: aiConfig.model || slots[aiConfig.provider].model,
+    thinking_level: aiConfig.thinking_level ?? slots[aiConfig.provider].thinking_level ?? 'max',
+  };
+  return slots;
+}
+
 export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
   aiConfig,
   defaultAiConfig,
@@ -67,8 +121,13 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
   setBusy,
   onRefresh,
 }) => {
+  const [providerSlots, setProviderSlots] = useState<Record<AiProviderType, AiProviderSlotConfig>>(() =>
+    buildInitialSlots(aiConfig)
+  );
   const [aiProvider, setAiProvider] = useState<AiProviderType>(aiConfig.provider);
-  const [aiBaseUrl, setAiBaseUrl] = useState(aiConfig.base_url);
+  const [aiBaseUrl, setAiBaseUrl] = useState(
+    aiConfig.provider === 'gemini' ? '' : aiConfig.base_url
+  );
   const [aiModel, setAiModel] = useState(aiConfig.model);
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(aiConfig.thinking_level ?? 'max');
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -83,16 +142,24 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
   const [fetchingModels, setFetchingModels] = useState(false);
   const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [savingAiKey, setSavingAiKey] = useState(false);
+  const [clearingAiKey, setClearingAiKey] = useState(false);
   const [aiKeyMsg, setAiKeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const activeProviderMeta = PROVIDER_META[aiProvider];
-  const activeKeyName = activeProviderMeta.keyName;
-  const activeKeyItem = secrets.find((s) => s.key === activeKeyName);
+  const selectedMeta = PROVIDER_META[aiProvider];
+  const selectedKeyName = selectedMeta.keyName;
+  const selectedKeyItem = secrets.find((s) => s.key === selectedKeyName);
+
+  const liveProvider = aiConfig.provider;
+  const liveMeta = PROVIDER_META[liveProvider];
+  const liveKeyItem = secrets.find((s) => s.key === liveMeta.keyName);
+
   useEffect(() => {
+    const nextSlots = buildInitialSlots(aiConfig);
+    setProviderSlots(nextSlots);
     setAiProvider(aiConfig.provider);
-    setAiBaseUrl(aiConfig.base_url);
-    setAiModel(aiConfig.model);
-    setThinkingLevel(aiConfig.thinking_level ?? 'max');
+    setAiBaseUrl(nextSlots[aiConfig.provider].base_url);
+    setAiModel(nextSlots[aiConfig.provider].model);
+    setThinkingLevel(nextSlots[aiConfig.provider].thinking_level);
     setPromptSpecgen(aiConfig.prompts.specgen_system);
     setPromptNextEp(aiConfig.prompts.next_episode);
     setPromptComment(aiConfig.prompts.comment_reply);
@@ -101,8 +168,44 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
     );
   }, [aiConfig, defaultAiConfig]);
 
+  const updateCurrentSlot = (patch: Partial<AiProviderSlotConfig>) => {
+    setProviderSlots((prev) => ({
+      ...prev,
+      [aiProvider]: {
+        ...prev[aiProvider],
+        ...patch,
+      },
+    }));
+  };
+
+  const handleSelectProvider = (next: AiProviderType) => {
+    // 先保留当前编辑器里还没点全局保存的改动
+    const updatedSlots: Record<AiProviderType, AiProviderSlotConfig> = {
+      ...providerSlots,
+      [aiProvider]: {
+        base_url: aiProvider === 'gemini' ? '' : aiBaseUrl,
+        model: aiModel,
+        thinking_level: thinkingLevel,
+      },
+    };
+    setProviderSlots(updatedSlots);
+    setAiProvider(next);
+    setFetchedModels([]);
+    setAiKeyDraft('');
+    setAiKeyMsg(null);
+    setAiSaveMsg(null);
+    const targetSlot = updatedSlots[next];
+    setAiBaseUrl(next === 'gemini' ? '' : targetSlot.base_url);
+    setAiModel(targetSlot.model);
+    setThinkingLevel(targetSlot.thinking_level);
+  };
+
   const modelChoices = Array.from(
-    new Set([...(fetchedModels.length > 0 ? fetchedModels : PRESET_MODELS[aiProvider]), aiModel].filter(Boolean))
+    new Set(
+      [...(fetchedModels.length > 0 ? fetchedModels : PRESET_MODELS[aiProvider]), aiModel].filter(
+        Boolean
+      )
+    )
   );
 
   const handleSaveAiKey = async () => {
@@ -114,20 +217,48 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       const res = await fetch('/api/secrets', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secrets: { [activeKeyName]: v } }),
+        body: JSON.stringify({ secrets: { [selectedKeyName]: v } }),
       });
       const data = await res.json();
       if (!res.ok) {
         setAiKeyMsg({ ok: false, text: data.error ?? '保存失败' });
       } else {
         setAiKeyDraft('');
-        setAiKeyMsg({ ok: true, text: `${activeProviderMeta.keyLabel} 已保存，立即可用` });
+        const isCurrentlyLive = aiProvider === liveProvider;
+        setAiKeyMsg({
+          ok: true,
+          text: isCurrentlyLive
+            ? `${selectedMeta.keyLabel} 已保存（当前全站正使用该协议，立即可用）`
+            : `${selectedMeta.keyLabel} 已保存。注意：当前全站生效的是「${liveMeta.shortName}」，如需改用 ${selectedMeta.shortName} 请点右下角「保存并设为全站生效 AI」。`,
+        });
         await onRefresh();
       }
     } catch (err) {
       setAiKeyMsg({ ok: false, text: err instanceof Error ? err.message : '网络错误' });
     } finally {
       setSavingAiKey(false);
+    }
+  };
+
+  const handleClearAiKey = async () => {
+    setClearingAiKey(true);
+    setAiKeyMsg(null);
+    try {
+      const res = await fetch(`/api/secrets/${encodeURIComponent(selectedKeyName)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAiKeyMsg({ ok: false, text: data.error ?? '清除密钥失败' });
+      } else {
+        setAiKeyDraft('');
+        setAiKeyMsg({ ok: true, text: `已清除数据库中保存的 ${selectedMeta.keyLabel}` });
+        await onRefresh();
+      }
+    } catch (err) {
+      setAiKeyMsg({ ok: false, text: err instanceof Error ? err.message : '网络错误' });
+    } finally {
+      setClearingAiKey(false);
     }
   };
 
@@ -146,10 +277,16 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       setFetchedModels(list);
       if (list.length > 0 && !list.includes(aiModel)) {
         setAiModel(list[0]);
+        updateCurrentSlot({ model: list[0] });
       }
       setAiSaveMsg({
         ok: true,
-        text: `已从 ${data.endpoint} 获取 ${list.length} 个可用模型`,
+        text: `已从 ${data.endpoint} 拉取 ${list.length} 个可用模型`,
+      });
+    } catch (err) {
+      setAiSaveMsg({
+        ok: false,
+        text: err instanceof Error ? `拉取模型失败：${err.message}` : '拉取模型请求失败',
       });
     } finally {
       setFetchingModels(false);
@@ -176,9 +313,14 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       } else {
         setAiSaveMsg({
           ok: true,
-          text: `连通正常！协议 ${data.provider} · 模型 ${data.model} · 实际对齐思考档位 ${data.applied_thinking ?? data.thinking_level} · 耗时 ${data.latency_ms}ms`,
+          text: `连通正常！协议 ${aiProviderLabel(data.provider)} · 模型 ${data.model} · 思考档位 ${data.applied_thinking ?? data.thinking_level} · 耗时 ${data.latency_ms}ms`,
         });
       }
+    } catch (err) {
+      setAiSaveMsg({
+        ok: false,
+        text: err instanceof Error ? `连通性测试异常：${err.message}` : '连通性测试请求失败',
+      });
     } finally {
       setAiTesting(false);
     }
@@ -188,15 +330,24 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
     e.preventDefault();
     setAiSaveMsg(null);
     setBusy(true);
+    const nextSlots: Record<AiProviderType, AiProviderSlotConfig> = {
+      ...providerSlots,
+      [aiProvider]: {
+        base_url: aiProvider === 'gemini' ? '' : aiBaseUrl.trim(),
+        model: aiModel.trim(),
+        thinking_level: thinkingLevel,
+      },
+    };
     try {
       const res = await fetch('/api/ai-config', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider: aiProvider,
-          base_url: aiBaseUrl,
-          model: aiModel,
+          base_url: aiProvider === 'gemini' ? '' : aiBaseUrl.trim(),
+          model: aiModel.trim(),
           thinking_level: thinkingLevel,
+          providers: nextSlots,
           prompts: {
             specgen_system: promptSpecgen,
             next_episode: promptNextEp,
@@ -209,12 +360,19 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       if (!res.ok) {
         setAiSaveMsg({ ok: false, text: data.error ?? '保存 AI 配置失败' });
       } else {
+        const savedProvider = data.ai_config?.provider ?? aiProvider;
+        const savedModel = data.ai_config?.model ?? aiModel;
         setAiSaveMsg({
           ok: true,
-          text: `已保存 AI 配置（${data.ai_config?.provider} · ${data.ai_config?.model} · 思考档位 ${data.ai_config?.thinking_level}）`,
+          text: `已设为全站生效 AI：${aiProviderLabel(savedProvider)} · ${savedModel}（仅使用对应 Key，不会混用其它厂商 Key）`,
         });
         await onRefresh();
       }
+    } catch (err) {
+      setAiSaveMsg({
+        ok: false,
+        text: err instanceof Error ? `保存失败：${err.message}` : '保存 AI 配置请求失败',
+      });
     } finally {
       setBusy(false);
     }
@@ -225,8 +383,13 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
     setPromptNextEp(defaultAiConfig.prompts.next_episode);
     setPromptComment(defaultAiConfig.prompts.comment_reply);
     setPromptMetadataRewrite(defaultAiConfig.prompts.metadata_rewrite);
-    setAiSaveMsg({ ok: true, text: '已恢复默认提示词模板，点击「保存 AI 配置」生效。' });
+    setAiSaveMsg({ ok: true, text: '已恢复默认提示词模板，点击「保存并设为全站生效 AI」后立即生效。' });
   };
+
+  const isPreviewDifferentFromLive =
+    aiProvider !== liveProvider ||
+    aiModel !== aiConfig.model ||
+    (aiProvider !== 'gemini' && aiBaseUrl !== aiConfig.base_url);
 
   return (
     <form onSubmit={handleSaveAiConfig} className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
@@ -234,10 +397,10 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
         <div>
           <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
             <Bot className="h-4 w-4 text-slate-500" />
-            AI 接口协议、模型拉取/选择、思考强度与提示词控制
+            AI 引擎配置（单引擎严格隔离 · 不会跨厂商混用 Key）
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            支持 Gemini、OpenAI 兼容接口与 Anthropic Claude；选择「最高档对齐 (max)」时自动按 xhigh → max → high / 32k 探测接口最高档思考强度。
+            全站只允许<strong>一个</strong>当前生效 AI；即使你同时存了 Gemini 和 OpenAI 的 Key，也只使用下方“当前全站生效”的那一个。
           </p>
         </div>
         <button
@@ -250,31 +413,95 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
         </button>
       </div>
 
+      {/* ===== 当前全站生效 AI 状态总览 ===== */}
+      <div className="rounded-lg border border-slate-200 bg-slate-900 px-4 py-3 text-white space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-300 ring-1 ring-emerald-400/30">
+              当前全站生效 AI
+            </span>
+            <span className="font-semibold text-sm text-white">{aiProviderLabel(liveProvider)}</span>
+            <span className="text-slate-400">·</span>
+            <span className="font-mono text-xs text-slate-100">{aiConfig.model}</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-slate-300">思考档位 {aiConfig.thinking_level}</span>
+          </div>
+          <div className="text-xs">
+            {liveKeyItem?.configured ? (
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                已绑定 {liveMeta.keyLabel} (··{liveKeyItem.tail})
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                未配置 {liveMeta.keyLabel}（调用 AI 功能将提示缺 Key）
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800 text-[11px]">
+          <span className="text-slate-400">各协议独立密钥状态（点选快速切换编辑）：</span>
+          {PROVIDER_ORDER.map((p) => {
+            const meta = PROVIDER_META[p];
+            const sec = secrets.find((s) => s.key === meta.keyName);
+            const isLive = p === liveProvider;
+            const isSelected = p === aiProvider;
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => handleSelectProvider(p)}
+                className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-medium transition-colors ${
+                  isSelected
+                    ? 'bg-white text-slate-900'
+                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    sec?.configured ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+                <span>{meta.shortName}</span>
+                <span className="font-mono text-[10px] opacity-80">
+                  {sec?.configured ? `··${sec.tail}` : '未填Key'}
+                </span>
+                {isLive && (
+                  <span
+                    className={`rounded px-1 py-px text-[10px] font-semibold ${
+                      isSelected ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    生效中
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* ===== 协议 · 密钥 · 端点 · 模型 · 思考强度（一体化） ===== */}
       <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 text-xs">
-        {/* 第 1 行：协议 + 密钥 + 保存 */}
+        {isPreviewDifferentFromLive && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+            你正在编辑 <strong>{selectedMeta.shortName}</strong>（{aiModel}），尚未设为全站生效；确认可用后请点击右下角「保存并设为全站生效 AI」。
+          </div>
+        )}
+
+        {/* 第 1 行：协议 + 密钥 + 保存 / 清除 */}
         <div className="flex flex-wrap items-end gap-2.5">
           <div className="w-[230px] shrink-0">
             <label htmlFor="ai-provider-select" className="block font-medium text-slate-800">
-              接口协议
+              正在配置的协议
             </label>
             <select
               id="ai-provider-select"
               value={aiProvider}
-              onChange={(e) => {
-                const next = e.target.value as AiProviderType;
-                setAiProvider(next);
-                setFetchedModels([]);
-                setAiBaseUrl('');
-                if (next === 'anthropic') {
-                  setAiModel('claude-3-7-sonnet-20250219');
-                } else if (next === 'openai-compatible') {
-                  setAiModel('gpt-4o-mini');
-                } else {
-                  setAiModel('gemini-4-hydrogen');
-                }
-              }}
-              className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              onChange={(e) => handleSelectProvider(e.target.value as AiProviderType)}
+              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="gemini">Gemini 原生协议</option>
               <option value="openai-compatible">OpenAI 兼容 (/chat/completions)</option>
@@ -284,32 +511,32 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
 
           <div className="min-w-[240px] flex-1">
             <div className="flex items-baseline justify-between gap-2">
-              <label htmlFor={`sk-${activeKeyName}`} className="block font-medium text-slate-800">
-                {activeProviderMeta.keyLabel}
+              <label htmlFor={`sk-${selectedKeyName}`} className="block font-medium text-slate-800">
+                {selectedMeta.keyLabel}
               </label>
-              {activeKeyItem?.configured ? (
+              {selectedKeyItem?.configured ? (
                 <span
                   className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700"
-                  title={`${activeKeyItem.source === 'db' ? '已保存到数据库' : '来自 .env'} ··${activeKeyItem.tail}`}
+                  title={`${selectedKeyItem.source === 'db' ? '已保存到数据库' : '来自 .env'} ··${selectedKeyItem.tail}`}
                 >
                   <CheckCircle2 className="h-3 w-3" />
-                  已配置 ··{activeKeyItem.tail}
+                  已配置（{selectedKeyItem.source === 'db' ? '数据库' : '.env'} ··{selectedKeyItem.tail}）
                 </span>
               ) : (
-                <span className="text-[10px] font-medium text-amber-600">未配置</span>
+                <span className="text-[10px] font-medium text-amber-600">未配置 Key</span>
               )}
             </div>
             <input
-              id={`sk-${activeKeyName}`}
+              id={`sk-${selectedKeyName}`}
               type="password"
               autoComplete="off"
               spellCheck={false}
               value={aiKeyDraft}
               onChange={(e) => setAiKeyDraft(e.target.value)}
               placeholder={
-                activeKeyItem?.configured
-                  ? '已配置，留空不修改'
-                  : `粘贴 ${activeProviderMeta.keyLabel}`
+                selectedKeyItem?.configured
+                  ? '已配置，粘贴新 Key 可覆盖，留空不变'
+                  : `粘贴 ${selectedMeta.keyLabel}`
               }
               className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
             />
@@ -324,7 +551,22 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
             {savingAiKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
             保存密钥
           </button>
+
+          {selectedKeyItem?.configured && selectedKeyItem.source === 'db' && (
+            <button
+              type="button"
+              disabled={clearingAiKey}
+              onClick={handleClearAiKey}
+              title="清除数据库中保存的该协议密钥"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+            >
+              {clearingAiKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+              清除 Key
+            </button>
+          )}
         </div>
+
+        <div className="text-[11px] text-slate-500">{selectedMeta.note}</div>
 
         {aiKeyMsg ? (
           <div className={`text-[11px] font-medium ${aiKeyMsg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
@@ -354,8 +596,11 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
                 id="ai-base-url"
                 type="text"
                 value={aiBaseUrl}
-                onChange={(e) => setAiBaseUrl(e.target.value)}
-                placeholder={activeProviderMeta.baseUrlPlaceholder}
+                onChange={(e) => {
+                  setAiBaseUrl(e.target.value);
+                  updateCurrentSlot({ base_url: e.target.value });
+                }}
+                placeholder={selectedMeta.baseUrlPlaceholder}
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
             )}
@@ -370,9 +615,12 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
                 id="ai-model-select"
                 value={modelChoices.includes(aiModel) ? aiModel : ''}
                 onChange={(e) => {
-                  if (e.target.value) setAiModel(e.target.value);
+                  if (e.target.value) {
+                    setAiModel(e.target.value);
+                    updateCurrentSlot({ model: e.target.value });
+                  }
                 }}
-                className="w-full min-w-0 rounded border border-slate-300 px-2.5 py-1.5 font-mono text-[11px]"
+                className="w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
               >
                 {modelChoices.map((m) => (
                   <option key={m} value={m}>
@@ -383,9 +631,9 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
               </select>
               <button
                 type="button"
-                disabled={fetchingModels || aiProvider === 'gemini'}
+                disabled={fetchingModels}
                 onClick={handleFetchModels}
-                title="从当前端点 GET /models 拉取（Gemini 原生协议不支持）"
+                title="从当前所选协议的端点拉取可用模型列表"
                 className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${fetchingModels ? 'animate-spin' : ''}`} />
@@ -400,8 +648,12 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
             <select
               id="ai-thinking-level"
               value={thinkingLevel}
-              onChange={(e) => setThinkingLevel(e.target.value as ThinkingLevel)}
-              className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-[11px]"
+              onChange={(e) => {
+                const lv = e.target.value as ThinkingLevel;
+                setThinkingLevel(lv);
+                updateCurrentSlot({ thinking_level: lv });
+              }}
+              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]"
             >
               <option value="max">最高档对齐 (自动)</option>
               <option value="high">high</option>
@@ -412,7 +664,7 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
           </div>
         </div>
 
-        {/* 第 3 行：模型 ID 手填 + 当前协议提示 */}
+        {/* 第 3 行：模型 ID 手填 */}
         <div className="flex flex-wrap items-end gap-2.5">
           <div className="w-full">
             <label htmlFor="ai-model-name" className="block font-medium text-slate-800">
@@ -423,9 +675,12 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
               type="text"
               required
               value={aiModel}
-              onChange={(e) => setAiModel(e.target.value)}
-              placeholder={activeProviderMeta.modelPlaceholder}
-              className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono text-[11px]"
+              onChange={(e) => {
+                setAiModel(e.target.value);
+                updateCurrentSlot({ model: e.target.value });
+              }}
+              placeholder={selectedMeta.modelPlaceholder}
+              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
             />
           </div>
         </div>
@@ -510,14 +765,14 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
           >
             <Wifi className="h-3.5 w-3.5" />
-            {aiTesting ? '测试中...' : '测试连通性'}
+            {aiTesting ? '测试中...' : `测试「${selectedMeta.shortName}」连通性`}
           </button>
           <button
             type="submit"
             disabled={busy}
             className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            保存 AI 配置
+            保存并设为全站生效 AI
           </button>
         </div>
       </div>

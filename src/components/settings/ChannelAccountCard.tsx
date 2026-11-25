@@ -74,53 +74,76 @@ export const ChannelAccountCard: React.FC<ChannelAccountCardProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveMsg(null);
-    const res = await fetch(`/api/channels/${state.channel.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        review_mode: reviewMode,
-        novelty_mode: noveltyMode,
-        daily_cap: Number(dailyCap),
-        ai_budget_monthly_usd: Number(aiBudget),
-        api_audit_verified: auditVerified,
-      }),
-    });
-    if (res.ok) {
-      setSaveMsg('频道配置已保存并生效');
-      await onRefresh();
+    try {
+      const res = await fetch(`/api/channels/${state.channel.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          review_mode: reviewMode,
+          novelty_mode: noveltyMode,
+          daily_cap: Number(dailyCap),
+          ai_budget_monthly_usd: Number(aiBudget),
+          api_audit_verified: auditVerified,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setSaveMsg('频道配置已保存并生效');
+        await onRefresh();
+      } else {
+        setSaveMsg(data.error ?? '保存频道配置失败');
+      }
+    } catch (err) {
+      setSaveMsg(err instanceof Error ? `保存失败：${err.message}` : '保存频道配置请求失败');
     }
   };
 
   const handleTogglePause = async () => {
     const nextStatus = state.channel.status === 'paused' ? 'connected' : 'paused';
-    await fetch(`/api/channels/${state.channel.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    await onRefresh();
+    try {
+      const res = await fetch(`/api/channels/${state.channel.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setSaveMsg(data.error ?? '切换频道状态失败');
+        return;
+      }
+      await onRefresh();
+    } catch (err) {
+      setSaveMsg(err instanceof Error ? `操作失败：${err.message}` : '切换频道状态失败');
+    }
   };
 
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     setChannelActionMsg(null);
-    const res = await fetch('/api/channels', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: newSlug, title: newTitle, niche: newNiche }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setChannelActionMsg({ ok: false, text: data.error ?? '创建频道失败' });
-      return;
-    }
-    if (data.channel) {
-      setNewSlug('');
-      setNewTitle('');
-      setNewNiche('');
-      setChannelActionMsg({ ok: true, text: `已创建隔离频道「${data.channel.title}」并切换过去。` });
-      await onRefresh();
-      onSwitchChannel(data.channel.id);
+    try {
+      const res = await fetch('/api/channels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: newSlug, title: newTitle, niche: newNiche }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setChannelActionMsg({ ok: false, text: data.error ?? '创建频道失败' });
+        return;
+      }
+      if (data.channel) {
+        setNewSlug('');
+        setNewTitle('');
+        setNewNiche('');
+        setChannelActionMsg({ ok: true, text: `已创建隔离频道「${data.channel.title}」并切换过去。` });
+        await onRefresh();
+        onSwitchChannel(data.channel.id);
+      }
+    } catch (err) {
+      setChannelActionMsg({
+        ok: false,
+        text: err instanceof Error ? `创建频道失败：${err.message}` : '创建频道请求失败',
+      });
     }
   };
 
@@ -169,6 +192,11 @@ export const ChannelAccountCard: React.FC<ChannelAccountCardProps> = ({
       }
       await onRefresh();
       await onRefreshStorageStatus();
+    } catch (err) {
+      setChannelActionMsg({
+        ok: false,
+        text: err instanceof Error ? `删除频道失败：${err.message}` : '删除频道请求失败',
+      });
     } finally {
       setBusy(false);
     }

@@ -24,6 +24,16 @@ import {
   FIXTURE_PENDULUM_WAVE,
 } from '../domain/templates';
 import type { MelodyEntry, ValidationIssue, VideoSpec } from '../domain/types';
+import {
+  arenaLabel,
+  describeSpecPublishStage,
+  formatUtc8DateTime,
+  hookStyleLabel,
+  licenseLabel,
+  mechanicLabel,
+  ruleLabel,
+  shortCode,
+} from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { WORKBENCH_ENGINE_LABELS } from '../workbench/bridge';
 import { WorkbenchCreativeBuilder } from './WorkbenchCreativeBuilder';
@@ -202,7 +212,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [busy, setBusy] = useState(false);
 
   const [aiCount, setAiCount] = useState(2);
-  const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [aiMessage, setAiMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<
+    | null
+    | { kind: 'spec'; id: string; title: string }
+    | { kind: 'idea'; id: string; text: string }
+    | { kind: 'purge_seed' }
+  >(null);
 
   // Custom VideoSpec Builder state (工坊 19 引擎推荐模式 vs 基础 4 模板)
   const [customMode, setCustomMode] = useState<'workbench' | 'legacy'>('workbench');
@@ -394,13 +410,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const createdSpec = data.created?.[0];
       await onRefresh();
       if (renderImmediately && createdSpec?.id) {
-        await fetch(`/api/specs/${createdSpec.id}/render`, { method: 'POST' });
+        const rndRes = await fetch(`/api/specs/${createdSpec.id}/render`, { method: 'POST' });
+        if (!rndRes.ok) {
+          const rndData = await rndRes.json().catch(() => ({}));
+          setCMessage({ ok: false, text: rndData.error ?? '入库成功但触发渲染失败' });
+          return;
+        }
         await onRefresh();
         onNavigate('studio');
       } else {
-        setCMessage({ ok: true, text: `已生成并入库自定义规格：${spec.spec_key}` });
+        setCMessage({ ok: true, text: `已生成并入库自定义规格：${shortCode('规格', createdSpec?.id)}` });
         setSubTab('specs');
       }
+    } catch (err) {
+      setCMessage({ ok: false, text: err instanceof Error ? `保存失败：${err.message}` : '保存自定义规格失败' });
     } finally {
       setBusy(false);
     }
@@ -417,15 +440,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
-        setAiMessage(data.error ?? 'AI 生成失败');
+        setAiMessage({ ok: false, text: data.error ?? 'AI 生成失败' });
       } else {
-        setAiMessage(
-          `已通过 ${data.model} 生成并入库 ${data.created?.length ?? 0} 条差异化 Spec（预估花费 $${Number(data.cost_usd ?? 0).toFixed(4)}）`
-        );
+        setAiMessage({
+          ok: true,
+          text: `已通过 ${data.model} 生成并入库 ${data.created?.length ?? 0} 条差异化 Spec（预估花费 $${Number(data.cost_usd ?? 0).toFixed(4)}）`,
+        });
         await onRefresh();
       }
-    } catch {
-      setAiMessage('AI 接口请求失败');
+    } catch (err) {
+      setAiMessage({ ok: false, text: err instanceof Error ? `AI 生成失败：${err.message}` : 'AI 接口请求失败' });
     } finally {
       setBusy(false);
     }
@@ -433,80 +457,74 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const handleTriggerRender = async (specId: string) => {
     setBusy(true);
+    setAiMessage(null);
     try {
-      await fetch(`/api/specs/${specId}/render`, { method: 'POST' });
+      const res = await fetch(`/api/specs/${specId}/render`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAiMessage({ ok: false, text: data.error ?? '发起渲染失败' });
+        return;
+      }
       await onRefresh();
       onNavigate('studio');
+    } catch (err) {
+      setAiMessage({ ok: false, text: err instanceof Error ? `发起渲染失败：${err.message}` : '发起渲染请求失败' });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDeleteSpec = async (specId: string, title: string) => {
-    const ok = window.confirm(
-      `确定删除创意「${title}」？\n\n将同时删除：\n· 该创意的全部渲染记录\n· 磁盘上的 MP4 成品与缓存文件\n· 关联的审核、视频、评论条目\n\n此操作不可撤销。`
-    );
-    if (!ok) return;
+  const executeConfirmAction = async () => {
+    if (!confirmDialog) return;
+    const action = confirmDialog;
+    setConfirmDialog(null);
     setBusy(true);
     setAiMessage(null);
     try {
-      const res = await fetch(`/api/specs/${specId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiMessage(data.error ?? '删除失败');
-      } else {
-        const mb = ((data.freedBytes ?? 0) / 1048576).toFixed(1);
-        setAiMessage(
-          `已删除创意「${title}」：清理 ${data.deletedFiles ?? 0} 个文件（释放 ${mb} MB）` +
-            (data.removedRecords?.renders ? `，${data.removedRecords.renders} 条渲染记录` : '')
-        );
-        await onRefresh();
+      if (action.kind === 'spec') {
+        const res = await fetch(`/api/specs/${action.id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) {
+          setAiMessage({ ok: false, text: data.error ?? '删除失败' });
+        } else {
+          const mb = ((data.freedBytes ?? 0) / 1048576).toFixed(1);
+          setAiMessage({
+            ok: true,
+            text:
+              `已删除创意「${action.title}」：清理 ${data.deletedFiles ?? 0} 个文件（释放 ${mb} MB）` +
+              (data.removedRecords?.renders ? `，${data.removedRecords.renders} 条渲染记录` : ''),
+          });
+          await onRefresh();
+        }
+      } else if (action.kind === 'idea') {
+        const res = await fetch(`/api/ideas/${action.id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) {
+          setAiMessage({ ok: false, text: data.error ?? '删除失败' });
+        } else {
+          setAiMessage({ ok: true, text: '创意已从创意池删除' });
+          await onRefresh();
+        }
+      } else if (action.kind === 'purge_seed') {
+        const res = await fetch('/api/maintenance/purge-seed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setAiMessage({ ok: false, text: data.error ?? '清理失败' });
+        } else {
+          const mb = ((data.freedBytes ?? 0) / 1048576).toFixed(1);
+          setAiMessage({
+            ok: true,
+            text: `已清理内置示例：${data.purgedSpecs} 条创意、${data.purgedIdeas} 条创意池条目，释放 ${mb} MB`,
+          });
+          await onRefresh();
+        }
       }
     } catch (err) {
-      setAiMessage(err instanceof Error ? err.message : '网络错误');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteIdea = async (ideaId: string, text: string) => {
-    const ok = window.confirm(`确定删除这条创意？\n\n${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`);
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/ideas/${ideaId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) setAiMessage(data.error ?? '删除失败');
-      else {
-        setAiMessage('创意已从创意池删除');
-        await onRefresh();
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePurgeSeedData = async () => {
-    const ok = window.confirm(
-      '将删除工作台内置的 5 条示例创意（demo fixture）及其全部渲染产物、磁盘文件。\n\n你自己导入或 AI 生成的创意不受影响。确定继续？'
-    );
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const res = await fetch('/api/maintenance/purge-seed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const data = await res.json();
-      if (!res.ok) setAiMessage(data.error ?? '清理失败');
-      else {
-        const mb = ((data.freedBytes ?? 0) / 1048576).toFixed(1);
-        setAiMessage(
-          `已清理内置示例：${data.purgedSpecs} 条创意、${data.purgedIdeas} 条创意池条目，释放 ${mb} MB`
-        );
-        await onRefresh();
-      }
+      setAiMessage({ ok: false, text: err instanceof Error ? err.message : '操作请求失败' });
     } finally {
       setBusy(false);
     }
@@ -519,12 +537,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const res = await fetch(`/api/ideas/${ideaId}/expand`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
-        setAiMessage(data.error ?? '展开创意失败');
+        setAiMessage({ ok: false, text: data.error ?? '展开创意失败' });
       } else {
-        setAiMessage(`已将创意展开为完整 VideoSpec: ${data.spec?.spec?.spec_key}`);
+        setAiMessage({
+          ok: true,
+          text: `已将创意展开为完整创作规格：${shortCode('规格', data.spec?.id)} (${data.spec?.spec?.publish?.title ?? data.spec?.spec?.spec_key})`,
+        });
         await onRefresh();
         setSubTab('specs');
       }
+    } catch (err) {
+      setAiMessage({ ok: false, text: err instanceof Error ? `展开创意失败：${err.message}` : '展开创意请求失败' });
     } finally {
       setBusy(false);
     }
@@ -566,20 +589,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       };
     }
 
-    const res = await fetch('/api/melodies', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMelError(data.error ?? '添加旋律失败');
-      return;
+    try {
+      const res = await fetch('/api/melodies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMelError(data.error ?? '添加旋律失败');
+        return;
+      }
+      setMelTitle('');
+      setMelId(`original:custom-${Date.now().toString().slice(-4)}`);
+      setMelSuccess(`已保存旋律「${data.melody?.title}」(${data.melody?.id})`);
+      await onRefresh();
+    } catch (err) {
+      setMelError(err instanceof Error ? `添加旋律失败：${err.message}` : '添加旋律请求失败');
     }
-    setMelTitle('');
-    setMelId(`original:custom-${Date.now().toString().slice(-4)}`);
-    setMelSuccess(`已保存旋律「${data.melody?.title}」(${data.melody?.id})`);
-    await onRefresh();
   };
 
   return (
@@ -632,8 +659,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </div>
 
       {aiMessage && (
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
-          {aiMessage}
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            aiMessage.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {aiMessage.text}
         </div>
       )}
 
@@ -642,13 +675,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
             <div className="text-xs text-slate-600">
-              共 <span className="font-semibold text-slate-900">{state.specs.length}</span> 条创意
+              共 <span className="font-semibold text-slate-900">{state.specs.length}</span> 条创作规格
               <span className="ml-2 text-slate-400">删除创意会一并清理渲染记录与磁盘上的 MP4 / 缓存</span>
             </div>
             <button
               type="button"
               disabled={busy}
-              onClick={handlePurgeSeedData}
+              onClick={() => setConfirmDialog({ kind: 'purge_seed' })}
               className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
             >
               <Trash2 className="h-3 w-3" />
@@ -658,60 +691,97 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="px-4 py-3">标题 / Spec Key</th>
-                <th className="px-4 py-3">结构轴 (模板 · 场地 · 规则)</th>
-                <th className="px-4 py-3">旋律</th>
-                <th className="px-4 py-3">钩子</th>
-                <th className="px-4 py-3">状态</th>
+                <th className="px-4 py-3">编号 / 标题 / 创建时间 (UTC+8)</th>
+                <th className="px-4 py-3">玩法结构 (机制 · 场地 · 规则)</th>
+                <th className="px-4 py-3">配乐与版权</th>
+                <th className="px-4 py-3">首秒钩子</th>
+                <th className="px-4 py-3">发布状态</th>
                 <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {state.specs.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">{item.spec.publish.title}</div>
-                    <div className="mt-0.5 font-mono text-xs text-slate-500">
-                      {item.spec.spec_key} · {item.spec.format.duration_sec}s
-                      {item.workbench_id && (
-                        <span className="ml-1.5 font-sans font-medium text-sky-700">
-                          [工坊 · {WORKBENCH_ENGINE_LABELS[item.spec.axes.mechanic]?.split(' ')[0] ?? item.spec.axes.mechanic}]
+              {state.specs.map((item) => {
+                const pubStage = describeSpecPublishStage(item, state.videos, state.remote_videos);
+                const mel = state.melodies.find((m) => m.id === item.spec.axes.music_piece);
+                const lic = mel ? licenseLabel(mel.license) : null;
+                return (
+                  <tr key={item.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          title={`内部 ID: ${item.id} · Key: ${item.spec.spec_key}`}
+                          className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shrink-0"
+                        >
+                          {shortCode('规格', item.id)}
+                        </span>
+                        <span className="font-medium text-slate-900">{item.spec.publish.title}</span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                        {formatUtc8DateTime(item.created_at)} (UTC+8) · {item.spec.format.duration_sec}秒
+                        {item.spec.concept.series && (
+                          <span className="ml-1.5 font-sans text-indigo-700">
+                            · {item.spec.concept.series.title} 第{item.spec.concept.series.episode}集
+                          </span>
+                        )}
+                        {item.workbench_id && (
+                          <span className="ml-1.5 font-sans font-medium text-sky-700">
+                            · [工坊 · {WORKBENCH_ENGINE_LABELS[item.spec.axes.mechanic]?.split(' ')[0] ?? mechanicLabel(item.spec.axes.mechanic)}]
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      <div className="font-medium text-slate-800">{mechanicLabel(item.spec.axes.mechanic)}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {arenaLabel(item.spec.axes.arena)} · {ruleLabel(item.spec.axes.rule)}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      <div className="font-medium text-slate-800">{mel?.title ?? item.spec.axes.music_piece}</div>
+                      {lic && (
+                        <span className={`mt-0.5 inline-block rounded border px-1.5 py-px text-[10px] font-medium ${lic.toneClass}`}>
+                          {lic.label}
                         </span>
                       )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    {item.spec.axes.mechanic} · {item.spec.axes.arena} · {item.spec.axes.rule}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600">{item.spec.axes.music_piece}</td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    <div>{item.spec.concept.hook_line}</div>
-                    <div className="text-slate-400">{item.spec.axes.hook_style}</div>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-medium text-slate-800 whitespace-nowrap">{item.status}</td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleTriggerRender(item.id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                    >
-                      <Play className="h-3 w-3" />
-                      渲染
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDeleteSpec(item.id, item.spec.publish.title)}
-                      title="删除创意及其渲染产物与磁盘文件"
-                      className="ml-1.5 inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 whitespace-nowrap shrink-0"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      删除
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      <div>{item.spec.concept.hook_line}</div>
+                      <div className="text-[11px] text-slate-400">{hookStyleLabel(item.spec.axes.hook_style)}</div>
+                    </td>
+                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                      <span
+                        title={pubStage.detail}
+                        className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${pubStage.toneClass}`}
+                      >
+                        {pubStage.label}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleTriggerRender(item.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      >
+                        <Play className="h-3 w-3" />
+                        渲染
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmDialog({ kind: 'spec', id: item.id, title: item.spec.publish.title })
+                        }
+                        title="删除创意及其渲染产物与磁盘文件"
+                        className="ml-1.5 inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
               {state.specs.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
@@ -1062,19 +1132,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {state.ideas.map((item) => (
             <div key={item.id} className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1 min-w-0 flex-1">
-                <div className="flex items-center gap-2 text-xs font-mono text-slate-500">
-                  <span>{item.idea.idea_key}</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span
+                    title={item.idea.idea_key}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                  >
+                    {shortCode('创意', item.id)}
+                  </span>
+                  <span>
+                    {mechanicLabel(item.idea.mechanic)} · {arenaLabel(item.idea.arena)} · {ruleLabel(item.idea.rule)}
+                  </span>
                   <span>·</span>
-                  <span>{item.idea.mechanic} / {item.idea.arena} / {item.idea.rule}</span>
+                  <span className="font-mono">{item.idea.music_piece}</span>
                   <span>·</span>
-                  <span>{item.idea.music_piece}</span>
+                  <span className="font-mono text-[11px]">{formatUtc8DateTime(item.created_at)} (UTC+8)</span>
                 </div>
                 <div className="text-sm font-semibold text-slate-900">
                   {item.idea.title_candidates[0] ?? item.idea.hook_line}
                 </div>
                 <p className="text-xs text-slate-600">{item.idea.novelty_notes}</p>
               </div>
-              <div className="shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 {item.status === 'pending' ? (
                   <button
                     type="button"
@@ -1083,11 +1161,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    展开为 VideoSpec
+                    展开为创作规格
                   </button>
                 ) : (
-                  <span className="font-mono text-xs text-emerald-700">已展开 ({item.spec_id})</span>
+                  <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 font-mono text-xs text-emerald-700">
+                    已展开 ({shortCode('规格', item.spec_id)})
+                  </span>
                 )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    setConfirmDialog({
+                      kind: 'idea',
+                      id: item.id,
+                      text: item.idea.title_candidates[0] ?? item.idea.hook_line,
+                    })
+                  }
+                  title="删除创意"
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           ))}
@@ -1478,38 +1573,45 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.melodies.map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2.5 sm:px-4">
-                      <div className="font-medium text-slate-900">{m.title}</div>
-                      <div className="font-mono text-slate-500">{m.id}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 sm:hidden">
-                        {m.composer}
-                        {m.death_year ? ` (${m.death_year})` : ''} · <span className="text-emerald-700">{m.license}</span>
-                      </div>
-                    </td>
-                    <td className="hidden px-4 py-2.5 text-slate-700 sm:table-cell">
-                      {m.composer} {m.death_year ? `(${m.death_year})` : ''}
-                    </td>
-                    <td className="hidden px-4 py-2.5 font-mono text-emerald-700 md:table-cell">{m.license}</td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap sm:px-4">
-                      <div className="inline-flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
-                        <span>
-                          {m.tracks[0]?.notes.length ?? 0} 音 · {m.tempo_bpm} BPM
+                {state.melodies.map((m) => {
+                  const lic = licenseLabel(m.license);
+                  return (
+                    <tr key={m.id} className="hover:bg-slate-50">
+                      <td className="px-3 py-2.5 sm:px-4">
+                        <div className="font-medium text-slate-900">{m.title}</div>
+                        <div className="font-mono text-slate-500">{m.id}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 sm:hidden">
+                          {m.composer}
+                          {m.death_year ? ` (${m.death_year})` : ''} · <span className="text-emerald-700">{lic.label}</span>
+                        </div>
+                      </td>
+                      <td className="hidden px-4 py-2.5 text-slate-700 sm:table-cell">
+                        {m.composer} {m.death_year ? `(${m.death_year})` : ''}
+                      </td>
+                      <td className="hidden px-4 py-2.5 md:table-cell">
+                        <span className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-medium ${lic.toneClass}`}>
+                          {lic.label}
                         </span>
-                        <button
-                          type="button"
-                          aria-label={`试听 ${m.title}`}
-                          onClick={() => previewMelodyWebAudio(m.tracks[0]?.notes ?? [], m.tempo_bpm)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-100"
-                        >
-                          <Volume2 className="h-3 w-3" />
-                          试听
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap sm:px-4">
+                        <div className="inline-flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
+                          <span>
+                            {m.tracks[0]?.notes.length ?? 0} 音 · {m.tempo_bpm} BPM
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`试听 ${m.title}`}
+                            onClick={() => previewMelodyWebAudio(m.tracks[0]?.notes ?? [], m.tempo_bpm)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-800 hover:bg-slate-100"
+                          >
+                            <Volume2 className="h-3 w-3" />
+                            试听
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1735,6 +1837,59 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               添加到旋律库
             </button>
           </form>
+        </div>
+      )}
+
+      {confirmDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除操作"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              {confirmDialog.kind === 'purge_seed'
+                ? '确认清理内置示例数据'
+                : confirmDialog.kind === 'idea'
+                  ? '确认删除这条创意'
+                  : '确认永久删除创作规格'}
+            </h3>
+            <div className="text-xs leading-relaxed text-slate-600 space-y-2">
+              {confirmDialog.kind === 'spec' && (
+                <>
+                  <p className="font-medium text-slate-900">
+                    {shortCode('规格', confirmDialog.id)} · {confirmDialog.title}
+                  </p>
+                  <p>将同步删除关联渲染记录、磁盘 MP4 成品缓存、审核/排期/评论条目，且不可撤销。</p>
+                </>
+              )}
+              {confirmDialog.kind === 'idea' && (
+                <p>确定从创意池删除「{confirmDialog.text.slice(0, 80)}」？</p>
+              )}
+              {confirmDialog.kind === 'purge_seed' && (
+                <p>将删除工作台内置的 5 条示例创意（demo fixture）及其全部渲染产物和磁盘文件；你自己导入或生成的创意不受影响。</p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmDialog(null)}
+                className="rounded-md border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void executeConfirmAction()}
+                className="rounded-md bg-rose-700 px-4 py-2 text-xs font-medium text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                确认执行
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

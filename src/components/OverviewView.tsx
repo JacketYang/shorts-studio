@@ -7,6 +7,7 @@ import {
   formatAuditTime,
   localTimeZoneLabel,
 } from '../lib/audit-format';
+import { formatAuditEntityLabel } from '../lib/studio-display';
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock } from 'lucide-react';
 import type { StudioState } from '../types/ui';
 
@@ -154,7 +155,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
               onClick={() => onNavigate('library')}
               className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
             >
-              <span className="text-sm text-slate-700">待渲染规格 (spec_ready)</span>
+              <span className="text-sm text-slate-700">待渲染创作规格</span>
               <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                 {readySpecs}
                 <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
@@ -165,7 +166,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
               onClick={() => onNavigate('review')}
               className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
             >
-              <span className="text-sm text-slate-700">待人工审核 (in_review)</span>
+              <span className="text-sm text-slate-700">待人工审核</span>
               <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                 {inReview}
                 <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
@@ -176,7 +177,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
               onClick={() => onNavigate('calendar')}
               className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
             >
-              <span className="text-sm text-slate-700">已排期 / 待发包 (scheduled)</span>
+              <span className="text-sm text-slate-700">已排期 / 待上传发布</span>
               <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                 {scheduled}
                 <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
@@ -187,7 +188,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
               onClick={() => onNavigate('videos')}
               className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
             >
-              <span className="text-sm text-slate-700">已发布关联 (published)</span>
+              <span className="text-sm text-slate-700">已公开发布 ✓</span>
               <span className="flex items-center gap-2 font-mono text-sm font-semibold text-emerald-700 tabular-nums">
                 {published}
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
@@ -199,7 +200,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
         <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-2">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900">频道审计与运行记录</h2>
-            <span className="text-xs text-slate-500">仅显示当前频道 ({state.channel.slug})</span>
+            <span className="text-xs text-slate-500">当前频道 ({state.channel.title})</span>
           </div>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -210,13 +211,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
                     <span className="ml-1 font-normal text-slate-400">({localTimeZoneLabel()})</span>
                   </th>
                   <th className="pb-2 pr-4">动作</th>
-                  <th className="pb-2 pr-4">对象</th>
+                  <th className="pb-2 pr-4">对象标识</th>
                   <th className="pb-2">详情</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {state.audit_log.slice(0, 7).map((entry) => {
                   const rel = formatAuditRelative(entry.at);
+                  const entityBadge = formatAuditEntityLabel(entry.entity);
                   return (
                     <tr key={entry.id} className="h-10 hover:bg-slate-50">
                       <td className="py-2 pr-4 tabular-nums whitespace-nowrap">
@@ -231,7 +233,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
                           {auditActionLabel(entry.action)}
                         </span>
                       </td>
-                      <td className="py-2 pr-4 font-mono text-slate-600 whitespace-nowrap">{entry.entity}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">
+                        <span
+                          title={entry.entity}
+                          className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        >
+                          {entityBadge}
+                        </span>
+                      </td>
                       <td className="py-2 text-slate-600">
                         <div className="max-w-[320px] truncate" title={auditPayloadSummary(entry.payload)}>
                           {auditPayloadSummary(entry.payload) || '—'}

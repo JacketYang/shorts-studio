@@ -103,11 +103,14 @@ function buildSpecFromCreativeDraft(params: {
   item: Record<string, unknown>;
   idx: number;
   promptVersion: string;
+  intensityStep?: number;
+  generatorKind?: 'llm' | 'bot';
 }): VideoSpec {
   const { combo, item, idx } = params;
+  const step = Math.max(0, params.intensityStep ?? idx);
   const seed = Math.floor(100000 + Math.random() * 899999);
-  const dur = Math.min(60, Math.max(15, Number(item.duration_sec) || 26));
-  const hookLine = String(item.hook_line || 'Wait for the final bounce').slice(0, 60);
+  const dur = Math.min(48, Math.max(15, Number(item.duration_sec) || 24 + (idx % 3) * 3));
+  const hookLine = String(item.hook_line || 'Guess this physics melody').slice(0, 48);
   const title = String(item.title || `${combo.arena} ${combo.rule} simulation`).slice(0, 100);
   const isMelodyBounce = combo.mechanic === 'melody-bounce';
   const isPendulumWave = combo.mechanic === 'pendulum-wave';
@@ -115,7 +118,13 @@ function buildSpecFromCreativeDraft(params: {
 
   const paramsObj = isPendulumWave
     ? {
-        pendulum: { count: 15, length_min: 0.24, length_step: 0.022, max_angle_deg: 52, damping: 0.0 },
+        pendulum: {
+          count: 14 + step * 2,
+          length_min: 0.22,
+          length_step: Number((0.02 + step * 0.002).toFixed(3)),
+          max_angle_deg: Math.min(64, 52 + step * 3),
+          damping: 0.0,
+        },
         rule: {
           type:
             combo.rule === 'phase-flip'
@@ -123,13 +132,19 @@ function buildSpecFromCreativeDraft(params: {
               : combo.rule === 'gravity-pulse'
                 ? 'gravity_pulse'
                 : 'harmonic_sweep',
-          cycle_sec: 24,
+          cycle_sec: 22 + step * 2,
         },
         note_trigger: { on: 'center_crossing', velocity_from: 'phase' },
       }
     : isOrbitSync
       ? {
-          orbits: { count: 10, base_radius: 0.11, radius_step: 0.032, base_omega: 1.05, resonance_ratio: 0.14 },
+          orbits: {
+            count: 9 + step * 2,
+            base_radius: 0.11,
+            radius_step: 0.032,
+            base_omega: Number((1.05 + step * 0.12).toFixed(2)),
+            resonance_ratio: 0.14,
+          },
           rule: {
             type:
               combo.rule === 'reverse-outer'
@@ -147,9 +162,16 @@ function buildSpecFromCreativeDraft(params: {
               shape: ['circle', 'hexagon', 'triangle', 'ellipse', 'polygon'].includes(combo.arena) ? combo.arena : 'hexagon',
               size: 0.78,
               wall_thickness: 0.012,
-              rotation_deg_per_s: 8,
+              rotation_deg_per_s: 12 + step * 5,
             },
-            balls: { count_start: 1, radius: 0.025, speed: 0.56, restitution: 1.0, gravity: 0.1, max_count: 48 },
+            balls: {
+              count_start: 1,
+              radius: 0.024,
+              speed: Number((0.82 + step * 0.1).toFixed(2)),
+              restitution: 1.0,
+              gravity: 0.12,
+              max_count: 48 + step * 16,
+            },
             rule: {
               type:
                 combo.rule === 'grow-on-bounce'
@@ -159,17 +181,17 @@ function buildSpecFromCreativeDraft(params: {
                     : combo.rule === 'shrink-wall'
                       ? 'shrink_wall'
                       : 'split_on_bounce',
-              every_n_bounces: 3,
-              scale_factor: 1.03,
+              every_n_bounces: Math.max(1, 3 - (step % 2)),
+              scale_factor: Number((1.03 + step * 0.01).toFixed(3)),
             },
             note_trigger: { on: 'ball_wall_collision', velocity_from: 'impact' },
           }
         : {
-            balls: { count: 24, colors: ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4'] },
+            balls: { count: 20 + step * 4, colors: ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4'] },
             bins: { count: 4, layout: 'under-funnel' },
             mechanism: {
-              pegs: { rows: 7, jitter: 0.25 },
-              gates: [{ type: 'moving', period_s: 2.4 }],
+              pegs: { rows: 7 + (step % 2), jitter: Number((0.22 + step * 0.04).toFixed(2)) },
+              gates: [{ type: 'moving', period_s: Math.max(1.4, Number((2.4 - step * 0.2).toFixed(1))) }],
               spiral: { enabled: combo.arena === 'spiral' },
             },
             goal: { type: 'sorted_by_color', celebrate: 'confetti-light' },
@@ -255,24 +277,24 @@ function buildSpecFromCreativeDraft(params: {
       mode: 'sim-driven',
       music: {
         melody_ref: { source: 'library', id: combo.music_piece },
-        transpose: 0,
-        tempo_bpm: 104,
-        instrument: 'marimba',
+        transpose: step % 3 === 1 ? 2 : step % 3 === 2 ? -2 : 0,
+        tempo_bpm: 104 + step * 4,
+        instrument: step % 2 === 0 ? 'marimba' : 'glockenspiel',
         note_mapping: 'per_collision',
         wrap: 'loop',
-        reverb: 0.1,
+        reverb: 0.12,
       },
       mix: { target_lufs: -14, true_peak_db: -1 },
     },
     publish: {
       title,
-      description: `${String(item.description || hookLine)}\n\n#Shorts #satisfying #physics`,
-      tags: ['satisfying', 'physics simulation', combo.mechanic],
+      description: `${String(item.description || hookLine)}\n\n#physics #simulation #acoustics`,
+      tags: ['physics simulation', 'kinetic acoustics', combo.mechanic],
       category_id: '24',
       made_for_kids: false,
       contains_synthetic_media: false,
       default_language: 'en',
-      first_comment: String(item.first_comment || 'Did you expect that ending? 👇').slice(0, 200),
+      first_comment: String(item.first_comment || 'Which phase shift sounded sharpest to you?').slice(0, 200),
       schedule: { mode: 'auto', window_local: ['17:00', '22:00'] },
     },
     axes: {
@@ -284,17 +306,26 @@ function buildSpecFromCreativeDraft(params: {
       title_pattern: combo.title_pattern,
       ending: combo.ending,
       palette_family: params.profile.brand.palette_family,
-      instrument: 'marimba',
+      instrument: step % 2 === 0 ? 'marimba' : 'glockenspiel',
     },
     provenance: {
-      generator: { kind: 'llm', model: String(item._model || GEMINI_MODEL_T1), prompt_version: params.promptVersion },
+      generator: {
+        kind: params.generatorKind ?? 'llm',
+        model: String(item._model || GEMINI_MODEL_T1),
+        prompt_version: params.promptVersion,
+      },
       created_at: new Date().toISOString(),
     },
   };
 }
 
 function parseJsonArray(text: string): Array<Record<string, unknown>> {
-  const parsed = JSON.parse(text) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('AI 返回内容不是合法 JSON 格式，请检查当前生效引擎或重试');
+  }
   if (Array.isArray(parsed)) return parsed as Array<Record<string, unknown>>;
   if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
@@ -303,6 +334,226 @@ function parseJsonArray(text: string): Array<Record<string, unknown>> {
     }
   }
   return [];
+}
+
+function mechanicToEngine(mechanic: string): string {
+  if (mechanic === 'ball-sort') return 'plinko';
+  if (mechanic === 'pendulum-wave') return 'pendwave';
+  if (mechanic === 'orbit-sync') return 'orbits';
+  return 'hop';
+}
+
+function sanitizeAndFinalizeSpec(params: {
+  spec: VideoSpec;
+  melodies: MelodyEntry[];
+  recentTitles: string[];
+  existingKeys: Set<string>;
+  forbiddenTopics: string[];
+  variantIdx: number;
+}): VideoSpec {
+  const compliantMelodies = params.melodies.filter((m) =>
+    ['public-domain', 'cc0', 'original'].includes(m.license)
+  );
+  const melodyPool = compliantMelodies.length > 0 ? compliantMelodies : params.melodies;
+  const spec = structuredClone(params.spec);
+
+  // 1. Ensure unique spec_key matching ^[a-z0-9-]{6,80}$
+  let key = spec.spec_key
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 72);
+  if (key.length < 6) key = `spec-${Date.now().toString(36)}-${params.variantIdx}`;
+  while (params.existingKeys.has(key)) {
+    key = `${key.slice(0, 62)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+  params.existingKeys.add(key);
+  spec.spec_key = key;
+
+  // 2. Ensure melody license & library existence
+  if (spec.audio.mode !== 'none' && spec.audio.music?.melody_ref.source === 'library') {
+    const refId = spec.audio.music.melody_ref.id;
+    const found = melodyPool.find((m) => m.id === refId);
+    const chosen = found ?? melodyPool[params.variantIdx % Math.max(1, melodyPool.length)];
+    if (chosen) {
+      spec.audio.music.melody_ref.id = chosen.id;
+      spec.axes.music_piece = chosen.id;
+    }
+  }
+
+  // 3. Enforce 9:16 Shorts format & safe-zone timeline items
+  spec.format.aspect = '9:16';
+  spec.format.width = 1080;
+  spec.format.height = 1920;
+
+  // 4. Sanitize publish metadata & auto-diversify if exact duplicate or audit failure
+  const sanitized = sanitizeMetadataCandidate({
+    title: spec.publish.title,
+    hookLine: spec.concept.hook_line,
+    description: spec.publish.description,
+    tags: spec.publish.tags,
+    forbiddenTopics: params.forbiddenTopics,
+  });
+
+  const audit = auditPublishMetadata({
+    title: sanitized.title,
+    hookLine: sanitized.hookLine,
+    description: sanitized.description,
+    tags: sanitized.tags,
+    recentTitles: params.recentTitles,
+    forbiddenTopics: params.forbiddenTopics,
+  });
+
+  if (!audit.passed) {
+    const melTitle =
+      melodyPool.find((m) => m.id === spec.axes.music_piece)?.title ?? spec.axes.music_piece;
+    const diversified = diversifyMetadataLocal({
+      id: spec.spec_key,
+      engine: mechanicToEngine(spec.axes.mechanic),
+      category: spec.axes.mechanic === 'ball-sort' ? 'sort' : spec.axes.mechanic === 'melody-bounce' ? 'music' : 'phys',
+      baseTitle: `${sanitized.title} (${melTitle})`,
+      hookLine: sanitized.hookLine || `${spec.axes.arena} ${spec.axes.rule}`,
+      description: sanitized.description,
+      tags: sanitized.tags,
+      params: {
+        song: { name: melTitle },
+        dur: spec.format.duration_sec,
+        voice: spec.audio.music?.instrument ?? 'marimba',
+      },
+      seed: spec.scene.seed,
+      variant: params.variantIdx,
+      recentTitles: params.recentTitles,
+      forbiddenTopics: params.forbiddenTopics,
+    });
+    spec.publish.title = diversified.title;
+    spec.publish.description = diversified.description;
+    spec.publish.tags = diversified.tags;
+    spec.concept.hook_line = diversified.hookLine;
+  } else {
+    spec.publish.title = sanitized.title;
+    spec.publish.description = sanitized.description;
+    spec.publish.tags = sanitized.tags;
+    spec.concept.hook_line = sanitized.hookLine;
+  }
+
+  params.recentTitles.unshift(spec.publish.title);
+  spec.concept.working_title = spec.publish.title.slice(0, 140);
+  if (spec.concept.novelty_notes.trim().length < 22) {
+    spec.concept.novelty_notes = `Switches to ${spec.axes.arena} arena with ${spec.axes.rule} dynamics synced to ${spec.axes.music_piece}.`;
+  }
+  if (!spec.concept.twist || spec.concept.twist.trim().length < 12) {
+    spec.concept.twist = `At ${Math.round((spec.scene.arc?.climax_at ?? 0.85) * spec.format.duration_sec)}s the ${spec.axes.rule} cadence doubles cleanly.`;
+  }
+
+  // Sync hook timeline item in top-safe zone
+  const hookEvt = spec.timeline.find((t) => t.type === 'text' && t.role === 'hook');
+  if (hookEvt && hookEvt.type === 'text') {
+    hookEvt.t = 0;
+    hookEvt.dur = Math.min(2.0, hookEvt.dur || 1.6);
+    hookEvt.position = 'top-safe';
+    hookEvt.text = spec.concept.hook_line;
+  } else {
+    spec.timeline.unshift({
+      t: 0,
+      dur: 1.6,
+      type: 'text',
+      role: 'hook',
+      text: spec.concept.hook_line,
+      position: 'top-safe',
+      style: 'bold-white-shadow',
+    });
+  }
+
+  return spec;
+}
+
+export interface SeriesSourceProfile {
+  mechanic: string;
+  arena: string;
+  rule: string;
+  musicPiece: string;
+  melodyTitle: string;
+  seriesSlug: string;
+  seriesTitle: string;
+  nextEpisodeStart: number;
+  previousTwist: string | null;
+}
+
+export function inferSeriesProfileFromSource(params: {
+  sourceTitle: string;
+  sourceVideo?: RemoteVideo | null;
+  sourceSpec?: SpecRecord | null;
+  history: SpecRecord[];
+  melodies: MelodyEntry[];
+}): SeriesSourceProfile {
+  const titleLower = `${params.sourceTitle} ${params.sourceVideo?.title ?? ''}`.toLowerCase();
+  const compliantMelodies = params.melodies.filter((m) =>
+    ['public-domain', 'cc0', 'original'].includes(m.license)
+  );
+  const melodyPool = compliantMelodies.length > 0 ? compliantMelodies : params.melodies;
+
+  // 1. Mechanic
+  let mechanic = params.sourceSpec?.spec.axes.mechanic ?? '';
+  if (!mechanic && params.sourceVideo?.series_tag && TEMPLATE_REGISTRY[params.sourceVideo.series_tag]) {
+    mechanic = params.sourceVideo.series_tag;
+  }
+  if (!mechanic) {
+    if (/bin|sort|peg|plinko/.test(titleLower)) mechanic = 'ball-sort';
+    else if (/orbit|planet|resonance/.test(titleLower)) mechanic = 'orbit-sync';
+    else if (/pendulum|wave|oscillat/.test(titleLower)) mechanic = 'pendulum-wave';
+    else mechanic = 'melody-bounce';
+  }
+  const tmpl = TEMPLATE_REGISTRY[mechanic] ?? TEMPLATE_REGISTRY['melody-bounce'];
+
+  // 2. Music piece
+  let matchedMel =
+    (params.sourceSpec
+      ? melodyPool.find((m) => m.id === params.sourceSpec!.spec.axes.music_piece)
+      : undefined) ??
+    melodyPool.find((m) => titleLower.includes(m.title.toLowerCase())) ??
+    melodyPool.find((m) => /canon/.test(titleLower) && m.id.includes('canon')) ??
+    melodyPool.find((m) => /ode/.test(titleLower) && m.id.includes('ode')) ??
+    melodyPool.find((m) => /elise/.test(titleLower) && m.id.includes('elise')) ??
+    melodyPool.find((m) => m.license === 'public-domain') ??
+    melodyPool[0];
+
+  const musicPiece = matchedMel?.id ?? 'pd:canon-in-d';
+  const melodyTitle = matchedMel?.title ?? 'Canon in D';
+
+  // 3. Series slug & next episode number (avoid collisions across repeated clicks)
+  const rawSlug =
+    params.sourceSpec?.spec.concept.series?.slug ||
+    (matchedMel ? `${mechanic.slice(0, 4)}-${matchedMel.id.replace(/[^a-z0-9]+/gi, '-')}` : mechanic);
+  const seriesSlug = rawSlug
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48) || 'sequel-series';
+
+  const seriesTitle =
+    params.sourceSpec?.spec.concept.series?.title ||
+    (matchedMel ? `${melodyTitle} Escalation` : `${tmpl.name} Series`);
+
+  const maxEp = params.history.reduce((max, rec) => {
+    if (rec.series_id === seriesSlug || rec.spec.concept.series?.slug === seriesSlug) {
+      return Math.max(max, rec.episode ?? rec.spec.concept.series?.episode ?? 1);
+    }
+    return max;
+  }, params.sourceSpec?.episode ?? 1);
+
+  return {
+    mechanic,
+    arena: params.sourceSpec?.spec.axes.arena ?? tmpl.allowedAxes.arena[0] ?? 'hexagon',
+    rule: params.sourceSpec?.spec.axes.rule ?? tmpl.allowedAxes.rule[0] ?? 'split-on-bounce',
+    musicPiece,
+    melodyTitle,
+    seriesSlug,
+    seriesTitle,
+    nextEpisodeStart: maxEp + 1,
+    previousTwist: params.sourceSpec?.spec.concept.twist ?? null,
+  };
 }
 
 export async function generateSpecBatchWithGemini(params: {
@@ -431,6 +682,8 @@ export async function generateNextEpisodeSpecsWithGemini(params: {
   remoteVideos?: RemoteVideo[];
   sourceTitle: string;
   sourceMetricsSummary: string;
+  sourceVideo?: RemoteVideo | null;
+  sourceSpec?: SpecRecord | null;
   /** T12：上一集的 twist，续集必须换一个 */
   sourceTwist?: string | null;
   currentMonthSpendUsd: number;
@@ -441,24 +694,45 @@ export async function generateNextEpisodeSpecsWithGemini(params: {
   tokensOut: number;
   costUsd: number;
   model: string;
+  seriesProfile: SeriesSourceProfile;
 }> {
   assertBudgetAvailable(params.profile, params.currentMonthSpendUsd);
   const cfg = normalizeAiConfig(params.aiConfig ?? DEFAULT_AI_CONFIG);
 
   const guidance = buildAnalyticsGuidance(params.remoteVideos, params.history);
-  const combos = sampleNovelCombos(
-    3,
-    params.profile,
-    params.melodies.map((m) => m.id),
-    params.history,
-    guidance.armWeights
-  );
+  const seriesProfile = inferSeriesProfileFromSource({
+    sourceTitle: params.sourceTitle,
+    sourceVideo: params.sourceVideo,
+    sourceSpec: params.sourceSpec,
+    history: params.history,
+    melodies: params.melodies,
+  });
+  const tmpl = TEMPLATE_REGISTRY[seriesProfile.mechanic] ?? TEMPLATE_REGISTRY['melody-bounce'];
+  const arenas = tmpl.allowedAxes.arena.length > 0 ? tmpl.allowedAxes.arena : [seriesProfile.arena];
+  const rules = tmpl.allowedAxes.rule.length > 0 ? tmpl.allowedAxes.rule : [seriesProfile.rule];
+  const endings = tmpl.allowedAxes.ending.length > 0 ? tmpl.allowedAxes.ending : (['loop', 'reveal'] as const);
+  const altMelodies = params.melodies.filter((m) => ['public-domain', 'cc0', 'original'].includes(m.license));
 
+  const combos = [0, 1, 2].map((i) => ({
+    mechanic: seriesProfile.mechanic,
+    arena: arenas[(arenas.indexOf(seriesProfile.arena) + 1 + i) % arenas.length] ?? seriesProfile.arena,
+    rule: rules[(rules.indexOf(seriesProfile.rule) + i) % rules.length] ?? seriesProfile.rule,
+    music_piece:
+      i === 0 || altMelodies.length <= 1
+        ? seriesProfile.musicPiece
+        : (altMelodies.find((m) => m.id !== seriesProfile.musicPiece && m.license === 'public-domain')?.id ??
+          seriesProfile.musicPiece),
+    hook_style: (['escalation', 'prediction', 'countdown'] as const)[i % 3],
+    title_pattern: (['number-contrast', 'challenge', 'question'] as const)[i % 3],
+    ending: endings[i % endings.length] ?? 'loop',
+  }));
+
+  const prevTwist = params.sourceTwist ?? seriesProfile.previousTwist;
   const prompt = `Source breakout video: "${params.sourceTitle}" (${params.sourceMetricsSummary})
+Detected series: ${seriesProfile.seriesTitle} (slug=${seriesProfile.seriesSlug}, starting Part ${seriesProfile.nextEpisodeStart})
 Fatigued title openers to AVOID: ${JSON.stringify(guidance.fatiguedOpeners)}
-Previous episode twist to BEAT (must differ): ${JSON.stringify(params.sourceTwist ?? null)}
-Task: Produce 3 NEW sequel drafts. Keep the same mechanic/arena/rule/music_piece so it reads as one series, but escalate intensity one step beyond the source (raise fx_level, move arc_preset toward a harder curve, pull arc_climax_at earlier, tighten every_n_bounces, or raise balls.speed — change at least two).
-Every item MUST include a fresh twist that is NOT the same beat as the previous episode.
+Previous episode twist to BEAT (must differ): ${JSON.stringify(prevTwist)}
+Task: Produce 3 NEW sequel drafts (Part ${seriesProfile.nextEpisodeStart}, Part ${seriesProfile.nextEpisodeStart + 1}, Part ${seriesProfile.nextEpisodeStart + 2}). Keep the series spirit, escalate intensity step-by-step, and give each sequel a distinct title opener without #hashtags.
 Assigned combinations (3): ${JSON.stringify(combos)}
 Return JSON array of 3 items with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label.`;
 
@@ -494,34 +768,334 @@ Return JSON array of 3 items with fields: working_title, hook_line, payoff, nove
           hud_label: { type: Type.STRING },
         },
         required: [
-          'working_title', 'hook_line', 'payoff', 'novelty_notes', 'twist',
-          'duration_sec', 'title', 'description', 'first_comment',
-          'arc_preset', 'arc_climax_at', 'fx_level',
+          'working_title',
+          'hook_line',
+          'payoff',
+          'novelty_notes',
+          'twist',
+          'duration_sec',
+          'title',
+          'description',
+          'first_comment',
+          'arc_preset',
+          'arc_climax_at',
+          'fx_level',
         ],
       },
     },
   });
 
   const parsedItems = parseJsonArray(aiResult.text);
-  const specs = combos.map((combo, idx) =>
-    buildSpecFromCreativeDraft({
+  if (parsedItems.length === 0) {
+    throw new Error('AI 未返回有效续集方案，请重试或检查当前生效模型输出格式');
+  }
+
+  const recentTitles = [
+    ...params.history.map((h) => h.spec.publish.title),
+    ...(params.remoteVideos ?? []).filter((v) => !v.is_legacy).map((v) => v.title),
+  ];
+  const existingKeys = new Set(params.history.map((h) => h.spec.spec_key));
+
+  const specs = combos.map((combo, idx) => {
+    const ep = seriesProfile.nextEpisodeStart + idx;
+    const rawDraft = buildSpecFromCreativeDraft({
       channel: params.channel,
       profile: params.profile,
       combo,
       item: {
-        ...(parsedItems[idx] ?? {}),
+        ...(parsedItems[idx] ?? parsedItems[0] ?? {}),
         _model: aiResult.model,
-        series_slug: 'sequel-series',
-        series_episode: idx + 1,
-        series_title: 'Sequel Series',
+        series_slug: seriesProfile.seriesSlug,
+        series_episode: ep,
+        series_title: seriesProfile.seriesTitle,
       },
       idx,
-      promptVersion: 'next-episode-v1',
-    })
-  );
+      intensityStep: idx + 1,
+      promptVersion: 'next-episode-v2',
+    });
+    return sanitizeAndFinalizeSpec({
+      spec: rawDraft,
+      melodies: params.melodies,
+      recentTitles,
+      existingKeys,
+      forbiddenTopics: params.profile.brand.forbidden_topics,
+      variantIdx: idx + ep,
+    });
+  });
 
   return {
     specs,
+    tokensIn: aiResult.tokensIn,
+    tokensOut: aiResult.tokensOut,
+    costUsd: estimateCost(aiResult.tokensIn, aiResult.tokensOut),
+    model: aiResult.model,
+    seriesProfile,
+  };
+}
+
+export interface ChannelExpansionBasis {
+  topWinners: Array<{ title: string; mechanic: string; views: number; stayedPct: number; netSubs: number }>;
+  avoidedFormats: Array<{ title: string; stayedPct: number; views: number }>;
+  fatiguedOpeners: string[];
+  recommendedMixLabel: string;
+}
+
+export function analyzeChannelExpansionBasis(params: {
+  remoteVideos: RemoteVideo[];
+  history: SpecRecord[];
+}): ChannelExpansionBasis {
+  const guidance = buildAnalyticsGuidance(params.remoteVideos, params.history);
+  const active = params.remoteVideos.filter((v) => !v.is_legacy && v.views > 0);
+  const ranked = [...active].sort(
+    (a, b) =>
+      b.engaged_views +
+      (b.subs_gained - b.subs_lost) * 160 +
+      b.stayed_to_watch_pct * 6 -
+      (a.engaged_views + (a.subs_gained - a.subs_lost) * 160 + a.stayed_to_watch_pct * 6)
+  );
+  return {
+    topWinners: ranked.slice(0, 3).map((v) => ({
+      title: v.title,
+      mechanic: v.series_tag || 'melody-bounce',
+      views: v.views,
+      stayedPct: Number(v.stayed_to_watch_pct.toFixed(1)),
+      netSubs: v.subs_gained - v.subs_lost,
+    })),
+    avoidedFormats: active
+      .filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 32)
+      .slice(0, 3)
+      .map((v) => ({
+        title: v.title,
+        stayedPct: Number(v.stayed_to_watch_pct.toFixed(1)),
+        views: v.views,
+      })),
+    fatiguedOpeners: guidance.fatiguedOpeners,
+    recommendedMixLabel: guidance.scoreboard.weeklyHighlight,
+  };
+}
+
+export function buildDataDrivenExpansionDrafts(params: {
+  channel: Channel;
+  profile: ChannelProfile;
+  melodies: MelodyEntry[];
+  history: SpecRecord[];
+  remoteVideos: RemoteVideo[];
+  count: number;
+}): { specs: VideoSpec[]; basis: ChannelExpansionBasis } {
+  const guidance = buildAnalyticsGuidance(params.remoteVideos, params.history);
+  const basis = analyzeChannelExpansionBasis({
+    remoteVideos: params.remoteVideos,
+    history: params.history,
+  });
+  const compliantMelodies = params.melodies.filter((m) =>
+    ['public-domain', 'cc0', 'original'].includes(m.license)
+  );
+  const melodyPool = compliantMelodies.length > 0 ? compliantMelodies : params.melodies;
+
+  // Penalize mechanics associated with <32% stayed videos
+  const adjustedWeights = { ...guidance.armWeights };
+  for (const rv of params.remoteVideos) {
+    if (!rv.is_legacy && rv.stayed_to_watch_pct > 0 && rv.stayed_to_watch_pct < 32) {
+      if (TEMPLATE_REGISTRY[rv.series_tag]) {
+        adjustedWeights[rv.series_tag] = (adjustedWeights[rv.series_tag] ?? 0) - 2.0;
+      }
+    }
+  }
+
+  const combos = sampleNovelCombos(
+    params.count,
+    params.profile,
+    melodyPool.map((m) => m.id),
+    params.history,
+    adjustedWeights
+  );
+
+  const recentTitles = [
+    ...params.history.map((h) => h.spec.publish.title),
+    ...params.remoteVideos.filter((v) => !v.is_legacy).map((v) => v.title),
+  ];
+  const existingKeys = new Set(params.history.map((h) => h.spec.spec_key));
+  const arcCycle = ['drop', 'ramp', 'tease-then-build', 'countdown'] as const;
+
+  const specs = combos.map((combo, idx) => {
+    const mel = melodyPool.find((m) => m.id === combo.music_piece);
+    const melName = mel?.title ?? combo.music_piece;
+    const dur = combo.mechanic === 'ball-sort' ? 19 : combo.mechanic === 'melody-bounce' ? 26 + idx * 2 : 30 + idx * 2;
+    const rawDraft = buildSpecFromCreativeDraft({
+      channel: params.channel,
+      profile: params.profile,
+      combo,
+      item: {
+        _model: 'local-bandit-expander',
+        working_title: `${melName} in ${combo.arena} (${combo.rule})`,
+        hook_line: idx % 2 === 0 ? `Can you recognize ${melName}?` : `${combo.arena} physics at 1.4x speed`,
+        payoff: `Deterministic ${combo.mechanic} triggers every note of ${melName} with an accelerating ${combo.rule} climax.`,
+        novelty_notes: `Data-driven expansion using ${combo.arena} arena, ${combo.rule} dynamics, and licensed ${melName} (${mel?.license ?? 'public-domain'}) avoiding low-retention openers.`,
+        twist: `At ${Math.round(dur * 0.84)}s the ${combo.rule} cadence shifts into double-time polyphony`,
+        duration_sec: dur,
+        title: `${melName} Inside ${combo.arena} — ${combo.rule} Edition`,
+        description: `Code-rendered 9:16 kinetic simulation syncing ${combo.mechanic} impacts directly to ${melName}.\nWhich timing transition sounded cleanest to you?`,
+        first_comment: `Could you name "${melName}" within the first 5 seconds?`,
+        arc_preset: arcCycle[idx % arcCycle.length],
+        arc_climax_at: 0.84,
+        fx_level: idx % 2 === 0 ? 3 : 2,
+      },
+      idx,
+      intensityStep: idx,
+      promptVersion: 'data-expand-local-v1',
+      generatorKind: 'bot',
+    });
+
+    return sanitizeAndFinalizeSpec({
+      spec: rawDraft,
+      melodies: params.melodies,
+      recentTitles,
+      existingKeys,
+      forbiddenTopics: params.profile.brand.forbidden_topics,
+      variantIdx: idx,
+    });
+  });
+
+  return { specs, basis };
+}
+
+export async function generateDataDrivenExpansionSpecs(params: {
+  channel: Channel;
+  profile: ChannelProfile;
+  melodies: MelodyEntry[];
+  history: SpecRecord[];
+  remoteVideos: RemoteVideo[];
+  count: number;
+  mode: 'local' | 'ai';
+  currentMonthSpendUsd: number;
+  aiConfig?: AiProviderConfig;
+}): Promise<{
+  specs: VideoSpec[];
+  basis: ChannelExpansionBasis;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  model: string;
+}> {
+  if (params.mode === 'local') {
+    const local = buildDataDrivenExpansionDrafts(params);
+    return {
+      specs: local.specs,
+      basis: local.basis,
+      tokensIn: 0,
+      tokensOut: 0,
+      costUsd: 0,
+      model: 'local-bandit-expander',
+    };
+  }
+
+  assertBudgetAvailable(params.profile, params.currentMonthSpendUsd);
+  const cfg = normalizeAiConfig(params.aiConfig ?? DEFAULT_AI_CONFIG);
+  const guidance = buildAnalyticsGuidance(params.remoteVideos, params.history);
+  const basis = analyzeChannelExpansionBasis({
+    remoteVideos: params.remoteVideos,
+    history: params.history,
+  });
+  const compliantMelodies = params.melodies.filter((m) =>
+    ['public-domain', 'cc0', 'original'].includes(m.license)
+  );
+  const melodyPool = compliantMelodies.length > 0 ? compliantMelodies : params.melodies;
+  const combos = sampleNovelCombos(
+    params.count,
+    params.profile,
+    melodyPool.map((m) => m.id),
+    params.history,
+    guidance.armWeights
+  );
+
+  const prompt = `Channel: ${params.channel.slug} (${params.profile.niche})
+Data-driven expansion basis:
+- Proven winners (expand from these pacing & recognizable musical payoffs): ${JSON.stringify(basis.topWinners)}
+- Low-retention formats to AVOID (<32% stayed): ${JSON.stringify(basis.avoidedFormats)}
+- Fatigued title openers strictly BANNED: ${JSON.stringify(basis.fatiguedOpeners)}
+- 60/30/10 Bandit strategy: ${basis.recommendedMixLabel}
+- Compliant public-domain/CC0/original melodies: ${melodyPool.map((m) => `${m.id} (${m.title})`).join(', ')}
+- Assigned distinct combinations (${combos.length}): ${JSON.stringify(combos)}
+
+Return a JSON array of ${combos.length} compliant, publish-ready 9:16 Shorts drafts with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label.`;
+
+  const aiResult = await callStructuredAi({
+    aiConfig: cfg,
+    systemInstruction: cfg.prompts.specgen_system,
+    prompt,
+    expectArray: true,
+    responseSchema: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          working_title: { type: Type.STRING },
+          hook_line: { type: Type.STRING },
+          payoff: { type: Type.STRING },
+          novelty_notes: { type: Type.STRING },
+          twist: { type: Type.STRING },
+          duration_sec: { type: Type.NUMBER },
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          first_comment: { type: Type.STRING },
+          arc_preset: { type: Type.STRING, enum: ['ramp', 'tease-then-build', 'wave', 'countdown', 'drop'] },
+          arc_climax_at: { type: Type.NUMBER },
+          fx_level: { type: Type.INTEGER, enum: [2, 3] },
+          hud_counter: { type: Type.STRING, enum: ['none', 'balls', 'notes', 'bounces', 'bins_filled'] },
+          hud_label: { type: Type.STRING },
+        },
+        required: [
+          'working_title',
+          'hook_line',
+          'payoff',
+          'novelty_notes',
+          'twist',
+          'duration_sec',
+          'title',
+          'description',
+          'first_comment',
+          'arc_preset',
+          'arc_climax_at',
+          'fx_level',
+        ],
+      },
+    },
+  });
+
+  const parsedItems = parseJsonArray(aiResult.text);
+  if (parsedItems.length === 0) {
+    throw new Error('AI 未返回有效扩散创作方案，请重试或改用「无 AI 数据合规扩散」');
+  }
+
+  const recentTitles = [
+    ...params.history.map((h) => h.spec.publish.title),
+    ...params.remoteVideos.filter((v) => !v.is_legacy).map((v) => v.title),
+  ];
+  const existingKeys = new Set(params.history.map((h) => h.spec.spec_key));
+
+  const specs = combos.map((combo, idx) => {
+    const rawDraft = buildSpecFromCreativeDraft({
+      channel: params.channel,
+      profile: params.profile,
+      combo,
+      item: { ...(parsedItems[idx] ?? parsedItems[0] ?? {}), _model: aiResult.model },
+      idx,
+      intensityStep: idx,
+      promptVersion: 'data-expand-ai-v1',
+    });
+    return sanitizeAndFinalizeSpec({
+      spec: rawDraft,
+      melodies: params.melodies,
+      recentTitles,
+      existingKeys,
+      forbiddenTopics: params.profile.brand.forbidden_topics,
+      variantIdx: idx,
+    });
+  });
+
+  return {
+    specs,
+    basis,
     tokensIn: aiResult.tokensIn,
     tokensOut: aiResult.tokensOut,
     costUsd: estimateCost(aiResult.tokensIn, aiResult.tokensOut),

@@ -502,7 +502,7 @@ export interface QuotaLedgerEntry {
 export interface AICallEntry {
   id: string;
   channel_id: string;
-  purpose: 'specgen' | 'next_episode' | 'qa_vision' | 'comment_draft' | 'metadata_rewrite';
+  purpose: 'specgen' | 'next_episode' | 'qa_vision' | 'comment_draft' | 'metadata_rewrite' | 'data_expand';
   model: string;
   tokens_in: number;
   tokens_out: number;
@@ -638,11 +638,18 @@ export interface ValidationIssue {
 export type AiProviderType = 'gemini' | 'openai-compatible' | 'anthropic';
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'max';
 
+export interface AiProviderSlotConfig {
+  base_url: string;
+  model: string;
+  thinking_level: ThinkingLevel;
+}
+
 export interface AiProviderConfig {
   provider: AiProviderType;
   base_url: string;
   model: string;
   thinking_level: ThinkingLevel;
+  providers?: Partial<Record<AiProviderType, AiProviderSlotConfig>>;
   prompts: {
     specgen_system: string;
     next_episode: string;

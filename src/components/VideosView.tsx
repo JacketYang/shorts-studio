@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, ChevronDown, ChevronUp, Edit3, EyeOff, FileSpreadsheet, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { BarChart3, ChevronDown, ChevronUp, Edit3, EyeOff, FileSpreadsheet, Layers, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import type { RemoteVideo } from '../domain/types';
+import {
+  formatUtc8DateTime,
+  performanceTierLabel,
+  privacyLabel,
+  shortCode,
+} from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 
 interface VideosViewProps {
@@ -24,8 +30,9 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
   const [subTab, setSubTab] = useState<'all' | 'legacy' | 'csv' | 'scoreboard'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [csvText, setCsvText] = useState(SAMPLE_STUDIO_CSV);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [sequelReadyCount, setSequelReadyCount] = useState<number>(0);
+  const [expandCount, setExpandCount] = useState<2 | 3 | 4>(3);
   const [deleteTarget, setDeleteTarget] = useState<RemoteVideo | null>(null);
   const [confirmTitle, setConfirmTitle] = useState('');
   const [editTarget, setEditTarget] = useState<RemoteVideo | null>(null);
@@ -97,13 +104,16 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '同步 YouTube 远端视频失败');
+        setStatusMsg({ ok: false, text: data.error ?? '同步 YouTube 远端视频失败' });
       } else {
-        setStatusMsg(
-          `已从 YouTube API 同步 ${data.syncedCount} 条远端视频与统计快照（消耗配额 ${data.quotaUsed} units）`
-        );
+        setStatusMsg({
+          ok: true,
+          text: `已从 YouTube API 同步 ${data.syncedCount} 条远端视频与统计快照（消耗配额 ${data.quotaUsed} 单位）`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? `同步失败：${err.message}` : '同步远端视频请求失败' });
     } finally {
       setBusy(false);
     }
@@ -123,23 +133,72 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           channelId: state.channel.id,
+          sourceVideoId: video.id,
           sourceTitle: video.title,
           sourceMetricsSummary: summary,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '生成下一集失败');
+        setStatusMsg({ ok: false, text: `「做下一集」失败：${data.error ?? '生成下一集失败'}` });
+      } else {
+        const count = Array.isArray(data.created) ? data.created.length : 0;
+        const epLabel = data.series ? `（系列 ${data.series.title} 第 ${data.series.nextEpisodeStart} 集起）` : '';
+        setSequelReadyCount(count);
+        setStatusMsg({
+          ok: true,
+          text: `已基于「${video.title}」生成 ${count} 条合规续集创意${epLabel}（模型 ${data.model ?? 'AI'} · $${Number(
+            data.cost_usd ?? 0
+          ).toFixed(4)}）`,
+        });
+        await onRefresh();
+      }
+    } catch (err) {
+      setStatusMsg({
+        ok: false,
+        text: err instanceof Error ? `「做下一集」请求异常：${err.message}` : '「做下一集」请求失败',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExpandBatch = async (mode: 'local' | 'ai') => {
+    setBusy(true);
+    setStatusMsg(null);
+    setSequelReadyCount(0);
+    try {
+      const res = await fetch('/api/analytics/expand-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channelId: state.channel.id,
+          count: expandCount,
+          mode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ ok: false, text: `数据扩散创作失败：${data.error ?? '请求错误'}` });
       } else {
         const count = Array.isArray(data.created) ? data.created.length : 0;
         setSequelReadyCount(count);
-        setStatusMsg(
-          `已基于 "${video.title}" 生成 ${count} 条续集变体 VideoSpec（Model: ${data.model ?? 'gemini'} · $${Number(
-            data.cost_usd ?? 0
-          ).toFixed(4)}）`
-        );
+        setStatusMsg({
+          ok: true,
+          text:
+            mode === 'local'
+              ? `已完成无 AI 数据合规扩散：基于高表现爆款与 60/30/10 配比生成 ${count} 条可发布 VideoSpec（已通过公版音频/防撞/9:16 校验）`
+              : `已完成 AI 数据驱动扩散：模型 ${data.model ?? 'AI'} 生成 ${count} 条合规 VideoSpec（$${Number(
+                  data.cost_usd ?? 0
+                ).toFixed(4)}）`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({
+        ok: false,
+        text: err instanceof Error ? `数据扩散创作异常：${err.message}` : '数据扩散创作请求失败',
+      });
     } finally {
       setBusy(false);
     }
@@ -162,12 +221,17 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '批量修改隐私失败');
+        setStatusMsg({ ok: false, text: data.error ?? '批量修改可见性失败' });
       } else {
-        setStatusMsg(`已将 ${data.updatedCount} 条视频批量设为 ${privacy} 并写入审计日志`);
+        setStatusMsg({
+          ok: true,
+          text: `已将 ${data.updatedCount} 条视频批量设为「${privacyLabel(privacy)}」并写入审计日志`,
+        });
         setSelectedIds([]);
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? `批量修改失败：${err.message}` : '批量修改可见性失败' });
     } finally {
       setBusy(false);
     }
@@ -188,12 +252,17 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? 'CSV 导入失败');
+        setStatusMsg({ ok: false, text: data.error ?? 'CSV 导入失败' });
       } else {
-        setStatusMsg(`已解析并更新 ${data.importedCount} 条视频指标快照（含继续观看率估算与评分分层）`);
+        setStatusMsg({
+          ok: true,
+          text: `已解析并更新 ${data.importedCount} 条视频指标快照（含继续观看率估算与评分分层）`,
+        });
         await onRefresh();
         setSubTab('all');
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? `CSV 导入异常：${err.message}` : 'CSV 导入失败' });
     } finally {
       setBusy(false);
     }
@@ -214,13 +283,15 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '删除失败');
+        setStatusMsg({ ok: false, text: data.error ?? '删除失败' });
       } else {
-        setStatusMsg(`已删除远端记录 "${deleteTarget.title}" 并记录审计日志`);
+        setStatusMsg({ ok: true, text: `已删除远端记录「${deleteTarget.title}」并记录审计日志` });
         setDeleteTarget(null);
         setConfirmTitle('');
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? `删除异常：${err.message}` : '删除请求失败' });
     } finally {
       setBusy(false);
     }
@@ -388,39 +459,79 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         </div>
       </div>
 
-      {/* Data-Driven Channel Strategy Summary */}
+      {/* Data-Driven Channel Strategy Summary & Compliant Expansion */}
       {(() => {
         const active = state.remote_videos.filter((v) => !v.is_legacy && v.views > 0);
-        if (active.length === 0) return null;
         const legacyPublicCount = state.remote_videos.filter((v) => v.is_legacy && v.privacy === 'public').length;
         const topSub = [...active].sort((a, b) => b.subs_gained - a.subs_gained || b.engaged_views - a.engaged_views)[0];
         const topStayed = [...active].filter((v) => v.views >= 300).sort((a, b) => b.stayed_to_watch_pct - a.stayed_to_watch_pct)[0];
         const lowStayedCount = active.filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 32).length;
         return (
-          <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-700 space-y-1.5">
-            <div className="font-semibold text-slate-900">
-              数据驱动调优状态（AI 生成与 60/30/10 选品已自动加权）
+          <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-700 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <Layers className="h-4 w-4 text-slate-600" />
+                  基于表现数据合规扩散创作（已接入 60/30/10 配比与合规守卫）
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  自动提取高完播/高涨粉方向、避开 &lt;32% 低迷题材与撞车开头；每条强制校验公版/CC0 音频、防重复标题与 9:16 安全区。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="扩散生成条数"
+                  value={expandCount}
+                  onChange={(e) => setExpandCount(Number(e.target.value) as 2 | 3 | 4)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                >
+                  <option value={2}>扩散 2 条</option>
+                  <option value={3}>扩散 3 条</option>
+                  <option value={4}>扩散 4 条</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleExpandBatch('local')}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  无 AI 数据合规扩散 ({expandCount}条)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleExpandBatch('ai')}
+                  className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  AI 数据驱动扩散 ({expandCount}条)
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-3 pt-1">
-              <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
-                <div className="text-[11px] text-slate-500">最高涨粉 / 主打方向</div>
-                <div className="mt-0.5 font-medium text-slate-900 truncate">
-                  {topSub ? `${topSub.title} (+${topSub.subs_gained} 订)` : '—'}
+
+            {active.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-3 pt-1">
+                <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">最高涨粉 / 主打扩产方向</div>
+                  <div className="mt-0.5 font-medium text-slate-900 truncate">
+                    {topSub ? `${topSub.title} (+${topSub.subs_gained} 订)` : '—'}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">最高继续观看率样本</div>
+                  <div className="mt-0.5 font-medium text-slate-900 truncate">
+                    {topStayed ? `${topStayed.stayed_to_watch_pct.toFixed(1)}% · ${topStayed.title}` : '—'}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">自动降权 / 待治理项</div>
+                  <div className="mt-0.5 font-medium text-slate-900">
+                    {lowStayedCount} 条低留存(&lt;32%)已避开 · {legacyPublicCount} 条旧视频待不公开
+                  </div>
                 </div>
               </div>
-              <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
-                <div className="text-[11px] text-slate-500">最高继续观看率</div>
-                <div className="mt-0.5 font-medium text-slate-900 truncate">
-                  {topStayed ? `${topStayed.stayed_to_watch_pct.toFixed(1)}% · ${topStayed.title}` : '—'}
-                </div>
-              </div>
-              <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
-                <div className="text-[11px] text-slate-500">待优化 / 清理项</div>
-                <div className="mt-0.5 font-medium text-slate-900">
-                  {lowStayedCount} 条低留存(&lt;32%)已降权 · {legacyPublicCount} 条旧中文视频待不公开
-                </div>
-              </div>
-            </div>
+            )}
           </div>
         );
       })()}
@@ -439,14 +550,20 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       )}
 
       {statusMsg && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-800">
-          <span>{statusMsg}</span>
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            statusMsg.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <span>{statusMsg.text}</span>
           {sequelReadyCount > 0 && (
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onNavigate('library')}
-                className="rounded border border-slate-200 px-2.5 py-1 text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
               >
                 前往创意库查看
               </button>
@@ -467,20 +584,22 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="w-10 px-4 py-3">选择</th>
-                <th className="px-4 py-3">视频标题 / ID</th>
-                <th className="px-4 py-3">隐私状态</th>
-                <th className="px-4 py-3 text-right">播放 / 深度观看</th>
-                <th className="px-4 py-3 text-right">继续观看%</th>
-                <th className="px-4 py-3 text-right">订阅净增</th>
-                <th className="px-4 py-3 text-right">分层</th>
-                <th className="px-4 py-3 text-right">操作</th>
+                <th className="w-10 px-4 py-3 whitespace-nowrap">选择</th>
+                <th className="px-4 py-3">视频编号 / 标题 / 发布时间 (UTC+8)</th>
+                <th className="px-4 py-3 whitespace-nowrap">可见状态</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">播放 / 深度观看</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">继续观看%</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">订阅净增</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">表现分层</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {displayedVideos.map((v) => {
                 const isExpanded = expandedCurveId === v.id;
                 const hasCurve = (v.retention_curve?.length ?? 0) >= 2;
+                const tierMeta = performanceTierLabel(v.performance_tier);
+                const videoCode = shortCode('视频', v.id);
                 return (
                   <React.Fragment key={v.id}>
                     <tr className="hover:bg-slate-50/70">
@@ -494,33 +613,46 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                         />
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{v.title}</div>
-                        <div className="mt-0.5 font-mono text-slate-500">
-                          {v.yt_video_id} · {v.duration_sec}s {v.is_legacy ? '· 历史无关' : ''}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            title={`内部 ID: ${v.id} / YT: ${v.yt_video_id}`}
+                            className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shrink-0"
+                          >
+                            {videoCode}
+                          </span>
+                          <span className="font-medium text-slate-900">{v.title}</span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                          {formatUtc8DateTime(v.published_at)} (UTC+8) · {v.duration_sec}秒 · YT:{v.yt_video_id}
+                          {v.is_legacy ? ' · 历史旧视频' : ''}
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-slate-700">{v.privacy}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900">
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${
+                            v.privacy === 'public'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : v.privacy === 'unlisted'
+                                ? 'border-slate-200 bg-slate-50 text-slate-600'
+                                : 'border-amber-200 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {privacyLabel(v.privacy)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                         {v.views.toLocaleString()} / {v.engaged_views.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {v.stayed_to_watch_pct.toFixed(1)}%
                         {v.stayed_is_estimated ? ' (估算)' : ''}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900">
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                         {v.subs_gained - v.subs_lost >= 0 ? `+${v.subs_gained - v.subs_lost}` : v.subs_gained - v.subs_lost}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-medium">
-                        <span
-                          className={
-                            v.performance_tier === 'breakout'
-                              ? 'text-emerald-700'
-                              : v.performance_tier === 'flop'
-                                ? 'text-rose-700'
-                                : 'text-slate-700'
-                          }
-                        >
-                          {v.performance_tier ?? 'pending'}
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <span className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${tierMeta.toneClass}`}>
+                          {tierMeta.label}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -797,16 +929,22 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                 });
                 const data = await res.json();
                 if (!res.ok) {
-                  setStatusMsg(data.error ?? '更新元数据失败');
+                  setStatusMsg({ ok: false, text: data.error ?? '更新元数据失败' });
                 } else {
-                  setStatusMsg(
-                    `已更新「${data.video.title}」元数据${
+                  setStatusMsg({
+                    ok: true,
+                    text: `已更新「${data.video.title}」元数据${
                       data.quotaUsed ? `（已同步至 YouTube，消耗 ${data.quotaUsed} 配额单位）` : '（仅更新本地快照）'
-                    }`
-                  );
+                    }`,
+                  });
                   setEditTarget(null);
                   await onRefresh();
                 }
+              } catch (err) {
+                setStatusMsg({
+                  ok: false,
+                  text: err instanceof Error ? `更新元数据失败：${err.message}` : '更新元数据请求失败',
+                });
               } finally {
                 setBusy(false);
               }

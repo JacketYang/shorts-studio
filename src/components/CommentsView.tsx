@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { EyeOff, Info, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import type { CommentRecord } from '../domain/types';
+import { formatUtc8DateTime, shortCode } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 
 interface CommentsViewProps {
@@ -8,10 +9,17 @@ interface CommentsViewProps {
   onRefresh: () => Promise<void>;
 }
 
+function commentStatusMeta(status: CommentRecord['status']): { label: string; cls: string } {
+  if (status === 'inbox') return { label: '待处理', cls: 'border-amber-200 bg-amber-50 text-amber-800' };
+  if (status === 'replied') return { label: '已回复', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+  if (status === 'hidden') return { label: '已隐藏', cls: 'border-slate-200 bg-slate-100 text-slate-600' };
+  return { label: '已忽略', cls: 'border-slate-200 bg-slate-50 text-slate-500' };
+}
+
 export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) => {
   const [filter, setFilter] = useState<'inbox' | 'all'>('inbox');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
@@ -31,11 +39,16 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '拉取评论失败');
+        setStatusMsg({ ok: false, text: data.error ?? '拉取评论失败' });
       } else {
-        setStatusMsg(`已同步远端评论 ${data.syncedCount} 条（新增 ${data.addedCount} 条进入收件箱）`);
+        setStatusMsg({
+          ok: true,
+          text: `已同步远端评论 ${data.syncedCount} 条（新增 ${data.addedCount} 条进入收件箱）`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '拉取评论失败' });
     } finally {
       setSyncing(false);
     }
@@ -48,11 +61,13 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
       const res = await fetch(`/api/comments/${comment.id}/draft`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? 'AI 起草失败');
+        setStatusMsg({ ok: false, text: data.error ?? 'AI 起草失败' });
       } else {
         setDrafts((prev) => ({ ...prev, [comment.id]: data.comment?.ai_draft ?? '' }));
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : 'AI 起草失败' });
     } finally {
       setBusyId(null);
     }
@@ -71,11 +86,13 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '发送失败');
+        setStatusMsg({ ok: false, text: data.error ?? '发送失败' });
       } else {
-        setStatusMsg(`已回复 ${comment.author}（消耗 50 配额单位）`);
+        setStatusMsg({ ok: true, text: `已回复 ${comment.author}（消耗 50 配额单位）` });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '发送回复失败' });
     } finally {
       setBusyId(null);
     }
@@ -90,10 +107,18 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       });
-      if (res.ok) {
-        setStatusMsg(action === 'hide' ? `已隐藏垃圾评论 (${comment.author})` : `已忽略评论`);
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ ok: false, text: data.error ?? '操作失败' });
+      } else {
+        setStatusMsg({
+          ok: true,
+          text: action === 'hide' ? `已隐藏垃圾评论 (${comment.author})` : '已忽略评论',
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '评论处理失败' });
     } finally {
       setBusyId(null);
     }
@@ -126,7 +151,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         <button
           type="button"
           disabled={syncing}
-          onClick={handleSync}
+          onClick={() => void handleSync()}
           className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
@@ -142,19 +167,32 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
       </div>
 
       {statusMsg && (
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-800">
-          {statusMsg}
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            statusMsg.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {statusMsg.text}
         </div>
       )}
 
       <div className="space-y-3">
         {visibleComments.map((c) => {
           const isBusy = busyId === c.id;
+          const statusMeta = commentStatusMeta(c.status);
           return (
             <div key={c.id} className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <MessageSquare className="h-3.5 w-3.5 text-slate-400" />
+                  <span
+                    title={c.id}
+                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                  >
+                    {shortCode('评论', c.id)}
+                  </span>
                   <span className="font-semibold text-slate-900">{c.author}</span>
                   <span className="text-slate-400">·</span>
                   <span className="font-mono text-slate-600">{c.video_title}</span>
@@ -174,9 +212,14 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                     </span>
                   )}
                 </div>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  权重 {c.priority_score} · {c.status}
-                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-mono text-slate-500 tabular-nums">
+                    权重 {c.priority_score} · {formatUtc8DateTime(c.created_at)}
+                  </span>
+                  <span className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${statusMeta.cls}`}>
+                    {statusMeta.label}
+                  </span>
+                </div>
               </div>
 
               <p className="text-sm text-slate-800">{c.text}</p>
@@ -197,7 +240,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleDraft(c)}
+                        onClick={() => void handleDraft(c)}
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
@@ -206,7 +249,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                       <button
                         type="button"
                         disabled={isBusy || !getDraftValue(c).trim()}
-                        onClick={() => handleSend(c)}
+                        onClick={() => void handleSend(c)}
                         className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Send className="h-3.5 w-3.5" />
@@ -215,7 +258,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleModerate(c, 'hide')}
+                        onClick={() => void handleModerate(c, 'hide')}
                         className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                       >
                         <EyeOff className="h-3.5 w-3.5" />
@@ -229,6 +272,11 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                   <div className="rounded bg-slate-50 p-2.5 text-xs text-slate-700">
                     <span className="font-medium text-slate-900">已回复：</span>
                     {c.reply_text}
+                    {c.replied_at && (
+                      <span className="ml-2 font-mono text-[11px] text-slate-400">
+                        ({formatUtc8DateTime(c.replied_at)} UTC+8)
+                      </span>
+                    )}
                   </div>
                 )
               )}

@@ -23,6 +23,16 @@ import {
   utcToZonedWallTime,
   zonedWallTimeToUtc,
 } from '../domain/timezone';
+import {
+  UTC8_TZ,
+  describeVideoPublishStatus,
+  formatUtc8DateTime,
+  formatUtc8Time,
+  formatUtc8WeekdayLabel,
+  privacyLabel,
+  shortCode,
+  toUtc8WallDateKey,
+} from '../lib/studio-display';
 import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
 import { renderVideo } from '../workbench/engine/render';
 import { buildScene, themeOf } from '../workbench/scenes';
@@ -58,13 +68,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   const [renderProgress, setRenderProgress] = useState<{ stage: string; p: number } | null>(null);
 
   const weekDays = useMemo(() => {
-    const base = new Date();
-    base.setUTCHours(0, 0, 0, 0);
+    const todayKey = toUtc8WallDateKey(new Date());
+    const startUtc8 = zonedWallTimeToUtc(`${todayKey}T00:00`, UTC8_TZ) ?? new Date();
     return Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(base.getTime() + i * 86400_000);
-      const key = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short', timeZone: 'UTC' });
-      const items = state.videos.filter((v) => v.scheduled_at.slice(0, 10) === key);
+      const d = new Date(startUtc8.getTime() + i * 86400_000);
+      const key = toUtc8WallDateKey(d);
+      const label = formatUtc8WeekdayLabel(d);
+      const items = state.videos.filter((v) => toUtc8WallDateKey(v.scheduled_at) === key);
       return { key, label, items };
     });
   }, [state.videos]);
@@ -92,16 +102,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
         setStatusMsg(data.error ?? '发布操作失败');
       } else if (opts.simulateNetworkDrop) {
         setStatusMsg(
-          `已模拟 90% 断网：远端已记录幂等 ID (${data.video?.yt_video_id})，点击「立即上传」将自动恢复而不重复创建。`
+          `已模拟 90% 断网：远端已记录幂等 ID (${data.video?.yt_video_id})，点击「立即发布」将自动恢复而不重复创建。`
         );
       } else if (data.alreadyExisted) {
         setStatusMsg(`幂等恢复成功：复用远端视频 ${data.video?.yt_video_id}，未重复扣除 1,600 上传配额！`);
       } else {
+        const pubStatus = data.video
+          ? describeVideoPublishStatus(data.video, state.remote_videos).label
+          : '已处理';
         setStatusMsg(
-          `操作完成：状态 ${data.video?.state}${data.video?.yt_video_id ? ` (${data.video.yt_video_id})` : ''}`
+          `操作完成：${pubStatus}${data.video?.yt_video_id ? ` · YT ID: ${data.video.yt_video_id}` : ''}`
         );
       }
       await onRefresh();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `发布请求异常：${err.message}` : '发布请求失败');
     } finally {
       setBusy(false);
     }
@@ -110,22 +125,31 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   const handleRescheduleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rescheduleTarget || !rescheduleIso) return;
+    const utc = zonedWallTimeToUtc(rescheduleIso, UTC8_TZ);
+    if (!utc) {
+      setStatusMsg('排期时间格式无效，请重新选择北京时间');
+      return;
+    }
     setBusy(true);
     setStatusMsg(null);
     try {
       const res = await fetch(`/api/videos/${rescheduleTarget.id}/schedule`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scheduledAt: new Date(rescheduleIso).toISOString() }),
+        body: JSON.stringify({ scheduledAt: utc.toISOString() }),
       });
       const data = await res.json();
       if (!res.ok) {
         setStatusMsg(data.error ?? '调整排期失败');
       } else {
-        setStatusMsg(`已将「${rescheduleTarget.title}」排期调整至 ${data.video.scheduled_at.slice(0, 16).replace('T', ' ')} UTC`);
+        setStatusMsg(
+          `已将「${rescheduleTarget.title}」排期调整至 ${formatUtc8DateTime(data.video.scheduled_at)} (北京时间 UTC+8)`
+        );
         setRescheduleTarget(null);
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `调整排期失败：${err.message}` : '调整排期请求失败');
     } finally {
       setBusy(false);
     }
@@ -140,9 +164,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       if (!res.ok) {
         setStatusMsg(data.error ?? '紧急撤回失败');
       } else {
-        setStatusMsg(`已紧急撤回「${v.title}」（设为 private）并按安全规则将该频道审核档位降级为 L0 全手动。`);
+        setStatusMsg(`已紧急撤回「${v.title}」（设为私享）并按安全规则将该频道审核档位降级为 L0 全手动。`);
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `紧急撤回失败：${err.message}` : '紧急撤回请求失败');
     } finally {
       setBusy(false);
     }
@@ -168,6 +194,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
         );
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `加入播放列表失败：${err.message}` : '加入播放列表请求失败');
     } finally {
       setBusy(false);
     }
@@ -304,27 +332,35 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 </span>
               </div>
               <div className="space-y-2">
-                {day.items.map((item) => (
-                  <div key={item.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-xs space-y-1 min-w-0 overflow-hidden">
-                    <div className="flex items-center justify-between gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      <span className="shrink-0">{item.scheduled_at.slice(11, 16)}</span>
-                      <span className="truncate text-right" title={item.state}>
-                        {item.state === 'semi_manual_pending' ? '半手动' : item.state}
-                      </span>
+                {day.items.map((item) => {
+                  const pubInfo = describeVideoPublishStatus(item, state.remote_videos);
+                  return (
+                    <div key={item.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-xs space-y-1 min-w-0 overflow-hidden">
+                      <div className="flex items-center justify-between gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                        <span className="shrink-0">{formatUtc8Time(item.scheduled_at)} UTC+8</span>
+                        <span className="truncate text-right font-sans text-[10px] font-medium text-slate-700" title={pubInfo.detail}>
+                          {pubInfo.label}
+                        </span>
+                      </div>
+                      <div className="font-medium text-slate-900 line-clamp-2 break-words">
+                        <span className="mr-1 rounded bg-white px-1 py-px font-mono text-[10px] text-slate-600 ring-1 ring-slate-200">
+                          {shortCode('排期', item.id)}
+                        </span>
+                        {item.title}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRescheduleTarget(item);
+                          setRescheduleIso(utcToZonedWallTime(new Date(item.scheduled_at), UTC8_TZ));
+                        }}
+                        className="text-[11px] font-medium text-slate-700 underline hover:text-slate-900"
+                      >
+                        调整时间 (UTC+8)
+                      </button>
                     </div>
-                    <div className="font-medium text-slate-900 line-clamp-2 break-words">{item.title}</div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRescheduleTarget(item);
-                        setRescheduleIso(item.scheduled_at.slice(0, 16));
-                      }}
-                      className="text-[11px] font-medium text-slate-700 underline hover:text-slate-900"
-                    >
-                      调整时间
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
                 {day.items.length === 0 && (
                   <div className="py-4 text-center text-[11px] text-slate-400">空闲槽位</div>
                 )}
@@ -340,10 +376,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="px-4 py-3 whitespace-nowrap">排期时间 (UTC)</th>
-                <th className="px-4 py-3 whitespace-nowrap">标题与幂等键</th>
-                <th className="px-4 py-3 whitespace-nowrap">状态 / 隐私</th>
-                <th className="px-4 py-3 whitespace-nowrap">远端 ID</th>
+                <th className="px-4 py-3 whitespace-nowrap">排期时间 (北京时间 UTC+8)</th>
+                <th className="px-4 py-3 whitespace-nowrap">编号与标题</th>
+                <th className="px-4 py-3 whitespace-nowrap">发布进度 / 可见性</th>
+                <th className="px-4 py-3 whitespace-nowrap">YouTube ID</th>
                 <th className="px-4 py-3 text-right whitespace-nowrap">发布操作</th>
               </tr>
             </thead>
@@ -352,25 +388,39 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 const render = state.renders.find((r) => r.id === v.render_id);
                 const isWorkbench = Boolean(render?.workbench_meta);
                 const isRenderingThis = renderingId === v.id;
+                const pubInfo = describeVideoPublishStatus(v, state.remote_videos);
                 return (
                 <tr key={v.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                    {v.scheduled_at.slice(0, 16).replace('T', ' ')}
+                  <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                    <div>{formatUtc8DateTime(v.scheduled_at)}</div>
+                    <div className="text-[10px] text-slate-400">UTC+8</div>
                     {v.quota_deferred && <div className="text-amber-700">配额顺延</div>}
                   </td>
                   <td className="px-4 py-3 min-w-[240px]">
-                    <div className="font-medium text-slate-900">{v.title}</div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {v.idempotency_key}
-                      {isWorkbench && (
-                        <>
-                          {' · '}
-                          <span className={render?.media_ready ? 'text-emerald-700' : 'text-amber-700'}>
-                            {render?.media_ready
-                              ? `工坊成片已就绪 (${((render.media_bytes ?? 0) / 1048576).toFixed(1)} MB)`
-                              : '工坊配方 · 待渲染上传成片'}
-                          </span>
-                        </>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        title={`排期 ID: ${v.id} · 幂等键: ${v.idempotency_key}`}
+                        className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shrink-0"
+                      >
+                        {shortCode('排期', v.id)}
+                      </span>
+                      <span
+                        title={`关联规格 ID: ${v.spec_id}`}
+                        className="inline-block rounded bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 ring-1 ring-slate-200 shrink-0"
+                      >
+                        {shortCode('规格', v.spec_id)}
+                      </span>
+                      <span className="font-medium text-slate-900">{v.title}</span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                      {isWorkbench ? (
+                        <span className={render?.media_ready ? 'text-emerald-700' : 'text-amber-700'}>
+                          {render?.media_ready
+                            ? `工坊成片已就绪 (${((render.media_bytes ?? 0) / 1048576).toFixed(1)} MB)`
+                            : '工坊配方 · 待渲染上传成片'}
+                        </span>
+                      ) : (
+                        <span>标准确定性渲染成片</span>
                       )}
                     </div>
                     {isRenderingThis && renderProgress && (
@@ -381,12 +431,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                     )}
                     {v.error_message && <div className="mt-1 text-xs text-amber-700">{v.error_message}</div>}
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
-                    <div>{v.state}</div>
-                    <div className="font-mono text-slate-400">{v.privacy}</div>
+                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    <span
+                      title={pubInfo.detail}
+                      className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${pubInfo.toneClass}`}
+                    >
+                      {pubInfo.label}
+                    </span>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      可见性：{privacyLabel(v.privacy)}
+                    </div>
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
-                    {v.yt_video_id ?? '—'}
+                    {v.yt_video_id ?? '未上传'}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-[280px]">
@@ -406,7 +463,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                         disabled={busy}
                         onClick={() => {
                           setRescheduleTarget(v);
-                          setRescheduleIso(v.scheduled_at.slice(0, 16));
+                          setRescheduleIso(utcToZonedWallTime(new Date(v.scheduled_at), UTC8_TZ));
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                       >
@@ -457,10 +514,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                               const d = await r.json();
                               setStatusMsg(
                                 r.ok
-                                  ? `远端公开校验：privacyStatus=${d.privacyStatus} (${d.isPublic ? '已公开，项目已验证' : '仍为私享'})`
+                                  ? `远端公开校验：${privacyLabel(d.privacyStatus)} (${d.isPublic ? '已公开，项目已验证' : '仍为私享'})`
                                   : d.error ?? '校验失败'
                               );
                               await onRefresh();
+                            } catch (err) {
+                              setStatusMsg(err instanceof Error ? `校验公开失败：${err.message}` : '校验公开请求失败');
                             } finally {
                               setBusy(false);
                             }
@@ -534,7 +593,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
             <p className="text-xs text-slate-600">{rescheduleTarget.title}</p>
             <div>
               <label htmlFor="reschedule-dt" className="block text-xs font-medium text-slate-700 mb-1">
-                目标时间 (UTC)
+                目标时间 (北京时间 UTC+8)
               </label>
               <input
                 id="reschedule-dt"

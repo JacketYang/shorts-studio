@@ -2,6 +2,7 @@
  * 审计日志的可读化：把英文 action 代码映射成中文动作名，
  * 并把 payload 渲染成一句人话，避免首页暴露 JSON.stringify 原文。
  */
+import { formatUtc8DateTime, STUDIO_TIMEZONE_LABEL } from './studio-display';
 
 export interface AuditActionMeta {
   label: string;
@@ -20,6 +21,10 @@ export const AUDIT_ACTION_LABELS: Record<string, AuditActionMeta> = {
   idea_expanded_to_spec: { label: '创意展开为规格', tone: 'info' },
   idea_deleted: { label: '创意已删除', tone: 'warn' },
   spec_deleted: { label: '创意规格已删除', tone: 'warn' },
+  spec_metadata_updated: { label: '发布文案已更新', tone: 'info' },
+  spec_creative_updated: { label: '音画调校已保存', tone: 'info' },
+  next_episode_generated: { label: '生成下一集续集', tone: 'success' },
+  analytics_expand_batch: { label: '表现数据扩散创作', tone: 'success' },
 
   // 渲染
   render_completed: { label: '渲染完成', tone: 'success' },
@@ -108,7 +113,7 @@ export function auditPayloadSummary(payload: unknown): string {
     bits.push(`变更 ${p.changed.length} 项`);
   }
   push('排期', p.scheduled_at, (v) =>
-    typeof v === 'string' ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : String(v)
+    typeof v === 'string' ? `${formatUtc8DateTime(v)} UTC+8` : String(v)
   );
 
   // 渲染相关：显示差异度与判定，而不是哈希
@@ -119,9 +124,6 @@ export function auditPayloadSummary(payload: unknown): string {
   });
   push('QA', p.qa_passed, (v) => (v ? '通过' : '未通过'));
   push('耗时', p.duration_ms, (v) => `${Math.round(Number(v) / 1000)} 秒`);
-  push('排期', p.scheduled_at, (v) =>
-    typeof v === 'string' ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : String(v)
-  );
   push('模型', p.model);
   push('合规审计', p.api_audit_verified, (v) => (v ? '已通过' : '未通过'));
   push('模式', p.mode, (v) => {
@@ -152,20 +154,10 @@ export function auditPayloadSummary(payload: unknown): string {
 
 /**
  * 时间戳格式化：数据库统一存 ISO 8601 UTC（带 Z），
- * 展示时转成浏览器本地时区，并标注时区名，避免「这是几点」的歧义。
+ * 全站统一展示为北京时间 (Asia/Shanghai / UTC+8)，避免跨时区歧义。
  */
 export function formatAuditTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+  return formatUtc8DateTime(iso, { withSeconds: true });
 }
 
 /** 相对时间：刚刚 / 3 分钟前 / 2 小时前，超过一天回退到绝对时间 */
@@ -180,11 +172,7 @@ export function formatAuditRelative(iso: string): string {
   return '';
 }
 
-/** 当前浏览器时区缩写，用于表头标注 */
+/** 统一时区标注 */
 export function localTimeZoneLabel(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone;
-  } catch {
-    return '本地时间';
-  }
+  return STUDIO_TIMEZONE_LABEL;
 }

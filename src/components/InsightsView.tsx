@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
 import { Flame, Plus, Radio, RefreshCw, Search, Sparkles } from 'lucide-react';
+import {
+  formatUtc8DateTime,
+  hookStyleLabel,
+  mechanicLabel,
+  shortCode,
+} from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 
 interface InsightsViewProps {
@@ -31,7 +37,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
   const [subTab, setSubTab] = useState<'outliers' | 'trends' | 'import'>('outliers');
   const [importText, setImportText] = useState(JSON.stringify(SAMPLE_TREND_IMPORT, null, 2));
   const [importKind, setImportKind] = useState<'trends' | 'ref'>('trends');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const handlePollRefs = async () => {
@@ -45,13 +51,16 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '抓取失败');
+        setStatusMsg({ ok: false, text: data.error ?? '抓取失败' });
       } else {
-        setStatusMsg(
-          `已通过 YouTube RSS + videos.list 刷新 ${data.polledChannels} 个参考频道，更新 ${data.updatedVideos} 条视频（仅消耗 ${data.quotaUsed} 配额单位）`
-        );
+        setStatusMsg({
+          ok: true,
+          text: `已通过 YouTube RSS + videos.list 刷新 ${data.polledChannels} 个参考频道，更新 ${data.updatedVideos} 条视频（仅消耗 ${data.quotaUsed} 配额单位）`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '参考频道抓取失败' });
     } finally {
       setBusy(false);
     }
@@ -64,11 +73,16 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
       const res = await fetch(`/api/reference-channels/${refId}/resolve`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '解析失败');
+        setStatusMsg({ ok: false, text: data.error ?? '解析失败' });
       } else {
-        setStatusMsg(`已解析参考频道 ID: ${data.reference_channel?.yt_channel_id}（消耗 100 search.list 单位）`);
+        setStatusMsg({
+          ok: true,
+          text: `已解析参考频道 ID: ${data.reference_channel?.yt_channel_id}（消耗 100 search.list 单位）`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '解析频道 ID 失败' });
     } finally {
       setBusy(false);
     }
@@ -85,11 +99,16 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '选题生成失败');
+        setStatusMsg({ ok: false, text: data.error ?? '选题生成失败' });
       } else {
-        setStatusMsg(`已基于参考爆款与趋势生成 ${data.addedCount} 条创意 (ideabatch/1)，请到「创意库与导入」查看或展开`);
+        setStatusMsg({
+          ok: true,
+          text: `已基于参考爆款与趋势生成 ${data.addedCount} 条创意 (ideabatch/1)，请到「创意库与导入」查看或展开`,
+        });
         await onRefresh();
       }
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '选题生成失败' });
     } finally {
       setBusy(false);
     }
@@ -108,14 +127,17 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
       });
       const data = await res.json();
       if (!res.ok) {
-        setStatusMsg(data.error ?? '导入失败');
+        setStatusMsg({ ok: false, text: data.error ?? '导入失败' });
       } else {
-        setStatusMsg(`导入成功：新增 ${data.addedCount} 条记录`);
+        setStatusMsg({ ok: true, text: `导入成功：新增 ${data.addedCount} 条记录` });
         await onRefresh();
         setSubTab(importKind === 'trends' ? 'trends' : 'outliers');
       }
     } catch (err: unknown) {
-      setStatusMsg(`JSON 解析失败: ${err instanceof Error ? err.message : '格式错误'}`);
+      setStatusMsg({
+        ok: false,
+        text: `JSON 解析或导入失败: ${err instanceof Error ? err.message : '格式错误'}`,
+      });
     } finally {
       setBusy(false);
     }
@@ -166,15 +188,23 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
       </div>
 
       {statusMsg && (
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-800 flex items-center justify-between gap-2">
-          <span>{statusMsg}</span>
-          <button
-            type="button"
-            onClick={() => onNavigate('library')}
-            className="underline text-slate-900 whitespace-nowrap shrink-0"
-          >
-            前往创意库查看
-          </button>
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-2 ${
+            statusMsg.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <span>{statusMsg.text}</span>
+          {statusMsg.ok && (
+            <button
+              type="button"
+              onClick={() => onNavigate('library')}
+              className="underline whitespace-nowrap shrink-0"
+            >
+              前往创意库查看
+            </button>
+          )}
         </div>
       )}
 
@@ -228,17 +258,28 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
                     <th className="py-2 text-right">离群倍率</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100">
                   {state.reference_videos.map((rv) => (
                     <tr key={rv.id} className="hover:bg-slate-50">
                       <td className="py-2.5 pr-3">
+                        <div className="flex items-center gap-1.5 mb-0.5">
+                          <span
+                            title={rv.id}
+                            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                          >
+                            {shortCode('参考', rv.id)}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {formatUtc8DateTime(rv.published_at)}
+                          </span>
+                        </div>
                         <div className="font-medium text-slate-900">{rv.title}</div>
                         <div className="font-mono text-slate-500">
                           {rv.ref_channel_name} · {rv.yt_video_id}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-slate-600">
-                        {rv.extracted_axes.mechanic_guess} · {rv.extracted_axes.hook_guess}
+                      <td className="py-2.5 pr-3 text-slate-600">
+                        {mechanicLabel(rv.extracted_axes.mechanic_guess)} · {hookStyleLabel(rv.extracted_axes.hook_guess)}
                       </td>
                       <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-900">
                         {rv.views.toLocaleString()}
@@ -264,7 +305,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <th className="px-4 py-3">来源 / 类型</th>
+                <th className="px-4 py-3">编号 / 来源</th>
                 <th className="px-4 py-3">信号名称</th>
                 <th className="px-4 py-3 text-right">排名</th>
                 <th className="px-4 py-3 text-right">体量 / 增速</th>
@@ -275,7 +316,16 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
               {state.trend_signals.map((tr) => (
                 <tr key={tr.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 font-mono text-slate-600">
+                    <span
+                      title={tr.id}
+                      className="mr-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700"
+                    >
+                      {shortCode('信号', tr.id)}
+                    </span>
                     {tr.source} · {tr.type}
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      采集 {formatUtc8DateTime(tr.captured_at)} (UTC+8)
+                    </div>
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-900">{tr.name}</td>
                   <td className="px-4 py-3 text-right font-mono tabular-nums">#{tr.rank}</td>

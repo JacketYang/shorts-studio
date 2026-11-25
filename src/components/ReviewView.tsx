@@ -6,6 +6,11 @@ import {
   sanitizeMetadataCandidate,
 } from '../domain/metadata-guard';
 import type { RejectionReasonTag } from '../domain/types';
+import {
+  hookStyleLabel,
+  mechanicLabel,
+  shortCode,
+} from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { SimulationPlayer } from './SimulationPlayer';
 
@@ -190,6 +195,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
         setMetaNotice(`AI 降本润色完成并已保存（模型 ${data.model} · 费用 $${Number(data.cost_usd ?? 0).toFixed(5)}）`);
         await onRefresh();
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'AI 润色失败');
     } finally {
       setBusy(false);
     }
@@ -254,6 +261,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
       } else {
         await onRefresh();
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '驳回请求失败');
     } finally {
       setBusy(false);
     }
@@ -278,9 +287,32 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm text-slate-600">
-          待审队列：<span className="font-mono font-semibold text-slate-900">{reviewQueue.length}</span> 条 · 审核模式{' '}
-          <span className="font-mono font-semibold text-slate-900">{state.profile.review_mode}</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+          <span>
+            待审队列：<span className="font-mono font-semibold text-slate-900">{reviewQueue.length}</span> 条 · 审核模式{' '}
+            <span className="font-mono font-semibold text-slate-900">
+              {state.profile.review_mode === 'L0'
+                ? 'L0 全手动'
+                : state.profile.review_mode === 'L1'
+                  ? 'L1 半自动'
+                  : 'L2 全自动'}
+            </span>
+          </span>
+          <span
+            title={currentSpec.id}
+            className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700"
+          >
+            {shortCode('规格', currentSpec.id)}
+          </span>
+          <span
+            title={currentRender.id}
+            className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600"
+          >
+            {shortCode('渲染', currentRender.id)}
+          </span>
+          <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
+            {mechanicLabel(currentSpec.spec.axes.mechanic)}
+          </span>
         </div>
         {reviewQueue.length > 1 && (
           <div className="flex items-center gap-1.5">
@@ -293,7 +325,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
                   idx === activeIndex ? 'bg-slate-900 text-white' : 'border border-slate-200 bg-white text-slate-700'
                 }`}
               >
-                #{idx + 1}
+                {shortCode('规格', item.id)}
               </button>
             ))}
           </div>
@@ -425,7 +457,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
               <div>
                 <label htmlFor="review-hook-input" className="block font-medium text-slate-600">
-                  前 1.5s 画面钩子 ({currentSpec.spec.axes.hook_style})
+                  前 1.5s 画面钩子 ({hookStyleLabel(currentSpec.spec.axes.hook_style)})
                 </label>
                 <input
                   id="review-hook-input"
@@ -466,9 +498,15 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
 
           <div className="grid grid-cols-2 gap-4 border-y border-slate-100 py-3 text-xs">
             <div>
-              <div className="text-slate-500">差异度评分 / 状态</div>
+              <div className="text-slate-500">差异度评分 / 判定</div>
               <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums">
-                {currentRender.novelty.score}/100 ({currentRender.novelty.verdict})
+                {currentRender.novelty.score}/100 ({
+                  currentRender.novelty.verdict === 'pass'
+                    ? '通过'
+                    : currentRender.novelty.verdict === 'warn'
+                      ? '告警'
+                      : '阻断'
+                })
               </div>
             </div>
             <div>

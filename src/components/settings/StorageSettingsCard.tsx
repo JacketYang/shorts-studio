@@ -106,6 +106,8 @@ export const StorageSettingsCard: React.FC<StorageSettingsCardProps> = ({
       });
       const data = await res.json();
       setStorageMsg(res.ok ? { ok: true, text: data.message } : { ok: false, text: data.error ?? '存储测试失败' });
+    } catch (err) {
+      setStorageMsg({ ok: false, text: err instanceof Error ? `存储测试失败：${err.message}` : '存储测试请求失败' });
     } finally {
       setBusy(false);
     }
@@ -136,6 +138,8 @@ export const StorageSettingsCard: React.FC<StorageSettingsCardProps> = ({
         setStorageMsg({ ok: true, text: `已保存存储与数据库配置（当前存储：${data.storage_config?.driver}）` });
         await onRefreshState();
       }
+    } catch (err) {
+      setStorageMsg({ ok: false, text: err instanceof Error ? `保存配置失败：${err.message}` : '保存配置请求失败' });
     } finally {
       setBusy(false);
     }
@@ -163,6 +167,8 @@ export const StorageSettingsCard: React.FC<StorageSettingsCardProps> = ({
           text: `清理完成：删除 ${data.deletedCount} 个文件，释放空间 ${formatStorageBytes(data.freedBytes ?? 0)}`,
         });
       }
+    } catch (err) {
+      setStorageMsg({ ok: false, text: err instanceof Error ? `清理异常：${err.message}` : '清理请求失败' });
     } finally {
       setBusy(false);
     }
