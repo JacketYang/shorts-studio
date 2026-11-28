@@ -6,6 +6,7 @@ import type { Channel, ChannelProfile, RemoteVideo, SpecRecord } from '../domain
 import { validateImportPayload } from '../domain/videospec.ts';
 import {
   buildThinkingCascade,
+  callStructuredAi,
   extractJsonPayload,
   missingProviderKeyMessage,
   resolveServerAiKey,
@@ -263,6 +264,70 @@ test('buildDataDrivenExpansionDrafts generates valid compliant 9:16 VideoSpecs g
     assert.equal(item.spec.format.aspect, '9:16');
     assert.equal(item.spec.format.width, 1080);
     assert.equal(item.spec.format.height, 1920);
+  }
+});
+
+test('callStructuredAi formats non-JSON upstream errors cleanly and falls back fast when step-0 times out', async () => {
+  const origFetch = globalThis.fetch;
+  bindSecretsSource(() => ({ custom_ai_api_key: 'sk-test-key' }));
+  try {
+    // 1. Upstream proxy returning plain text 502 should produce readable error, never SyntaxError
+    globalThis.fetch = (async () =>
+      new Response('The sandbox upstream timed out', { status: 502 })) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        callStructuredAi({
+          aiConfig: {
+            ...DEFAULT_AI_CONFIG,
+            provider: 'openai-compatible',
+            model: 'gpt-4o-mini',
+            thinking_level: 'off',
+          },
+          prompt: 'hi',
+          responseSchema: { type: 'OBJECT' },
+        }),
+      /上游返回非 JSON 响应 \(HTTP 502\): The sandbox upstream timed out/
+    );
+
+    // 2. Timeout on heavy step-0 jumps directly to fast omitted step and succeeds
+    const seenEfforts: Array<string | undefined> = [];
+    globalThis.fetch = (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { reasoning_effort?: string };
+      seenEfforts.push(body.reasoning_effort);
+      if (body.reasoning_effort === 'xhigh') {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '[{"title":"Part 2"}]' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const result = await callStructuredAi({
+      aiConfig: {
+        ...DEFAULT_AI_CONFIG,
+        provider: 'openai-compatible',
+        model: 'o3-mini',
+        thinking_level: 'max',
+      },
+      prompt: 'generate sequel',
+      expectArray: true,
+      timeoutMs: 25_000,
+      responseSchema: { type: 'ARRAY' },
+    });
+
+    assert.deepEqual(seenEfforts, ['xhigh', undefined]);
+    assert.equal(result.appliedThinking, 'omitted');
+    assert.deepEqual(JSON.parse(result.text), [{ title: 'Part 2' }]);
+  } finally {
+    globalThis.fetch = origFetch;
+    bindSecretsSource(() => ({}));
   }
 });
 

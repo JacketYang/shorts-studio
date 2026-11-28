@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, ChevronDown, ChevronUp, Edit3, EyeOff, FileSpreadsheet, Layers, RefreshCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import type { RemoteVideo } from '../domain/types';
+import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
+  aiProviderLabel,
   formatUtc8DateTime,
   performanceTierLabel,
   privacyLabel,
@@ -102,13 +104,28 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       const res = await fetch(`/api/channels/${encodeURIComponent(state.channel.id)}/sync`, {
         method: 'POST',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '同步 YouTube 远端视频失败' });
+      const parsed = await readJsonResponse<{
+        syncedCount?: number;
+        quotaUsed?: number;
+        analyticsMatchedCount?: number;
+        analyticsSource?: string;
+        analyticsWarning?: string;
+      }>(res, '同步 YouTube 远端视频失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '同步 YouTube 远端视频失败' });
       } else {
+        const anaCount = parsed.data.analyticsMatchedCount ?? 0;
+        const anaNote =
+          anaCount > 0
+            ? `，其中 ${anaCount} 条已拉取 YouTube Analytics 真实留存/分享/涨粉数据`
+            : parsed.data.analyticsWarning
+              ? `（Analytics 接口提示：${parsed.data.analyticsWarning}，暂用基础估算；可导入 Studio CSV 补充）`
+              : '（新视频 Analytics 数据尚未生成时暂用估算，可稍后再同步或导入 Studio CSV）';
         setStatusMsg({
           ok: true,
-          text: `已从 YouTube API 同步 ${data.syncedCount} 条远端视频与统计快照（消耗配额 ${data.quotaUsed} 单位）`,
+          text: `已从 YouTube API 同步 ${parsed.data.syncedCount ?? 0} 条远端视频${anaNote}（消耗配额 ${
+            parsed.data.quotaUsed ?? 0
+          } 单位）`,
         });
         await onRefresh();
       }
@@ -128,27 +145,44 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       const summary = `Views=${video.views}, Engaged=${video.engaged_views}, Stayed=${video.stayed_to_watch_pct.toFixed(
         1
       )}%, AvgViewPct=${video.avg_view_pct.toFixed(1)}%, NetSubs=${netSubs}, Tier=${video.performance_tier ?? 'solid'}`;
-      const res = await fetch('/api/ai/next-episode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postAiWithPolling<{
+        created?: unknown[];
+        series?: { title?: string; nextEpisodeStart?: number };
+        model?: string;
+        cost_usd?: number;
+      }>(
+        '/api/ai/next-episode',
+        {
           channelId: state.channel.id,
           sourceVideoId: video.id,
           sourceTitle: video.title,
           sourceMetricsSummary: summary,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: `「做下一集」失败：${data.error ?? '生成下一集失败'}` });
+        },
+        {
+          fallbackError: '生成下一集失败',
+          onProgress: (p) => {
+            const sec = Math.floor(p.elapsed_ms / 1000);
+            setStatusMsg({
+              ok: true,
+              text: `正在后台调用 ${aiProviderLabel((p.provider as 'gemini' | 'openai-compatible' | 'anthropic') ?? 'gemini')} · ${
+                p.model || 'AI'
+              }（思考档位 ${p.thinking_level ?? 'max'}）深度策划续集… 已耗时 ${sec}s`,
+            });
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: `「做下一集」失败：${parsed.data.error ?? '生成下一集失败'}` });
       } else {
-        const count = Array.isArray(data.created) ? data.created.length : 0;
-        const epLabel = data.series ? `（系列 ${data.series.title} 第 ${data.series.nextEpisodeStart} 集起）` : '';
+        const count = Array.isArray(parsed.data.created) ? parsed.data.created.length : 0;
+        const epLabel = parsed.data.series
+          ? `（系列 ${parsed.data.series.title} 第 ${parsed.data.series.nextEpisodeStart} 集起）`
+          : '';
         setSequelReadyCount(count);
         setStatusMsg({
           ok: true,
-          text: `已基于「${video.title}」生成 ${count} 条合规续集创意${epLabel}（模型 ${data.model ?? 'AI'} · $${Number(
-            data.cost_usd ?? 0
+          text: `已基于「${video.title}」生成 ${count} 条合规续集创意${epLabel}（模型 ${parsed.data.model ?? 'AI'} · $${Number(
+            parsed.data.cost_usd ?? 0
           ).toFixed(4)}）`,
         });
         await onRefresh();
@@ -168,28 +202,45 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
     setStatusMsg(null);
     setSequelReadyCount(0);
     try {
-      const res = await fetch('/api/analytics/expand-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postAiWithPolling<{
+        created?: unknown[];
+        model?: string;
+        cost_usd?: number;
+      }>(
+        '/api/analytics/expand-batch',
+        {
           channelId: state.channel.id,
           count: expandCount,
           mode,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: `数据扩散创作失败：${data.error ?? '请求错误'}` });
+        },
+        {
+          fallbackError: '数据扩散创作失败',
+          onProgress:
+            mode === 'ai'
+              ? (p) => {
+                  const sec = Math.floor(p.elapsed_ms / 1000);
+                  setStatusMsg({
+                    ok: true,
+                    text: `正在后台调用 ${aiProviderLabel(
+                      (p.provider as 'gemini' | 'openai-compatible' | 'anthropic') ?? 'gemini'
+                    )} · ${p.model || 'AI'}（思考档位 ${p.thinking_level ?? 'max'}）数据驱动扩散中… 已耗时 ${sec}s`,
+                  });
+                }
+              : undefined,
+        }
+      );
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: `数据扩散创作失败：${parsed.data.error ?? '请求错误'}` });
       } else {
-        const count = Array.isArray(data.created) ? data.created.length : 0;
+        const count = Array.isArray(parsed.data.created) ? parsed.data.created.length : 0;
         setSequelReadyCount(count);
         setStatusMsg({
           ok: true,
           text:
             mode === 'local'
               ? `已完成无 AI 数据合规扩散：基于高表现爆款与 60/30/10 配比生成 ${count} 条可发布 VideoSpec（已通过公版音频/防撞/9:16 校验）`
-              : `已完成 AI 数据驱动扩散：模型 ${data.model ?? 'AI'} 生成 ${count} 条合规 VideoSpec（$${Number(
-                  data.cost_usd ?? 0
+              : `已完成 AI 数据驱动扩散：模型 ${parsed.data.model ?? 'AI'} 生成 ${count} 条合规 VideoSpec（$${Number(
+                  parsed.data.cost_usd ?? 0
                 ).toFixed(4)}）`,
         });
         await onRefresh();
@@ -219,13 +270,13 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           privacy,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '批量修改可见性失败' });
+      const parsed = await readJsonResponse<{ updatedCount?: number }>(res, '批量修改可见性失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '批量修改可见性失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已将 ${data.updatedCount} 条视频批量设为「${privacyLabel(privacy)}」并写入审计日志`,
+          text: `已将 ${parsed.data.updatedCount ?? 0} 条视频批量设为「${privacyLabel(privacy)}」并写入审计日志`,
         });
         setSelectedIds([]);
         await onRefresh();
@@ -250,13 +301,13 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           csvText,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? 'CSV 导入失败' });
+      const parsed = await readJsonResponse<{ importedCount?: number }>(res, 'CSV 导入失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? 'CSV 导入失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已解析并更新 ${data.importedCount} 条视频指标快照（含继续观看率估算与评分分层）`,
+          text: `已解析并更新 ${parsed.data.importedCount ?? 0} 条视频指标快照（含继续观看率估算与评分分层）`,
         });
         await onRefresh();
         setSubTab('all');
@@ -281,9 +332,9 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           confirmTitle,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '删除失败' });
+      const parsed = await readJsonResponse(res, '删除失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '删除失败' });
       } else {
         setStatusMsg({ ok: true, text: `已删除远端记录「${deleteTarget.title}」并记录审计日志` });
         setDeleteTarget(null);
@@ -927,14 +978,17 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                     description: editDescription || undefined,
                   }),
                 });
-                const data = await res.json();
-                if (!res.ok) {
-                  setStatusMsg({ ok: false, text: data.error ?? '更新元数据失败' });
+                const parsed = await readJsonResponse<{ video?: { title?: string }; quotaUsed?: number }>(
+                  res,
+                  '更新元数据失败'
+                );
+                if (!parsed.ok) {
+                  setStatusMsg({ ok: false, text: parsed.data.error ?? '更新元数据失败' });
                 } else {
                   setStatusMsg({
                     ok: true,
-                    text: `已更新「${data.video.title}」元数据${
-                      data.quotaUsed ? `（已同步至 YouTube，消耗 ${data.quotaUsed} 配额单位）` : '（仅更新本地快照）'
+                    text: `已更新「${parsed.data.video?.title ?? editTitle}」元数据${
+                      parsed.data.quotaUsed ? `（已同步至 YouTube，消耗 ${parsed.data.quotaUsed} 配额单位）` : '（仅更新本地快照）'
                     }`,
                   });
                   setEditTarget(null);

@@ -1,4 +1,4 @@
-import type { ChannelProfile, QuotaLedgerEntry, VideoRecord } from './types.ts';
+import type { ChannelProfile, QuotaLedgerEntry, RemoteVideo, VideoRecord } from './types.ts';
 
 export const YOUTUBE_QUOTA_COSTS: Record<QuotaLedgerEntry['op'], number> = {
   'videos.insert': 1600,
@@ -18,6 +18,7 @@ export const YOUTUBE_QUOTA_COSTS: Record<QuotaLedgerEntry['op'], number> = {
 
 export const DEFAULT_DAILY_PROJECT_QUOTA = 10_000;
 export const UPLOAD_QUOTA_SHARE = 0.64; // 6400 units -> 4 uploads/day across GCP project
+export const MIN_PUBLISH_SPACING_HOURS = 8;
 
 /**
  * Returns YYYY-MM-DD in America/Los_Angeles (Pacific Time), where YouTube resets daily quota.
@@ -89,10 +90,65 @@ export function canConsumeQuota(
   };
 }
 
+export interface PublishSpacingConflict {
+  title: string;
+  timeIso: string;
+  gapHours: number;
+}
+
+export function checkPublishSpacing(params: {
+  channelId: string;
+  videos: VideoRecord[];
+  remoteVideos?: RemoteVideo[];
+  targetTimeIso: string;
+  excludeVideoId?: string;
+  minSpacingHours?: number;
+}): { ok: boolean; minSpacingHours: number; conflict?: PublishSpacingConflict } {
+  const minHours = params.minSpacingHours ?? MIN_PUBLISH_SPACING_HOURS;
+  const targetMs = new Date(params.targetTimeIso).getTime();
+  if (!Number.isFinite(targetMs)) {
+    return { ok: true, minSpacingHours: minHours };
+  }
+  const minMs = minHours * 3600 * 1000;
+
+  let closest: PublishSpacingConflict | undefined;
+  let closestDiff = Infinity;
+
+  const inspect = (title: string, iso: string | null | undefined) => {
+    if (!iso) return;
+    const ms = new Date(iso).getTime();
+    if (!Number.isFinite(ms)) return;
+    const diff = Math.abs(targetMs - ms);
+    if (diff < minMs && diff < closestDiff) {
+      closestDiff = diff;
+      closest = {
+        title,
+        timeIso: iso,
+        gapHours: Number((diff / 3600_000).toFixed(1)),
+      };
+    }
+  };
+
+  for (const v of params.videos) {
+    if (v.channel_id !== params.channelId) continue;
+    if (params.excludeVideoId && v.id === params.excludeVideoId) continue;
+    if (v.state === 'withdrawn' || v.state === 'failed') continue;
+    inspect(v.title, v.published_at ?? v.scheduled_at);
+  }
+
+  for (const rv of params.remoteVideos ?? []) {
+    if (rv.channel_id !== params.channelId || rv.is_legacy) continue;
+    if (rv.privacy !== 'public') continue;
+    inspect(rv.title, rv.published_at);
+  }
+
+  return closest ? { ok: false, minSpacingHours: minHours, conflict: closest } : { ok: true, minSpacingHours: minHours };
+}
+
 /**
  * Computes next valid publish slot respecting:
  * - channel posting windows
- * - >= 3 hours spacing from existing scheduled/published videos in the same channel
+ * - >= 8 hours spacing from existing scheduled/published videos in the same channel (prevents Shorts feed cannibalization)
  * - channel daily_cap (new channels capped at 2 for first 14 days)
  */
 export function findNextPublishSlot(
@@ -103,9 +159,10 @@ export function findNextPublishSlot(
   const effectiveCap = profile.is_new_channel ? Math.min(profile.daily_cap, 2) : profile.daily_cap;
   const occupiedTimes = existingVideos
     .filter((v) => v.channel_id === profile.channel_id && v.state !== 'withdrawn' && v.state !== 'failed')
-    .map((v) => new Date(v.scheduled_at).getTime());
+    .map((v) => new Date(v.published_at ?? v.scheduled_at).getTime())
+    .filter((t) => Number.isFinite(t));
 
-  const minSpacingMs = 3 * 3600 * 1000;
+  const minSpacingMs = MIN_PUBLISH_SPACING_HOURS * 3600 * 1000;
   const start = new Date(fromDate.getTime() + 2 * 3600 * 1000); // T+2h buffer
 
   for (let dayOffset = 0; dayOffset < 365; dayOffset++) {
@@ -116,8 +173,8 @@ export function findNextPublishSlot(
     ).length;
     if (sameDayCount >= effectiveCap) continue;
 
-    // Candidate hours derived from posting windows (default 17:00, 20:00 UTC)
-    const candidateHours = [17, 20, 23, 14];
+    // Candidate UTC hours spaced >= 8h apart around prime US/global Shorts windows
+    const candidateHours = [17, 1, 9, 21, 5, 13];
     for (const h of candidateHours) {
       const candidate = new Date(`${dayPrefix}T${String(h).padStart(2, '0')}:00:00.000Z`);
       if (candidate.getTime() < start.getTime()) continue;

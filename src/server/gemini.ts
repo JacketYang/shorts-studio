@@ -917,32 +917,49 @@ export function buildDataDrivenExpansionDrafts(params: {
   const existingKeys = new Set(params.history.map((h) => h.spec.spec_key));
   const arcCycle = ['drop', 'ramp', 'tease-then-build', 'countdown'] as const;
 
+  const hookTemplates = [
+    (_m: string, _d: number) => `Name this tune fast`,
+    (_m: string, d: number) => `Full sync at ${d}s`,
+    (_m: string, d: number) => `Watch till ${Math.round(d * 0.85)}s`,
+    (_m: string) => `Can physics play this?`,
+  ];
+  const titleTemplates = [
+    (m: string, a: string, d: number) => `Can Gravity Play ${m} Inside ${a}? (${d}s)`,
+    (m: string, a: string, d: number) => `${m} Meets ${a}: Watch the ${d}s Twist`,
+    (m: string, a: string) => `Name ${m} Before the Final Bounce (${a})`,
+    (m: string, a: string, d: number) => `${d}s Challenge: ${m} Powered by ${a}`,
+  ];
+
   const specs = combos.map((combo, idx) => {
     const mel = melodyPool.find((m) => m.id === combo.music_piece);
     const melName = mel?.title ?? combo.music_piece;
     const dur = combo.mechanic === 'ball-sort' ? 19 : combo.mechanic === 'melody-bounce' ? 26 + idx * 2 : 30 + idx * 2;
+    const titlePick = titleTemplates[idx % titleTemplates.length](melName, combo.arena, dur);
+    const hookPick = hookTemplates[idx % hookTemplates.length](melName, dur);
     const rawDraft = buildSpecFromCreativeDraft({
       channel: params.channel,
       profile: params.profile,
       combo,
       item: {
         _model: 'local-bandit-expander',
-        working_title: `${melName} in ${combo.arena} (${combo.rule})`,
-        hook_line: idx % 2 === 0 ? `Can you recognize ${melName}?` : `${combo.arena} physics at 1.4x speed`,
-        payoff: `Deterministic ${combo.mechanic} triggers every note of ${melName} with an accelerating ${combo.rule} climax.`,
+        working_title: titlePick,
+        hook_line: hookPick,
+        payoff: `Deterministic ${combo.mechanic} hits every note of ${melName} with an accelerating ${combo.rule} climax.`,
         novelty_notes: `Data-driven expansion using ${combo.arena} arena, ${combo.rule} dynamics, and licensed ${melName} (${mel?.license ?? 'public-domain'}) avoiding low-retention openers.`,
         twist: `At ${Math.round(dur * 0.84)}s the ${combo.rule} cadence shifts into double-time polyphony`,
         duration_sec: dur,
-        title: `${melName} Inside ${combo.arena} — ${combo.rule} Edition`,
-        description: `Code-rendered 9:16 kinetic simulation syncing ${combo.mechanic} impacts directly to ${melName}.\nWhich timing transition sounded cleanest to you?`,
-        first_comment: `Could you name "${melName}" within the first 5 seconds?`,
+        title: titlePick,
+        description: `Code-rendered 9:16 kinetic simulation syncing ${combo.mechanic} impacts directly to ${melName}.\nHow early did you recognize the melody?`,
+        first_comment: idx % 2 === 0
+          ? `How many seconds did it take to recognize "${melName}"?`
+          : `Did the ${Math.round(dur * 0.84)}s speed shift catch you off guard, or did you see it coming?`,
         arc_preset: arcCycle[idx % arcCycle.length],
         arc_climax_at: 0.84,
         fx_level: idx % 2 === 0 ? 3 : 2,
       },
       idx,
       intensityStep: idx,
-      promptVersion: 'data-expand-local-v1',
+      promptVersion: 'data-expand-local-v2',
       generatorKind: 'bot',
     });
 

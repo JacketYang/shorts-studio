@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { EyeOff, Info, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import type { CommentRecord } from '../domain/types';
+import { readJsonResponse } from '../lib/api-fetch';
 import { formatUtc8DateTime, shortCode } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 
@@ -37,13 +38,13 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: state.channel.id }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '拉取评论失败' });
+      const parsed = await readJsonResponse<{ syncedCount?: number; addedCount?: number }>(res, '拉取评论失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '拉取评论失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已同步远端评论 ${data.syncedCount} 条（新增 ${data.addedCount} 条进入收件箱）`,
+          text: `已同步远端评论 ${parsed.data.syncedCount ?? 0} 条（新增 ${parsed.data.addedCount ?? 0} 条进入收件箱）`,
         });
         await onRefresh();
       }
@@ -59,11 +60,11 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
     setStatusMsg(null);
     try {
       const res = await fetch(`/api/comments/${comment.id}/draft`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? 'AI 起草失败' });
+      const parsed = await readJsonResponse<{ comment?: { ai_draft?: string } }>(res, 'AI 起草失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? 'AI 起草失败' });
       } else {
-        setDrafts((prev) => ({ ...prev, [comment.id]: data.comment?.ai_draft ?? '' }));
+        setDrafts((prev) => ({ ...prev, [comment.id]: parsed.data.comment?.ai_draft ?? '' }));
         await onRefresh();
       }
     } catch (err) {
@@ -84,9 +85,9 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '发送失败' });
+      const parsed = await readJsonResponse(res, '发送失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '发送失败' });
       } else {
         setStatusMsg({ ok: true, text: `已回复 ${comment.author}（消耗 50 配额单位）` });
         await onRefresh();
@@ -107,9 +108,9 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '操作失败' });
+      const parsed = await readJsonResponse(res, '操作失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '操作失败' });
       } else {
         setStatusMsg({
           ok: true,

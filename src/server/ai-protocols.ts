@@ -189,6 +189,39 @@ function formatProviderFailure(provider: AiProviderType, rawMsg: string): string
   return `[当前生效引擎: ${meta.providerLabel} · 凭据: ${meta.label}] ${rawMsg}`;
 }
 
+async function parseUpstreamJson<T>(res: Response): Promise<{ data: T | null; rawSnippet: string }> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+  if (!trimmed) return { data: null, rawSnippet: '' };
+  try {
+    return { data: JSON.parse(trimmed) as T, rawSnippet: '' };
+  } catch {
+    const plain = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return { data: null, rawSnippet: plain.slice(0, 180) };
+  }
+}
+
+function isTimeoutLikeError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+    return /timed?\s*out|abort|ETIMEDOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(err.message);
+  }
+  return /timed?\s*out|abort/i.test(String(err));
+}
+
+function isNonRetryableGeminiError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message;
+  return /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|401|403|404|NOT_FOUND|RESOURCE_EXHAUSTED|429/i.test(
+    msg
+  );
+}
+
+function computeAttemptTimeoutMs(deadlineMs: number): number {
+  return Math.max(0, deadlineMs - Date.now());
+}
+
 export async function fetchAvailableAiModels(params: {
   provider: AiProviderType;
   base_url?: string;
@@ -204,10 +237,19 @@ export async function fetchAvailableAiModels(params: {
   if (provider === 'gemini') {
     const base = rawBase || 'https://generativelanguage.googleapis.com';
     const endpoint = `${base}/v1beta/models?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(endpoint, { method: 'GET' });
-    const data = (await res.json()) as { models?: Array<{ name?: string }>; error?: { message?: string } };
-    if (!res.ok) {
-      throw new Error(formatProviderFailure(provider, data.error?.message || `获取 Gemini 模型失败 (HTTP ${res.status})`));
+    const res = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(12_000) });
+    const parsed = await parseUpstreamJson<{ models?: Array<{ name?: string }>; error?: { message?: string } }>(res);
+    const data = parsed.data;
+    if (!res.ok || !data) {
+      throw new Error(
+        formatProviderFailure(
+          provider,
+          data?.error?.message ||
+            (parsed.rawSnippet
+              ? `上游返回非 JSON 响应 (HTTP ${res.status}): ${parsed.rawSnippet}`
+              : `获取 Gemini 模型失败 (HTTP ${res.status})`)
+        )
+      );
     }
     const models = (data.models ?? [])
       .map((m) => String(m.name || '').replace(/^models\//, ''))
@@ -220,14 +262,24 @@ export async function fetchAvailableAiModels(params: {
     const endpoint = `${base}/v1/models`;
     const res = await fetch(endpoint, {
       method: 'GET',
+      signal: AbortSignal.timeout(12_000),
       headers: {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
       },
     });
-    const data = (await res.json()) as { data?: Array<{ id?: string }>; error?: { message?: string } };
-    if (!res.ok) {
-      throw new Error(formatProviderFailure(provider, data.error?.message || `获取 Anthropic 模型失败 (HTTP ${res.status})`));
+    const parsed = await parseUpstreamJson<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(res);
+    const data = parsed.data;
+    if (!res.ok || !data) {
+      throw new Error(
+        formatProviderFailure(
+          provider,
+          data?.error?.message ||
+            (parsed.rawSnippet
+              ? `上游返回非 JSON 响应 (HTTP ${res.status}): ${parsed.rawSnippet}`
+              : `获取 Anthropic 模型失败 (HTTP ${res.status})`)
+        )
+      );
     }
     const models = (data.data ?? []).map((m) => String(m.id || '')).filter(Boolean);
     return { models: Array.from(new Set(models)), endpoint };
@@ -238,13 +290,23 @@ export async function fetchAvailableAiModels(params: {
   const endpoint = base.endsWith('/v1') || base.includes('/v1/') ? `${base}/models` : `${base}/v1/models`;
   const res = await fetch(endpoint, {
     method: 'GET',
+    signal: AbortSignal.timeout(12_000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
     },
   });
-  const data = (await res.json()) as { data?: Array<{ id?: string }>; error?: { message?: string } };
-  if (!res.ok) {
-    throw new Error(formatProviderFailure(provider, data.error?.message || `获取 OpenAI 兼容模型失败 (HTTP ${res.status})`));
+  const parsed = await parseUpstreamJson<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(res);
+  const data = parsed.data;
+  if (!res.ok || !data) {
+    throw new Error(
+      formatProviderFailure(
+        provider,
+        data?.error?.message ||
+          (parsed.rawSnippet
+            ? `上游返回非 JSON 响应 (HTTP ${res.status}): ${parsed.rawSnippet}`
+            : `获取 OpenAI 兼容模型失败 (HTTP ${res.status})`)
+      )
+    );
   }
   const models = (data.data ?? []).map((m) => String(m.id || '')).filter(Boolean);
   return { models: Array.from(new Set(models)), endpoint };
@@ -256,6 +318,7 @@ export async function callStructuredAi(params: {
   prompt: string;
   responseSchema: Record<string, unknown>;
   expectArray?: boolean;
+  timeoutMs?: number;
 }): Promise<{
   text: string;
   tokensIn: number;
@@ -271,6 +334,14 @@ export async function callStructuredAi(params: {
 
   const activeModel = cfg.model.trim() || defaultModelForProvider(cfg.provider);
   const cascade = buildThinkingCascade(cfg.provider, cfg.thinking_level);
+  const totalBudgetMs = Math.max(8_000, params.timeoutMs ?? 180_000);
+  const deadlineMs = Date.now() + totalBudgetMs;
+
+  const formatTimeoutMessage = () =>
+    formatProviderFailure(
+      cfg.provider,
+      `模型「${activeModel}」响应超时（超过 ${Math.round(totalBudgetMs / 1000)} 秒），请检查网络连接或上游接口状态后重试。`
+    );
 
   if (cfg.provider === 'anthropic') {
     const rawBase = (cfg.base_url.trim() || 'https://api.anthropic.com').replace(/\/+$/, '');
@@ -289,6 +360,10 @@ export async function callStructuredAi(params: {
 
     let lastError = 'Anthropic 接口调用失败';
     for (let i = 0; i < cascade.length; i++) {
+      const attemptMs = computeAttemptTimeoutMs(deadlineMs);
+      if (attemptMs < 3_000) {
+        throw new Error(formatTimeoutMessage());
+      }
       const step = cascade[i];
       const budget = typeof step.value === 'number' ? step.value : 0;
       const payload: Record<string, unknown> = {
@@ -303,32 +378,51 @@ export async function callStructuredAi(params: {
         payload.temperature = 0.7;
       }
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as {
-        error?: { message?: string };
-        content?: Array<{ type?: string; text?: string }>;
-        usage?: { input_tokens?: number; output_tokens?: number };
-      };
-      if (res.ok) {
-        const textBlock = (data.content ?? []).find((b) => b.type === 'text' || typeof b.text === 'string');
-        return {
-          text: extractJsonPayload(textBlock?.text ?? (params.expectArray ? '[]' : '{}')),
-          tokensIn: data.usage?.input_tokens ?? 900,
-          tokensOut: data.usage?.output_tokens ?? 600,
-          model: activeModel,
-          appliedThinking: step.label,
-        };
-      }
-      lastError = data.error?.message || `Anthropic 接口调用失败 (HTTP ${res.status})`;
-      if (res.status !== 400 && res.status !== 422) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          signal: AbortSignal.timeout(attemptMs),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify(payload),
+        });
+        const parsed = await parseUpstreamJson<{
+          error?: { message?: string };
+          content?: Array<{ type?: string; text?: string }>;
+          usage?: { input_tokens?: number; output_tokens?: number };
+        }>(res);
+        const data = parsed.data;
+        if (res.ok && data) {
+          const textBlock = (data.content ?? []).find((b) => b.type === 'text' || typeof b.text === 'string');
+          return {
+            text: extractJsonPayload(textBlock?.text ?? (params.expectArray ? '[]' : '{}')),
+            tokensIn: data.usage?.input_tokens ?? 900,
+            tokensOut: data.usage?.output_tokens ?? 600,
+            model: activeModel,
+            appliedThinking: step.label,
+          };
+        }
+        lastError =
+          data?.error?.message ||
+          (parsed.rawSnippet
+            ? `上游返回非 JSON 响应 (HTTP ${res.status}): ${parsed.rawSnippet}`
+            : `Anthropic 接口调用失败 (HTTP ${res.status})`);
+        if (res.status !== 400 && res.status !== 422) {
+          break;
+        }
+      } catch (err) {
+        if (isTimeoutLikeError(err)) {
+          lastError = formatTimeoutMessage();
+          if (i < cascade.length - 1 && deadlineMs - Date.now() >= 4_000) {
+            i = cascade.length - 2; // next iteration tries final fast omitted step
+            continue;
+          }
+          throw new Error(lastError);
+        }
+        lastError = err instanceof Error ? err.message : 'Anthropic 网络请求失败';
         break;
       }
     }
@@ -347,6 +441,10 @@ export async function callStructuredAi(params: {
 
     let lastError = 'OpenAI 兼容接口调用失败';
     for (let i = 0; i < cascade.length; i++) {
+      const attemptMs = computeAttemptTimeoutMs(deadlineMs);
+      if (attemptMs < 3_000) {
+        throw new Error(formatTimeoutMessage());
+      }
       const step = cascade[i];
       const payload: Record<string, unknown> = {
         model: activeModel,
@@ -359,30 +457,49 @@ export async function callStructuredAi(params: {
       if (typeof step.value === 'string') {
         payload.reasoning_effort = step.value;
       }
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as {
-        error?: { message?: string };
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      if (res.ok) {
-        return {
-          text: extractJsonPayload(data.choices?.[0]?.message?.content ?? (params.expectArray ? '[]' : '{}')),
-          tokensIn: data.usage?.prompt_tokens ?? 900,
-          tokensOut: data.usage?.completion_tokens ?? 600,
-          model: activeModel,
-          appliedThinking: step.label,
-        };
-      }
-      lastError = data.error?.message || `OpenAI 兼容接口调用失败 (HTTP ${res.status})`;
-      if (res.status !== 400 && res.status !== 422) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          signal: AbortSignal.timeout(attemptMs),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const parsed = await parseUpstreamJson<{
+          error?: { message?: string };
+          choices?: Array<{ message?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        }>(res);
+        const data = parsed.data;
+        if (res.ok && data) {
+          return {
+            text: extractJsonPayload(data.choices?.[0]?.message?.content ?? (params.expectArray ? '[]' : '{}')),
+            tokensIn: data.usage?.prompt_tokens ?? 900,
+            tokensOut: data.usage?.completion_tokens ?? 600,
+            model: activeModel,
+            appliedThinking: step.label,
+          };
+        }
+        lastError =
+          data?.error?.message ||
+          (parsed.rawSnippet
+            ? `上游返回非 JSON 响应 (HTTP ${res.status}): ${parsed.rawSnippet}`
+            : `OpenAI 兼容接口调用失败 (HTTP ${res.status})`);
+        if (res.status !== 400 && res.status !== 422) {
+          break;
+        }
+      } catch (err) {
+        if (isTimeoutLikeError(err)) {
+          lastError = formatTimeoutMessage();
+          if (i < cascade.length - 1 && deadlineMs - Date.now() >= 4_000) {
+            i = cascade.length - 2; // next iteration tries final fast omitted step
+            continue;
+          }
+          throw new Error(lastError);
+        }
+        lastError = err instanceof Error ? err.message : 'OpenAI 兼容接口网络请求失败';
         break;
       }
     }
@@ -402,11 +519,19 @@ export async function callStructuredAi(params: {
 
   let lastErr: unknown;
   for (let i = 0; i < cascade.length; i++) {
+    const attemptMs = computeAttemptTimeoutMs(deadlineMs);
+    if (attemptMs < 3_000) {
+      throw new Error(formatTimeoutMessage());
+    }
     const step = cascade[i];
     const config: Record<string, unknown> = {
       systemInstruction: params.systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: params.responseSchema,
+      abortSignal: AbortSignal.timeout(attemptMs),
+      httpOptions: {
+        timeout: attemptMs,
+      },
     };
     if (typeof step.value === 'number' && step.value > 0) {
       config.thinkingConfig = { thinkingBudget: step.value };
@@ -428,6 +553,16 @@ export async function callStructuredAi(params: {
       };
     } catch (err) {
       lastErr = err;
+      if (isTimeoutLikeError(err)) {
+        if (i < cascade.length - 1 && deadlineMs - Date.now() >= 4_000) {
+          i = cascade.length - 2; // jump directly to final fast step
+          continue;
+        }
+        throw new Error(formatTimeoutMessage());
+      }
+      if (isNonRetryableGeminiError(err)) {
+        break;
+      }
     }
   }
   const msg = lastErr instanceof Error ? lastErr.message : 'Gemini 接口调用失败';
@@ -452,6 +587,7 @@ export async function testAiConnection(aiConfigInput: Partial<AiProviderConfig>)
     systemInstruction: 'Return strictly valid JSON {"ok":true,"status":"ready"} with no extra commentary.',
     prompt: 'Connection health check. Reply with JSON {"ok":true,"status":"ready"}.',
     expectArray: false,
+    timeoutMs: 90_000,
     responseSchema: {
       type: 'OBJECT',
       properties: {

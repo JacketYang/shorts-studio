@@ -166,3 +166,44 @@ test('workbench bridge extracts real distinct axes (music_piece, instrument, are
   }
 });
 
+test('refactored catalog avoids academic jargon in titles/hooks and generates varied interactive first_comment per engine', () => {
+  const recipes = buildCatalog();
+  const bannedJargon = /(spectral footprint|acoustic cavity|lyapunov divergence|parabolic jumps|kinetic .* study|trigonometric closure|harmonic alienation)/i;
+
+  const comments = new Set<string>();
+  const sampleByEngine = new Map<string, ReturnType<typeof recipes[number]['spec']>>();
+
+  for (const recipe of recipes) {
+    const spec = recipe.spec(0);
+    assert.equal(
+      bannedJargon.test(spec.title),
+      false,
+      `Recipe ${spec.id} title still contains academic jargon: ${spec.title}`
+    );
+    assert.equal(
+      bannedJargon.test(spec.hook),
+      false,
+      `Recipe ${spec.id} hook still contains academic jargon: ${spec.hook}`
+    );
+    const hookWords = spec.hook.trim().split(/\s+/).filter(Boolean).length;
+    assert.ok(hookWords <= 7, `Recipe ${spec.id} hook too long (${hookWords} words): ${spec.hook}`);
+    if (!sampleByEngine.has(spec.engine)) {
+      sampleByEngine.set(spec.engine, spec);
+    }
+  }
+
+  for (const spec of sampleByEngine.values()) {
+    const scene = buildScene(spec);
+    const studio = workbenchItemToStudioSpec(toWorkbenchEnqueueItem(spec, scene.duration), 'physics-music');
+    const firstComment = studio.publish.first_comment ?? '';
+    assert.ok(firstComment.length >= 20, `Empty first_comment for ${spec.engine}`);
+    assert.equal(
+      firstComment.startsWith('Arranged for '),
+      false,
+      `Legacy "Arranged for" comment leaked on ${spec.engine}: ${firstComment}`
+    );
+    comments.add(firstComment);
+  }
+
+  assert.ok(comments.size >= 10, `Expected >= 10 distinct first_comment prompts across engines, got ${comments.size}`);
+});

@@ -16,6 +16,7 @@ import type {
   AiProviderType,
   ThinkingLevel,
 } from '../../domain/types';
+import { postAiWithPolling, readJsonResponse } from '../../lib/api-fetch';
 import { aiProviderLabel } from '../../lib/studio-display';
 
 export interface SecretItem {
@@ -219,9 +220,9 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ secrets: { [selectedKeyName]: v } }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiKeyMsg({ ok: false, text: data.error ?? '保存失败' });
+      const parsed = await readJsonResponse(res, '保存失败');
+      if (!parsed.ok) {
+        setAiKeyMsg({ ok: false, text: parsed.data.error ?? '保存失败' });
       } else {
         setAiKeyDraft('');
         const isCurrentlyLive = aiProvider === liveProvider;
@@ -247,9 +248,9 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       const res = await fetch(`/api/secrets/${encodeURIComponent(selectedKeyName)}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiKeyMsg({ ok: false, text: data.error ?? '清除密钥失败' });
+      const parsed = await readJsonResponse(res, '清除密钥失败');
+      if (!parsed.ok) {
+        setAiKeyMsg({ ok: false, text: parsed.data.error ?? '清除密钥失败' });
       } else {
         setAiKeyDraft('');
         setAiKeyMsg({ ok: true, text: `已清除数据库中保存的 ${selectedMeta.keyLabel}` });
@@ -268,12 +269,15 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
     try {
       const qs = new URLSearchParams({ provider: aiProvider, base_url: aiBaseUrl });
       const res = await fetch(`/api/ai/models?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        setAiSaveMsg({ ok: false, text: data.error ?? '获取模型列表失败' });
+      const parsed = await readJsonResponse<{ models?: string[]; endpoint?: string }>(
+        res,
+        '获取模型列表失败'
+      );
+      if (!parsed.ok) {
+        setAiSaveMsg({ ok: false, text: parsed.data.error ?? '获取模型列表失败' });
         return;
       }
-      const list = Array.isArray(data.models) ? (data.models as string[]) : [];
+      const list = Array.isArray(parsed.data.models) ? parsed.data.models : [];
       setFetchedModels(list);
       if (list.length > 0 && !list.includes(aiModel)) {
         setAiModel(list[0]);
@@ -281,7 +285,7 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
       }
       setAiSaveMsg({
         ok: true,
-        text: `已从 ${data.endpoint} 拉取 ${list.length} 个可用模型`,
+        text: `已从 ${parsed.data.endpoint ?? ''} 拉取 ${list.length} 个可用模型`,
       });
     } catch (err) {
       setAiSaveMsg({
@@ -297,23 +301,43 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
     setAiTesting(true);
     setAiSaveMsg(null);
     try {
-      const res = await fetch('/api/ai/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postAiWithPolling<{
+        provider?: AiProviderType;
+        model?: string;
+        applied_thinking?: string;
+        thinking_level?: string;
+        latency_ms?: number;
+      }>(
+        '/api/ai/test',
+        {
           provider: aiProvider,
           base_url: aiBaseUrl,
           model: aiModel,
           thinking_level: thinkingLevel,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiSaveMsg({ ok: false, text: `连通性测试失败：${data.error ?? '请求错误'}` });
+        },
+        {
+          fallbackError: '连通性测试失败',
+          onProgress: (p) => {
+            const sec = Math.floor(p.elapsed_ms / 1000);
+            setAiSaveMsg({
+              ok: true,
+              text: `正在后台测试 ${aiProviderLabel((p.provider as AiProviderType) ?? aiProvider)} · ${
+                p.model || aiModel
+              }（思考档位 ${p.thinking_level ?? thinkingLevel}）… 已耗时 ${sec}s`,
+            });
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setAiSaveMsg({ ok: false, text: `连通性测试失败：${parsed.data.error ?? '请求错误'}` });
       } else {
         setAiSaveMsg({
           ok: true,
-          text: `连通正常！协议 ${aiProviderLabel(data.provider)} · 模型 ${data.model} · 思考档位 ${data.applied_thinking ?? data.thinking_level} · 耗时 ${data.latency_ms}ms`,
+          text: `连通正常！协议 ${aiProviderLabel(parsed.data.provider ?? aiProvider)} · 模型 ${
+            parsed.data.model ?? aiModel
+          } · 思考档位 ${parsed.data.applied_thinking ?? parsed.data.thinking_level ?? thinkingLevel} · 耗时 ${
+            parsed.data.latency_ms ?? 0
+          }ms`,
         });
       }
     } catch (err) {
@@ -356,12 +380,15 @@ export const AiSettingsCard: React.FC<AiSettingsCardProps> = ({
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiSaveMsg({ ok: false, text: data.error ?? '保存 AI 配置失败' });
+      const parsed = await readJsonResponse<{ ai_config?: { provider?: AiProviderType; model?: string } }>(
+        res,
+        '保存 AI 配置失败'
+      );
+      if (!parsed.ok) {
+        setAiSaveMsg({ ok: false, text: parsed.data.error ?? '保存 AI 配置失败' });
       } else {
-        const savedProvider = data.ai_config?.provider ?? aiProvider;
-        const savedModel = data.ai_config?.model ?? aiModel;
+        const savedProvider = parsed.data.ai_config?.provider ?? aiProvider;
+        const savedModel = parsed.data.ai_config?.model ?? aiModel;
         setAiSaveMsg({
           ok: true,
           text: `已设为全站生效 AI：${aiProviderLabel(savedProvider)} · ${savedModel}（仅使用对应 Key，不会混用其它厂商 Key）`,

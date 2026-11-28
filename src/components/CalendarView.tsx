@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { VideoRecord } from '../domain/types';
 import type { StudioState } from '../types/ui';
+import { checkPublishSpacing, MIN_PUBLISH_SPACING_HOURS } from '../domain/quota';
 import {
   COMMON_TIMEZONES,
   DEFAULT_TIMEZONE,
@@ -23,6 +24,7 @@ import {
   utcToZonedWallTime,
   zonedWallTimeToUtc,
 } from '../domain/timezone';
+import { readJsonResponse } from '../lib/api-fetch';
 import {
   UTC8_TZ,
   describeVideoPublishStatus,
@@ -57,6 +59,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   // 默认 UTC+8；YouTube Studio 也允许直接选时区，这里对齐
   const [scheduleTz, setScheduleTz] = useState<string>(DEFAULT_TIMEZONE);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleForceSpacing, setScheduleForceSpacing] = useState(false);
+  const [rescheduleForceSpacing, setRescheduleForceSpacing] = useState(false);
 
   // 把"所选时区的墙上时间"换算成 UTC，供预览与提交使用
   const scheduleUtc = useMemo(
@@ -64,6 +68,33 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
     [scheduleAt, scheduleTz]
   );
   const schedulePreviewUtc = scheduleUtc ? scheduleUtc.toISOString().replace('.000Z', 'Z') : null;
+
+  const scheduleSpacing = useMemo(() => {
+    if (!scheduleTarget || !scheduleUtc) return { ok: true, minSpacingHours: MIN_PUBLISH_SPACING_HOURS };
+    return checkPublishSpacing({
+      channelId: state.channel.id,
+      videos: state.videos,
+      remoteVideos: state.remote_videos,
+      targetTimeIso: scheduleUtc.toISOString(),
+      excludeVideoId: scheduleTarget.id,
+    });
+  }, [scheduleTarget, scheduleUtc, state.channel.id, state.videos, state.remote_videos]);
+
+  const rescheduleUtc = useMemo(
+    () => (rescheduleIso ? zonedWallTimeToUtc(rescheduleIso, UTC8_TZ) : null),
+    [rescheduleIso]
+  );
+  const rescheduleSpacing = useMemo(() => {
+    if (!rescheduleTarget || !rescheduleUtc) return { ok: true, minSpacingHours: MIN_PUBLISH_SPACING_HOURS };
+    return checkPublishSpacing({
+      channelId: state.channel.id,
+      videos: state.videos,
+      remoteVideos: state.remote_videos,
+      targetTimeIso: rescheduleUtc.toISOString(),
+      excludeVideoId: rescheduleTarget.id,
+    });
+  }, [rescheduleTarget, rescheduleUtc, state.channel.id, state.videos, state.remote_videos]);
+
   const [renderingId, setRenderingId] = useState<string | null>(null);
   const [renderProgress, setRenderProgress] = useState<{ stage: string; p: number } | null>(null);
 
@@ -87,6 +118,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       manualYoutubeUrl?: string;
       /** schedule_publish 用：ISO 时间，由 YouTube 到点自动公开 */
       publishAt?: string;
+      forceSpacingOverride?: boolean;
     }
   ) => {
     setBusy(true);
@@ -97,21 +129,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(opts),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(data.error ?? '发布操作失败');
+      const parsed = await readJsonResponse<{ video?: VideoRecord; alreadyExisted?: boolean }>(
+        res,
+        '发布操作失败'
+      );
+      if (!parsed.ok) {
+        setStatusMsg(parsed.data.error ?? '发布操作失败');
       } else if (opts.simulateNetworkDrop) {
         setStatusMsg(
-          `已模拟 90% 断网：远端已记录幂等 ID (${data.video?.yt_video_id})，点击「立即发布」将自动恢复而不重复创建。`
+          `已模拟 90% 断网：远端已记录幂等 ID (${parsed.data.video?.yt_video_id})，点击「立即发布」将自动恢复而不重复创建。`
         );
-      } else if (data.alreadyExisted) {
-        setStatusMsg(`幂等恢复成功：复用远端视频 ${data.video?.yt_video_id}，未重复扣除 1,600 上传配额！`);
+      } else if (parsed.data.alreadyExisted) {
+        setStatusMsg(`幂等恢复成功：复用远端视频 ${parsed.data.video?.yt_video_id}，未重复扣除 1,600 上传配额！`);
       } else {
-        const pubStatus = data.video
-          ? describeVideoPublishStatus(data.video, state.remote_videos).label
+        const pubStatus = parsed.data.video
+          ? describeVideoPublishStatus(parsed.data.video, state.remote_videos).label
           : '已处理';
         setStatusMsg(
-          `操作完成：${pubStatus}${data.video?.yt_video_id ? ` · YT ID: ${data.video.yt_video_id}` : ''}`
+          `操作完成：${pubStatus}${parsed.data.video?.yt_video_id ? ` · YT ID: ${parsed.data.video.yt_video_id}` : ''}`
         );
       }
       await onRefresh();
@@ -136,16 +171,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       const res = await fetch(`/api/videos/${rescheduleTarget.id}/schedule`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scheduledAt: utc.toISOString() }),
+        body: JSON.stringify({
+          scheduledAt: utc.toISOString(),
+          forceSpacingOverride: rescheduleForceSpacing,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(data.error ?? '调整排期失败');
+      const parsed = await readJsonResponse<{ video: VideoRecord }>(res, '调整排期失败');
+      if (!parsed.ok) {
+        setStatusMsg(parsed.data.error ?? '调整排期失败');
       } else {
         setStatusMsg(
-          `已将「${rescheduleTarget.title}」排期调整至 ${formatUtc8DateTime(data.video.scheduled_at)} (北京时间 UTC+8)`
+          `已将「${rescheduleTarget.title}」排期调整至 ${formatUtc8DateTime(parsed.data.video.scheduled_at)} (北京时间 UTC+8)`
         );
         setRescheduleTarget(null);
+        setRescheduleForceSpacing(false);
         await onRefresh();
       }
     } catch (err) {
@@ -311,7 +350,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
           </button>
         </div>
         <div className="text-xs text-slate-500 font-mono tabular-nums">
-          当前频道日上限: {state.profile.daily_cap} 条 · 发布窗: {state.profile.posting_windows.map((w) => w.join('-')).join(', ')} ({state.profile.tz})
+          防内耗间隔 ≥ {MIN_PUBLISH_SPACING_HOURS}h · 频道日上限 {state.profile.daily_cap} 条 · 发布窗 {state.profile.posting_windows.map((w) => w.join('-')).join(', ')} ({state.profile.tz})
         </div>
       </div>
 
@@ -352,6 +391,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                         type="button"
                         onClick={() => {
                           setRescheduleTarget(item);
+                          setRescheduleForceSpacing(false);
                           setRescheduleIso(utcToZonedWallTime(new Date(item.scheduled_at), UTC8_TZ));
                         }}
                         className="text-[11px] font-medium text-slate-700 underline hover:text-slate-900"
@@ -463,6 +503,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                         disabled={busy}
                         onClick={() => {
                           setRescheduleTarget(v);
+                          setRescheduleForceSpacing(false);
                           setRescheduleIso(utcToZonedWallTime(new Date(v.scheduled_at), UTC8_TZ));
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
@@ -495,7 +536,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                         title="上传为 private + publishAt，到点由 YouTube 自动公开"
                         onClick={() => {
                           setScheduleError(null);
-                          setScheduleAt(utcToZonedWallTime(new Date(Date.now() + 3 * 3600_000), scheduleTz));
+                          setScheduleForceSpacing(false);
+                          setScheduleAt(utcToZonedWallTime(new Date(Date.now() + 9 * 3600_000), scheduleTz));
                           setScheduleTarget(v);
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
@@ -604,6 +646,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 className="w-full rounded border border-slate-200 px-3 py-2 font-mono text-xs"
               />
             </div>
+            {!rescheduleSpacing.ok && rescheduleSpacing.conflict && (
+              <div className="rounded border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 space-y-1.5">
+                <div>
+                  防内耗提示：距离「{rescheduleSpacing.conflict.title}」（
+                  {formatUtc8DateTime(rescheduleSpacing.conflict.timeIso)} UTC+8）仅差{' '}
+                  <strong>{rescheduleSpacing.conflict.gapHours} 小时</strong>（建议 ≥{' '}
+                  {rescheduleSpacing.minSpacingHours} 小时，避免 Shorts 互相抢流量）。
+                </div>
+                <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rescheduleForceSpacing}
+                    onChange={(e) => setRescheduleForceSpacing(e.target.checked)}
+                    className="rounded border-amber-400"
+                  />
+                  忽略 {rescheduleSpacing.minSpacingHours} 小时间隔限制强制改期
+                </label>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -614,8 +675,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               </button>
               <button
                 type="submit"
-                disabled={busy}
-                className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                disabled={busy || (!rescheduleSpacing.ok && !rescheduleForceSpacing)}
+                className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 保存新排期
               </button>
@@ -688,6 +749,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                   <span className="ml-1 font-mono font-medium text-slate-900">{schedulePreviewUtc}</span>
                 </div>
               )}
+              {!scheduleSpacing.ok && scheduleSpacing.conflict && (
+                <div className="rounded border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 space-y-1.5">
+                  <div>
+                    防内耗提示：距离「{scheduleSpacing.conflict.title}」（
+                    {formatUtc8DateTime(scheduleSpacing.conflict.timeIso)} UTC+8）仅差{' '}
+                    <strong>{scheduleSpacing.conflict.gapHours} 小时</strong>（建议 ≥{' '}
+                    {scheduleSpacing.minSpacingHours} 小时）。
+                  </div>
+                  <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scheduleForceSpacing}
+                      onChange={(e) => setScheduleForceSpacing(e.target.checked)}
+                      className="rounded border-amber-400"
+                    />
+                    忽略 {scheduleSpacing.minSpacingHours} 小时间隔限制强制上传定时
+                  </label>
+                </div>
+              )}
               {scheduleError && (
                 <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
                   {scheduleError}
@@ -695,10 +775,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               )}
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { label: '15 分钟后', min: 15 },
-                  { label: '1 小时后', min: 60 },
-                  { label: '3 小时后', min: 180 },
+                  { label: '9 小时后 (推荐)', min: 540 },
+                  { label: '12 小时后', min: 720 },
                   { label: '明天此刻', min: 1440 },
+                  { label: '1 小时后', min: 60 },
                 ].map((q) => (
                   <button
                     key={q.min}
@@ -726,7 +806,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               </button>
               <button
                 type="button"
-                disabled={busy || !scheduleAt}
+                disabled={busy || !scheduleAt || (!scheduleSpacing.ok && !scheduleForceSpacing)}
                 onClick={async () => {
                   const target = scheduleTarget;
                   setScheduleError(null);
@@ -749,6 +829,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                   await handlePublishAction(target.id, {
                     action: 'schedule_publish',
                     publishAt: utc.toISOString(),
+                    forceSpacingOverride: scheduleForceSpacing,
                   });
                 }}
                 className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"

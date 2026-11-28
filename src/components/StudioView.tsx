@@ -17,6 +17,7 @@ import type { StudioState } from '../types/ui';
 import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
 import { clampTempoScale } from '../workbench/engine/presets';
 import { buildScene } from '../workbench/scenes';
+import { readJsonResponse } from '../lib/api-fetch';
 import {
   arenaLabel,
   describeSpecPublishStage,
@@ -347,9 +348,9 @@ export const StudioView: React.FC<StudioViewProps> = ({ state, onRefresh, onNavi
     setQaError(null);
     try {
       const res = await fetch(`/api/renders/${renderId}/visual-qa`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        setQaError(data.error ?? '视觉抽检失败');
+      const parsed = await readJsonResponse(res, '视觉抽检失败');
+      if (!parsed.ok) {
+        setQaError(parsed.data.error ?? '视觉抽检失败');
       } else {
         await onRefresh();
       }

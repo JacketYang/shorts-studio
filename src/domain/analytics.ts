@@ -111,7 +111,7 @@ function parseDurationSeconds(raw: string): number {
   return Number.isFinite(val) ? val : 0;
 }
 
-function classifySeriesTag(title: string, isLegacy: boolean): string {
+export function classifySeriesTag(title: string, isLegacy: boolean): string {
   if (isLegacy) return 'legacy-cn';
   const t = title.toLowerCase();
   if (t.includes('pendulum')) return 'pendulum-wave';

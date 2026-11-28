@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseStudioCsv, scoreChannelVideos } from './src/domain/analytics.ts';
 import { auditPublishMetadata, sanitizeMetadataCandidate } from './src/domain/metadata-guard.ts';
-import { computeQuotaSummary, getPacificDateString, YOUTUBE_QUOTA_COSTS } from './src/domain/quota.ts';
+import { checkPublishSpacing, computeQuotaSummary, getPacificDateString, YOUTUBE_QUOTA_COSTS } from './src/domain/quota.ts';
 import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_PENDULUM_WAVE, TEMPLATE_REGISTRY } from './src/domain/templates.ts';
 import type { AiProviderType, Channel, ChannelProfile, CompilationChapter, CompilationRecord, QaReport, RejectionReasonTag, RenderRecord, SpecRecord } from './src/domain/types.ts';
 import {
@@ -36,7 +36,8 @@ import {
   suggestIdeaBatchWithGemini,
   testAiConnection,
 } from './src/server/gemini.ts';
-import { resolveServerAiKey } from './src/server/ai-protocols.ts';
+import { missingProviderKeyMessage, resolveServerAiKey } from './src/server/ai-protocols.ts';
+import { AiTaskRunner } from './src/server/ai-tasks.ts';
 import {
   cleanupStorageArtifacts,
   normalizeDbConfig,
@@ -440,7 +441,13 @@ async function startServer() {
 
     try {
       const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
-      const { videos, quotaUsed } = await syncRemoteVideosFromYoutubeApi({
+      const {
+        videos,
+        quotaUsed,
+        analyticsMatchedCount,
+        analyticsSource,
+        analyticsWarning,
+      } = await syncRemoteVideosFromYoutubeApi({
         channelId: channel.id,
         accessToken,
       });
@@ -462,14 +469,33 @@ async function startServer() {
         db.remote_videos.filter((v) => v.channel_id === channel.id).map((v) => [v.yt_video_id, v])
       );
       for (const rv of videos) {
-        existingMap.set(rv.yt_video_id, rv);
+        const prev = existingMap.get(rv.yt_video_id);
+        const merged = { ...rv };
+        if (!merged.retention_curve && prev?.retention_curve?.length) {
+          merged.retention_curve = prev.retention_curve;
+        }
+        // Preserve authentic CSV-imported stayed_to_watch_pct when Analytics v2 lacked engagedViews
+        if (merged.stayed_is_estimated && prev && !prev.stayed_is_estimated && prev.stayed_to_watch_pct > 0) {
+          merged.stayed_to_watch_pct = prev.stayed_to_watch_pct;
+          merged.stayed_is_estimated = false;
+          if (merged.views > 0) {
+            merged.engaged_views = Math.round(merged.views * (prev.stayed_to_watch_pct / 100));
+          }
+        }
+        existingMap.set(rv.yt_video_id, merged);
       }
       const scored = scoreChannelVideos(Array.from(existingMap.values()));
       db.remote_videos = [...others, ...scored];
       channel.last_synced_at = new Date().toISOString();
 
       saveDb(db);
-      res.json({ syncedCount: videos.length, quotaUsed });
+      res.json({
+        syncedCount: videos.length,
+        quotaUsed,
+        analyticsMatchedCount,
+        analyticsSource,
+        analyticsWarning,
+      });
     } catch (err: unknown) {
       if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {
         channel.status = 'reauth_required';
@@ -577,8 +603,30 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // AI Producers (Gemini Server-Side)
   // ---------------------------------------------------------------------------
+  // AI Producers (Full-Quality Background Task Queue + Synchronous Fallback)
+  // ---------------------------------------------------------------------------
+  const aiTasks = new AiTaskRunner();
+
+  app.get('/api/ai/tasks/:id', (req, res) => {
+    const task = aiTasks.getTask(req.params.id);
+    if (!task) {
+      return res.status(404).json({ error: 'AI 任务不存在或已过期，请重新发起' });
+    }
+    res.json(task);
+  });
+
+  const assertActiveAiReady = (aiConfig: ReturnType<typeof normalizeAiConfig>, currentMonthSpendUsd: number, monthlyBudgetUsd: number) => {
+    if (!resolveServerAiKey(aiConfig.provider)) {
+      throw new Error(missingProviderKeyMessage(aiConfig.provider));
+    }
+    if (currentMonthSpendUsd >= monthlyBudgetUsd) {
+      throw new Error(
+        `频道本月 AI 预算已达上限 ($${currentMonthSpendUsd.toFixed(2)} / $${monthlyBudgetUsd.toFixed(2)})`
+      );
+    }
+  };
+
   const ingestGeneratedSpecs = (
     db: ReturnType<typeof loadDb>,
     channelId: string,
@@ -653,7 +701,7 @@ async function startServer() {
   app.post('/api/ai/generate-specs', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, count = 2 } = req.body ?? {};
+      const { channelId, count = 2, async: runAsync = false } = req.body ?? {};
       const channel = db.channels.find((c) => c.id === channelId) ?? db.channels[0];
       const profile = db.profiles.find((p) => p.channel_id === channel.id)!;
       const history = db.specs.filter((s) => s.channel_id === channel.id);
@@ -662,33 +710,61 @@ async function startServer() {
       const currentMonthSpendUsd = db.ai_calls
         .filter((a) => a.channel_id === channel.id && a.created_at.startsWith(monthPrefix))
         .reduce((sum, a) => sum + a.cost_usd, 0);
-
       const remoteVideos = db.remote_videos.filter((v) => v.channel_id === channel.id);
-      const generated = await generateSpecBatchWithGemini({
-        channel,
-        profile,
-        melodies,
-        history,
-        remoteVideos,
-        count: Math.min(5, Math.max(1, Number(count) || 2)),
-        currentMonthSpendUsd,
-        aiConfig: db.ai_config,
-      });
+      const aiConfig = normalizeAiConfig(db.ai_config);
+      const clampedCount = Math.min(5, Math.max(1, Number(count) || 2));
 
-      db.ai_calls.unshift({
-        id: `ai-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        purpose: 'specgen',
-        model: generated.model,
-        tokens_in: generated.tokensIn,
-        tokens_out: generated.tokensOut,
-        cost_usd: generated.costUsd,
-        created_at: new Date().toISOString(),
-      });
+      const execute = async () => {
+        const generated = await generateSpecBatchWithGemini({
+          channel,
+          profile,
+          melodies,
+          history,
+          remoteVideos,
+          count: clampedCount,
+          currentMonthSpendUsd,
+          aiConfig,
+        });
 
-      const { created, issues } = ingestGeneratedSpecs(db, channel.id, generated.specs);
-      saveDb(db);
-      res.json({ created, issues, cost_usd: generated.costUsd, model: generated.model });
+        const freshDb = loadDb();
+        freshDb.ai_calls.unshift({
+          id: `ai-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          purpose: 'specgen',
+          model: generated.model,
+          tokens_in: generated.tokensIn,
+          tokens_out: generated.tokensOut,
+          cost_usd: generated.costUsd,
+          created_at: new Date().toISOString(),
+        });
+        const { created, issues } = ingestGeneratedSpecs(freshDb, channel.id, generated.specs);
+        saveDb(freshDb);
+        return { created, issues, cost_usd: generated.costUsd, model: generated.model };
+      };
+
+      if (runAsync) {
+        assertActiveAiReady(aiConfig, currentMonthSpendUsd, profile.ai_budget_monthly_usd);
+        const task = aiTasks.startTask(
+          {
+            kind: 'generate_specs',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            thinking_level: aiConfig.thinking_level,
+          },
+          execute
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
+        });
+      }
+
+      const payload = await execute();
+      res.json(payload);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'AI 生成失败' });
     }
@@ -697,7 +773,7 @@ async function startServer() {
   app.post('/api/ai/next-episode', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, sourceVideoId, sourceTitle, sourceMetricsSummary = '' } = req.body ?? {};
+      const { channelId, sourceVideoId, sourceTitle, sourceMetricsSummary = '', async: runAsync = false } = req.body ?? {};
       const channel = db.channels.find((c) => c.id === channelId) ?? db.channels[0];
       const profile = db.profiles.find((p) => p.channel_id === channel.id)!;
       const history = db.specs.filter((s) => s.channel_id === channel.id);
@@ -721,59 +797,87 @@ async function startServer() {
         history.find(
           (s) => s.spec.publish.title.toLowerCase() === effectiveTitle.trim().toLowerCase()
         ) ?? null;
+      const aiConfig = normalizeAiConfig(db.ai_config);
 
-      const generated = await generateNextEpisodeSpecsWithGemini({
-        channel,
-        profile,
-        melodies,
-        history,
-        remoteVideos,
-        sourceTitle: effectiveTitle,
-        sourceMetricsSummary: String(sourceMetricsSummary || ''),
-        sourceVideo,
-        sourceSpec,
-        currentMonthSpendUsd,
-        aiConfig: db.ai_config,
-      });
+      const execute = async () => {
+        const generated = await generateNextEpisodeSpecsWithGemini({
+          channel,
+          profile,
+          melodies,
+          history,
+          remoteVideos,
+          sourceTitle: effectiveTitle,
+          sourceMetricsSummary: String(sourceMetricsSummary || ''),
+          sourceVideo,
+          sourceSpec,
+          currentMonthSpendUsd,
+          aiConfig,
+        });
 
-      db.ai_calls.unshift({
-        id: `ai-next-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        purpose: 'next_episode',
-        model: generated.model,
-        tokens_in: generated.tokensIn,
-        tokens_out: generated.tokensOut,
-        cost_usd: generated.costUsd,
-        created_at: new Date().toISOString(),
-      });
+        const freshDb = loadDb();
+        freshDb.ai_calls.unshift({
+          id: `ai-next-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          purpose: 'next_episode',
+          model: generated.model,
+          tokens_in: generated.tokensIn,
+          tokens_out: generated.tokensOut,
+          cost_usd: generated.costUsd,
+          created_at: new Date().toISOString(),
+        });
 
-      const { created, issues } = ingestGeneratedSpecs(db, channel.id, generated.specs);
-      if (created.length === 0) {
-        saveDb(db);
-        const firstErr = issues.find((i) => i.level === 'error')?.message ?? '所有续集方案均未通过合规校验';
-        return res.status(400).json({ error: `生成下一集校验未通过：${firstErr}`, issues });
+        const { created, issues } = ingestGeneratedSpecs(freshDb, channel.id, generated.specs);
+        if (created.length === 0) {
+          saveDb(freshDb);
+          const firstErr = issues.find((i) => i.level === 'error')?.message ?? '所有续集方案均未通过合规校验';
+          throw new Error(`生成下一集校验未通过：${firstErr}`);
+        }
+        freshDb.audit_log.unshift({
+          id: `aud-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          actor: 'operator@shorts-studio',
+          action: 'next_episode_generated',
+          entity: created[0]?.id ?? channel.id,
+          payload: {
+            source_title: effectiveTitle,
+            created_count: created.length,
+            series_slug: generated.seriesProfile.seriesSlug,
+          },
+          at: new Date().toISOString(),
+        });
+        saveDb(freshDb);
+        return {
+          created,
+          issues,
+          cost_usd: generated.costUsd,
+          model: generated.model,
+          series: generated.seriesProfile,
+        };
+      };
+
+      if (runAsync) {
+        assertActiveAiReady(aiConfig, currentMonthSpendUsd, profile.ai_budget_monthly_usd);
+        const task = aiTasks.startTask(
+          {
+            kind: 'next_episode',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            thinking_level: aiConfig.thinking_level,
+          },
+          execute
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
+        });
       }
-      db.audit_log.unshift({
-        id: `aud-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        actor: 'operator@shorts-studio',
-        action: 'next_episode_generated',
-        entity: created[0]?.id ?? channel.id,
-        payload: {
-          source_title: effectiveTitle,
-          created_count: created.length,
-          series_slug: generated.seriesProfile.seriesSlug,
-        },
-        at: new Date().toISOString(),
-      });
-      saveDb(db);
-      res.json({
-        created,
-        issues,
-        cost_usd: generated.costUsd,
-        model: generated.model,
-        series: generated.seriesProfile,
-      });
+
+      const payload = await execute();
+      res.json(payload);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '生成下一集失败' });
     }
@@ -782,74 +886,103 @@ async function startServer() {
   app.post('/api/analytics/expand-batch', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, count = 3, mode = 'local' } = req.body ?? {};
+      const { channelId, count = 3, mode = 'local', async: runAsync = false } = req.body ?? {};
       const channel = db.channels.find((c) => c.id === channelId) ?? db.channels[0];
       const profile = db.profiles.find((p) => p.channel_id === channel.id)!;
       const history = db.specs.filter((s) => s.channel_id === channel.id);
       const melodies = db.melodies.filter((m) => !m.channel_id || m.channel_id === channel.id);
       const remoteVideos = db.remote_videos.filter((v) => v.channel_id === channel.id);
       const effectiveMode: 'local' | 'ai' = mode === 'ai' ? 'ai' : 'local';
+      const clampedCount = Math.min(6, Math.max(1, Number(count) || 3));
 
       const monthPrefix = new Date().toISOString().slice(0, 7);
       const currentMonthSpendUsd = db.ai_calls
         .filter((a) => a.channel_id === channel.id && a.created_at.startsWith(monthPrefix))
         .reduce((sum, a) => sum + a.cost_usd, 0);
+      const aiConfig = normalizeAiConfig(db.ai_config);
 
-      const generated = await generateDataDrivenExpansionSpecs({
-        channel,
-        profile,
-        melodies,
-        history,
-        remoteVideos,
-        count: Math.min(6, Math.max(1, Number(count) || 3)),
-        mode: effectiveMode,
-        currentMonthSpendUsd,
-        aiConfig: db.ai_config,
-      });
+      const execute = async () => {
+        const generated = await generateDataDrivenExpansionSpecs({
+          channel,
+          profile,
+          melodies,
+          history,
+          remoteVideos,
+          count: clampedCount,
+          mode: effectiveMode,
+          currentMonthSpendUsd,
+          aiConfig,
+        });
 
-      if (effectiveMode === 'ai') {
-        db.ai_calls.unshift({
-          id: `ai-exp-${Date.now().toString(36)}`,
+        const freshDb = loadDb();
+        if (effectiveMode === 'ai') {
+          freshDb.ai_calls.unshift({
+            id: `ai-exp-${Date.now().toString(36)}`,
+            channel_id: channel.id,
+            purpose: 'data_expand',
+            model: generated.model,
+            tokens_in: generated.tokensIn,
+            tokens_out: generated.tokensOut,
+            cost_usd: generated.costUsd,
+            created_at: new Date().toISOString(),
+          });
+        }
+
+        const { created, issues } = ingestGeneratedSpecs(freshDb, channel.id, generated.specs);
+        if (created.length === 0) {
+          saveDb(freshDb);
+          const firstErr = issues.find((i) => i.level === 'error')?.message ?? '扩写生成的规格均未通过合规校验';
+          throw new Error(`数据扩散未生成有效规格：${firstErr}`);
+        }
+
+        freshDb.audit_log.unshift({
+          id: `aud-${Date.now().toString(36)}`,
           channel_id: channel.id,
-          purpose: 'data_expand',
-          model: generated.model,
-          tokens_in: generated.tokensIn,
-          tokens_out: generated.tokensOut,
+          actor: effectiveMode === 'ai' ? 'ai-expander' : 'local-bandit-expander',
+          action: 'analytics_expand_batch',
+          entity: created[0]?.id ?? channel.id,
+          payload: {
+            mode: effectiveMode,
+            created_count: created.length,
+            top_winner: generated.basis.topWinners[0]?.title ?? '',
+          },
+          at: new Date().toISOString(),
+        });
+
+        saveDb(freshDb);
+        return {
+          created,
+          issues,
+          mode: effectiveMode,
+          basis: generated.basis,
           cost_usd: generated.costUsd,
-          created_at: new Date().toISOString(),
+          model: generated.model,
+        };
+      };
+
+      if (runAsync && effectiveMode === 'ai') {
+        assertActiveAiReady(aiConfig, currentMonthSpendUsd, profile.ai_budget_monthly_usd);
+        const task = aiTasks.startTask(
+          {
+            kind: 'analytics_expand_ai',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            thinking_level: aiConfig.thinking_level,
+          },
+          execute
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
         });
       }
 
-      const { created, issues } = ingestGeneratedSpecs(db, channel.id, generated.specs);
-      if (created.length === 0) {
-        saveDb(db);
-        const firstErr = issues.find((i) => i.level === 'error')?.message ?? '扩写生成的规格均未通过合规校验';
-        return res.status(400).json({ error: `数据扩散未生成有效规格：${firstErr}`, issues });
-      }
-
-      db.audit_log.unshift({
-        id: `aud-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        actor: effectiveMode === 'ai' ? 'ai-expander' : 'local-bandit-expander',
-        action: 'analytics_expand_batch',
-        entity: created[0]?.id ?? channel.id,
-        payload: {
-          mode: effectiveMode,
-          created_count: created.length,
-          top_winner: generated.basis.topWinners[0]?.title ?? '',
-        },
-        at: new Date().toISOString(),
-      });
-
-      saveDb(db);
-      res.json({
-        created,
-        issues,
-        mode: effectiveMode,
-        basis: generated.basis,
-        cost_usd: generated.costUsd,
-        model: generated.model,
-      });
+      const payload = await execute();
+      res.json(payload);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '数据扩散创作失败' });
     }
@@ -858,52 +991,83 @@ async function startServer() {
   app.post('/api/ai/suggest-ideas', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId } = req.body ?? {};
+      const { channelId, async: runAsync = false } = req.body ?? {};
       const channel = db.channels.find((c) => c.id === channelId) ?? db.channels[0];
       const profile = db.profiles.find((p) => p.channel_id === channel.id)!;
       const melodies = db.melodies.filter((m) => !m.channel_id || m.channel_id === channel.id);
+      const referenceVideos = db.reference_videos.filter((rv) => rv.channel_id === channel.id);
+      const trends = db.trend_signals.filter((t) => t.channel_id === channel.id);
+      const remoteVideos = db.remote_videos.filter((v) => v.channel_id === channel.id);
       const monthPrefix = new Date().toISOString().slice(0, 7);
       const currentMonthSpendUsd = db.ai_calls
         .filter((a) => a.channel_id === channel.id && a.created_at.startsWith(monthPrefix))
         .reduce((sum, a) => sum + a.cost_usd, 0);
+      const aiConfig = normalizeAiConfig(db.ai_config);
 
-      const generated = await suggestIdeaBatchWithGemini({
-        channel,
-        profile,
-        melodies,
-        referenceVideos: db.reference_videos.filter((rv) => rv.channel_id === channel.id),
-        trends: db.trend_signals.filter((t) => t.channel_id === channel.id),
-        remoteVideos: db.remote_videos.filter((v) => v.channel_id === channel.id),
-        currentMonthSpendUsd,
-        aiConfig: db.ai_config,
-      });
+      const execute = async () => {
+        const generated = await suggestIdeaBatchWithGemini({
+          channel,
+          profile,
+          melodies,
+          referenceVideos,
+          trends,
+          remoteVideos,
+          currentMonthSpendUsd,
+          aiConfig,
+        });
 
-      db.ai_calls.unshift({
-        id: `ai-idea-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        purpose: 'specgen',
-        model: generated.model,
-        tokens_in: generated.tokensIn,
-        tokens_out: generated.tokensOut,
-        cost_usd: generated.costUsd,
-        created_at: new Date().toISOString(),
-      });
-
-      const now = new Date().toISOString();
-      const batchId = `ai-ideas-${now.slice(0, 10)}`;
-      for (const item of generated.items) {
-        db.ideas.unshift({
-          id: `idea-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        const freshDb = loadDb();
+        freshDb.ai_calls.unshift({
+          id: `ai-idea-${Date.now().toString(36)}`,
           channel_id: channel.id,
-          batch_id: batchId,
-          idea: item,
-          status: 'pending',
-          spec_id: null,
-          created_at: now,
+          purpose: 'specgen',
+          model: generated.model,
+          tokens_in: generated.tokensIn,
+          tokens_out: generated.tokensOut,
+          cost_usd: generated.costUsd,
+          created_at: new Date().toISOString(),
+        });
+
+        const now = new Date().toISOString();
+        const batchId = `ai-ideas-${now.slice(0, 10)}`;
+        for (const item of generated.items) {
+          freshDb.ideas.unshift({
+            id: `idea-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            channel_id: channel.id,
+            batch_id: batchId,
+            idea: item,
+            status: 'pending',
+            spec_id: null,
+            created_at: now,
+          });
+        }
+        saveDb(freshDb);
+        return { addedCount: generated.items.length, cost_usd: generated.costUsd, model: generated.model };
+      };
+
+      if (runAsync) {
+        assertActiveAiReady(aiConfig, currentMonthSpendUsd, profile.ai_budget_monthly_usd);
+        const task = aiTasks.startTask(
+          {
+            kind: 'suggest_ideas',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            thinking_level: aiConfig.thinking_level,
+          },
+          execute
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
         });
       }
-      saveDb(db);
-      res.json({ addedCount: generated.items.length, cost_usd: generated.costUsd, model: generated.model });
+
+      const payload = await execute();
+      res.json(payload);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '生成趋势选题失败' });
     }
@@ -912,7 +1076,7 @@ async function startServer() {
   app.post('/api/ai/rewrite-metadata', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, items, promptOverride, applyToSpecs = false } = req.body ?? {};
+      const { channelId, items, promptOverride, applyToSpecs = false, async: runAsync = false } = req.body ?? {};
       const channel = db.channels.find((c) => c.id === channelId) ?? db.channels[0];
       const profile = db.profiles.find((p) => p.channel_id === channel.id)!;
       if (!Array.isArray(items) || items.length === 0) {
@@ -931,72 +1095,101 @@ async function startServer() {
         ...db.specs.filter((s) => s.channel_id === channel.id).map((s) => s.spec.publish.title),
         ...db.remote_videos.filter((v) => v.channel_id === channel.id && !v.is_legacy).map((v) => v.title),
       ].slice(0, 40);
+      const aiConfig = normalizeAiConfig(db.ai_config);
+      const normalizedItems = items.map((it: Record<string, unknown>, idx: number) => ({
+        id: String(it.id ?? `item-${idx}`),
+        engine: String(it.engine ?? 'hop'),
+        category: String(it.category ?? 'music'),
+        title: String(it.title ?? ''),
+        hookLine: String(it.hookLine ?? it.hook ?? ''),
+        description: String(it.description ?? ''),
+        tags: Array.isArray(it.tags) ? it.tags.map(String) : [],
+        params: it.params,
+      }));
 
-      const result = await rewriteMetadataBatchWithAi({
-        channel,
-        profile,
-        items: items.map((it: Record<string, unknown>, idx: number) => ({
-          id: String(it.id ?? `item-${idx}`),
-          engine: String(it.engine ?? 'hop'),
-          category: String(it.category ?? 'music'),
-          title: String(it.title ?? ''),
-          hookLine: String(it.hookLine ?? it.hook ?? ''),
-          description: String(it.description ?? ''),
-          tags: Array.isArray(it.tags) ? it.tags.map(String) : [],
-          params: it.params,
-        })),
-        recentTitles,
-        currentMonthSpendUsd,
-        aiConfig: db.ai_config,
-        promptOverride: typeof promptOverride === 'string' ? promptOverride : undefined,
-      });
+      const execute = async () => {
+        const result = await rewriteMetadataBatchWithAi({
+          channel,
+          profile,
+          items: normalizedItems,
+          recentTitles,
+          currentMonthSpendUsd,
+          aiConfig,
+          promptOverride: typeof promptOverride === 'string' ? promptOverride : undefined,
+        });
 
-      db.ai_calls.unshift({
-        id: `ai-meta-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        purpose: 'metadata_rewrite',
-        model: result.model,
-        tokens_in: result.tokensIn,
-        tokens_out: result.tokensOut,
-        cost_usd: result.costUsd,
-        created_at: new Date().toISOString(),
-      });
+        const freshDb = loadDb();
+        freshDb.ai_calls.unshift({
+          id: `ai-meta-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          purpose: 'metadata_rewrite',
+          model: result.model,
+          tokens_in: result.tokensIn,
+          tokens_out: result.tokensOut,
+          cost_usd: result.costUsd,
+          created_at: new Date().toISOString(),
+        });
 
-      if (applyToSpecs) {
-        const now = new Date().toISOString();
-        for (const rewritten of result.items) {
-          const specRec = db.specs.find((s) => s.id === rewritten.id && s.channel_id === channel.id);
-          if (!specRec) continue;
-          specRec.spec.publish.title = rewritten.title;
-          specRec.spec.publish.description = rewritten.description;
-          specRec.spec.publish.tags = rewritten.tags;
-          specRec.spec.concept.working_title = rewritten.title;
-          specRec.spec.concept.hook_line = rewritten.hookLine;
-          specRec.updated_at = now;
-          const hookEvt = specRec.spec.timeline.find((t) => t.type === 'text' && t.role === 'hook');
-          if (hookEvt && hookEvt.type === 'text') hookEvt.text = rewritten.hookLine;
-          for (const r of db.renders) {
-            if (r.spec_id === specRec.id && r.workbench_meta) {
-              r.workbench_meta.hook = rewritten.hookLine;
+        if (applyToSpecs) {
+          const now = new Date().toISOString();
+          for (const rewritten of result.items) {
+            const specRec = freshDb.specs.find((s) => s.id === rewritten.id && s.channel_id === channel.id);
+            if (!specRec) continue;
+            specRec.spec.publish.title = rewritten.title;
+            specRec.spec.publish.description = rewritten.description;
+            specRec.spec.publish.tags = rewritten.tags;
+            specRec.spec.concept.working_title = rewritten.title;
+            specRec.spec.concept.hook_line = rewritten.hookLine;
+            specRec.updated_at = now;
+            const hookEvt = specRec.spec.timeline.find((t) => t.type === 'text' && t.role === 'hook');
+            if (hookEvt && hookEvt.type === 'text') hookEvt.text = rewritten.hookLine;
+            for (const r of freshDb.renders) {
+              if (r.spec_id === specRec.id && r.workbench_meta) {
+                r.workbench_meta.hook = rewritten.hookLine;
+              }
             }
-          }
-          for (const v of db.videos) {
-            if (v.spec_id === specRec.id && v.state !== 'published') {
-              v.title = rewritten.title;
-              v.description = rewritten.description;
+            for (const v of freshDb.videos) {
+              if (v.spec_id === specRec.id && v.state !== 'published') {
+                v.title = rewritten.title;
+                v.description = rewritten.description;
+              }
             }
           }
         }
+
+        saveDb(freshDb);
+        return {
+          items: result.items,
+          model: result.model,
+          tokens_in: result.tokensIn,
+          tokens_out: result.tokensOut,
+          cost_usd: result.costUsd,
+        };
+      };
+
+      if (runAsync) {
+        assertActiveAiReady(aiConfig, currentMonthSpendUsd, profile.ai_budget_monthly_usd);
+        const task = aiTasks.startTask(
+          {
+            kind: 'rewrite_metadata',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            thinking_level: aiConfig.thinking_level,
+          },
+          execute
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
+        });
       }
 
-      saveDb(db);
-      res.json({
-        items: result.items,
-        model: result.model,
-        tokens_in: result.tokensIn,
-        tokens_out: result.tokensOut,
-        cost_usd: result.costUsd,
-      });
+      const payload = await execute();
+      res.json(payload);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'AI 改写文案失败' });
     }
@@ -1517,8 +1710,10 @@ async function startServer() {
       // 所以这两条路径互斥，不能合并。
       // -----------------------------------------------------------------------
       let uploadPublishMode: import('./src/server/youtube.ts').UploadPublishMode | undefined;
+      let targetPublishIso: string | null = null;
       if (action === 'publish_now') {
         uploadPublishMode = { kind: 'public_now' };
+        targetPublishIso = new Date().toISOString();
       } else if (action === 'schedule_publish') {
         const raw = String(publishAt ?? '').trim();
         if (!raw) {
@@ -1534,10 +1729,31 @@ async function startServer() {
             error: '发布时间必须至少晚于当前时间 1 分钟（YouTube 的 publishAt 需要未来时间）',
           });
         }
-        video.scheduled_at = when.toISOString();
-        uploadPublishMode = { kind: 'scheduled', publishAt: when.toISOString() };
+        targetPublishIso = when.toISOString();
+        video.scheduled_at = targetPublishIso;
+        uploadPublishMode = { kind: 'scheduled', publishAt: targetPublishIso };
       } else if (action !== 'upload') {
         return res.status(400).json({ error: `未知的发布动作：${String(action)}` });
+      }
+
+      if (targetPublishIso && req.body?.forceSpacingOverride !== true) {
+        const spacing = checkPublishSpacing({
+          channelId: channel.id,
+          videos: db.videos,
+          remoteVideos: db.remote_videos,
+          targetTimeIso: targetPublishIso,
+          excludeVideoId: video.id,
+        });
+        if (!spacing.ok && spacing.conflict) {
+          const conflictTime = new Date(spacing.conflict.timeIso).toLocaleString('zh-CN', {
+            timeZone: 'Asia/Shanghai',
+            hour12: false,
+          });
+          return res.status(409).json({
+            error: `防内耗间隔护栏：同频道两条 Shorts 发布间隔需 ≥ ${spacing.minSpacingHours} 小时，距「${spacing.conflict.title}」(${conflictTime} UTC+8) 仅差 ${spacing.conflict.gapHours} 小时。请延后时间或在弹窗内勾选「忽略 8 小时间隔限制」。`,
+            spacingConflict: spacing.conflict,
+          });
+        }
       }
 
       // Real YouTube Data API v3 upload path when OAuth connected & not testing simulated 90% drop
@@ -1709,12 +1925,32 @@ async function startServer() {
     const db = loadDb();
     const video = db.videos.find((v) => v.id === req.params.id);
     if (!video) return res.status(404).json({ error: '排期视频不存在' });
-    const { scheduledAt } = req.body ?? {};
+    const { scheduledAt, forceSpacingOverride } = req.body ?? {};
     const dt = new Date(String(scheduledAt || ''));
     if (Number.isNaN(dt.getTime())) {
       return res.status(400).json({ error: '无效的排期时间格式' });
     }
-    video.scheduled_at = dt.toISOString();
+    const iso = dt.toISOString();
+    if (forceSpacingOverride !== true) {
+      const spacing = checkPublishSpacing({
+        channelId: video.channel_id,
+        videos: db.videos,
+        remoteVideos: db.remote_videos,
+        targetTimeIso: iso,
+        excludeVideoId: video.id,
+      });
+      if (!spacing.ok && spacing.conflict) {
+        const conflictTime = new Date(spacing.conflict.timeIso).toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          hour12: false,
+        });
+        return res.status(409).json({
+          error: `防内耗间隔护栏：同频道两条 Shorts 排期间隔需 ≥ ${spacing.minSpacingHours} 小时，距「${spacing.conflict.title}」(${conflictTime} UTC+8) 仅差 ${spacing.conflict.gapHours} 小时。请调整时间或勾选「忽略 8 小时间隔限制」。`,
+          spacingConflict: spacing.conflict,
+        });
+      }
+    }
+    video.scheduled_at = iso;
     video.quota_deferred = false;
     db.audit_log.unshift({
       id: `aud-${Date.now().toString(36)}`,
@@ -2529,13 +2765,39 @@ async function startServer() {
   app.post('/api/ai/test', async (req, res) => {
     try {
       const db = loadDb();
-      const { provider, base_url, model, thinking_level } = req.body ?? {};
-      const result = await testAiConnection({
+      const { provider, base_url, model, thinking_level, async: runAsync = false } = req.body ?? {};
+      const testCfg = normalizeAiConfig({
+        ...db.ai_config,
         provider: provider ?? db.ai_config.provider,
         base_url: typeof base_url === 'string' ? base_url : db.ai_config.base_url,
         model: typeof model === 'string' ? model : db.ai_config.model,
         thinking_level: thinking_level ?? db.ai_config.thinking_level,
       });
+
+      if (runAsync) {
+        if (!resolveServerAiKey(testCfg.provider)) {
+          return res.status(400).json({ error: missingProviderKeyMessage(testCfg.provider) });
+        }
+        const task = aiTasks.startTask(
+          {
+            kind: 'ai_test',
+            provider: testCfg.provider,
+            model: testCfg.model,
+            thinking_level: testCfg.thinking_level,
+          },
+          () => testAiConnection(testCfg)
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          provider: task.provider,
+          model: task.model,
+          thinking_level: task.thinking_level,
+        });
+      }
+
+      const result = await testAiConnection(testCfg);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'AI 接口连通性测试失败' });

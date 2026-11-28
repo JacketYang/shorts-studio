@@ -6,6 +6,7 @@ import {
   sanitizeMetadataCandidate,
 } from '../domain/metadata-guard';
 import type { RejectionReasonTag } from '../domain/types';
+import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
   hookStyleLabel,
   mechanicLabel,
@@ -161,10 +162,13 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
     setErrorMsg(null);
     setMetaNotice(null);
     try {
-      const res = await fetch('/api/ai/rewrite-metadata', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postAiWithPolling<{
+        items?: Array<{ title: string; hookLine: string; description: string; tags?: string[] }>;
+        model?: string;
+        cost_usd?: number;
+      }>(
+        '/api/ai/rewrite-metadata',
+        {
           channelId: state.channel.id,
           applyToSpecs: true,
           items: [
@@ -179,20 +183,24 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
               params: currentRender?.workbench_meta?.params ?? currentSpec.spec.scene.params,
             },
           ],
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error ?? 'AI 润色失败');
+        },
+        { fallbackError: 'AI 润色失败' }
+      );
+      if (!parsed.ok) {
+        setErrorMsg(parsed.data.error ?? 'AI 润色失败');
         return;
       }
-      const item = data.items?.[0];
+      const item = parsed.data.items?.[0];
       if (item) {
         setEditedTitle(item.title);
         setEditedHook(item.hookLine);
         setEditedDesc(item.description);
         setEditedTags((item.tags ?? []).join(', '));
-        setMetaNotice(`AI 降本润色完成并已保存（模型 ${data.model} · 费用 $${Number(data.cost_usd ?? 0).toFixed(5)}）`);
+        setMetaNotice(
+          `AI 降本润色完成并已保存（模型 ${parsed.data.model ?? 'AI'} · 费用 $${Number(
+            parsed.data.cost_usd ?? 0
+          ).toFixed(5)}）`
+        );
         await onRefresh();
       }
     } catch (err) {
@@ -226,9 +234,9 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
           editedTitle,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error ?? '审核提交失败');
+      const parsed = await readJsonResponse(res, '审核提交失败');
+      if (!parsed.ok) {
+        setErrorMsg(parsed.data.error ?? '审核提交失败');
       } else {
         await onRefresh();
         onNavigate('calendar');
@@ -255,9 +263,9 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
           note,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error ?? '驳回失败');
+      const parsed = await readJsonResponse(res, '驳回失败');
+      if (!parsed.ok) {
+        setErrorMsg(parsed.data.error ?? '驳回失败');
       } else {
         await onRefresh();
       }

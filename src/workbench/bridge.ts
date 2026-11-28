@@ -210,17 +210,111 @@ function inferEnding(engine: string): EndingType {
 }
 
 function buildFirstComment(item: WorkbenchEnqueueItem): string {
-  switch (item.category) {
-    case 'music':
-      return `Arranged for ${extractInstrument(item)}. Which classical motif or interval should we pair with this physics setup next?`;
-    case 'sort':
-      return 'Each peg collision triggers a scale degree as trajectories converge. Which peg geometry produces the cleanest cascade?';
-    case 'algo':
-      return 'Listen for how comparisons vs swaps change the acoustic rhythm before the final verification sweep.';
-    case 'math':
-      return 'Computed directly from the governing parametric equations at 60 steps/s — what parameter variation would you test next?';
+  const p = asObj(item.params);
+  const songObj = asObj(p.song);
+  const songName = typeof songObj.name === 'string' && songObj.name.trim() ? songObj.name.trim() : null;
+  const voice = extractInstrument(item);
+  const dur = item.durationSec || (typeof p.T === 'number' ? p.T : 25);
+  const pickBySeed = (options: string[]) => options[item.seed % options.length];
+
+  switch (item.engine) {
+    case 'hop':
+      if (p.rounds) {
+        return pickBySeed([
+          `Did your brain keep up on Round 4 of ${songName ?? 'this tune'}, or did Round 3 break you?`,
+          `Which round sounded the cleanest on ${voice} — Round 1, 2, 3, or 4?`,
+          `If we add a Round 5 at 2× speed for ${songName ?? 'this melody'}, what piece should go next?`,
+        ]);
+      }
+      return pickBySeed([
+        `How many seconds did it take you to recognize ${songName ?? 'this melody'} on ${voice}?`,
+        `Would ${songName ?? 'this piece'} hit harder on marimba or bell? Drop your vote below.`,
+        `Which note jump looked the most impossible under gravity?`,
+      ]);
+    case 'rain':
+      return pickBySeed([
+        `Did you spot the tallest ball before it dropped into the chord of ${songName ?? 'this piece'}?`,
+        `Guess the tune by timestamp — when did ${songName ?? 'the melody'} click for you?`,
+        `Should the next falling-notes episode use ${voice} or try glass celesta?`,
+      ]);
+    case 'ring':
+      return pickBySeed([
+        `Did you watch the ball, or did you watch the ${p.k ?? 3}-point star close inside the ring?`,
+        `How early did you recognize ${songName ?? 'this song'} from the ring bounces alone?`,
+        `Should we try an 11-point star or speed up the ${voice} tempo next?`,
+      ]);
+    case 'multiply':
+      return pickBySeed([
+        `At what second did the swarm of balls stop sounding calm and go full storm on ${voice}?`,
+        `Pick one: 1 solo ball or 64 clones playing ${songName ?? 'this piece'}?`,
+        `Should the next splitting-balls video keep zero gravity or turn gravity ON?`,
+      ]);
+    case 'pendwave':
+      return pickBySeed([
+        `Did the ${Math.round((Number(p.T ?? dur) / 2) * 10) / 10}s criss-cross or the ${p.T ?? dur}s full snap hit harder?`,
+        `Try tracking just ONE pendulum all the way to ${p.T ?? dur}s — did it fool your eyes?`,
+        `Next up: 40 pendulums for 30s, or 15 pendulums twice as fast? Vote A or B.`,
+      ]);
+    case 'orbits':
+      return pickBySeed([
+        `Which second had the cleanest star pattern before all ${p.n ?? 14} orbits snapped straight at ${p.T ?? dur}s?`,
+        `Should we double the planet count to ${(Number(p.n ?? 14) || 14) * 2} or add connecting chord lines next?`,
+        `Listening with headphones or phone speaker? The ${voice} crossings pan across each ring.`,
+      ]);
+    case 'plinko':
+      return pickBySeed([
+        `Did you bet on the first color finishing cleanly, or did a last-second bounce throw you off?`,
+        `What's more satisfying here: 30 small marbles or 12 fast heavy drops?`,
+        `Pick your favorite color lane — did it fill up first or last?`,
+      ]);
+    case 'sorting': {
+      const algoName = typeof p.algo === 'string' ? p.algo.toUpperCase() : 'THIS';
+      return pickBySeed([
+        `${algoName} Sort vs Quick Sort — which sound triggers your brain better?`,
+        `Rate that final rainbow verification sweep out of 10.`,
+        `Should we race Bubble Sort against Merge Sort side-by-side next?`,
+      ]);
+    }
+    case 'pi':
+      return pickBySeed([
+        `Did you expect the wall bounces to stop right at ${['3', '31', '314', '3,141'][Number(p.digits ?? 2)] ?? '314'}?`,
+        `Should we try the 1,000,000 kg block next for 3,141 collisions?`,
+        `Zero π constants were typed in — pure bounce math. What other math trick should we visualize?`,
+      ]);
+    case 'race':
+      return pickBySeed([
+        `Be honest: did you pick the straight line before the balls dropped?`,
+        `Steeper dive beats shorter distance every time. What track shape should we add next?`,
+        `Wait — did all those balls actually hit the bottom at the exact same millisecond?`,
+      ]);
+    case 'dpend':
+    case 'lorenz':
+      return pickBySeed([
+        `Which second did your eyes lose the group synchrony and chaos take over?`,
+        `Try picking ONE color trail at 0:01 and see where it ends up by ${dur}s.`,
+        `Should we zoom closer to the split moment or run 2× more trails next?`,
+      ]);
+    case 'spiro':
+    case 'epicycle':
+    case 'times':
+    case 'lissa':
+      return pickBySeed([
+        `How early did you guess the final shape before the trace closed?`,
+        `Which multiplier/ratio frame looked prettiest halfway through?`,
+        `Drop a shape or musical chord ratio you want drawn with pure circles next.`,
+      ]);
+    case 'phyllo':
+      return pickBySeed([
+        `Did you spot the exact angle where the sunflower spirals suddenly locked into place?`,
+        `Crazy how 0.2° difference breaks the whole pattern. What other nature pattern should we code next?`,
+        `Count the spiral arms going clockwise vs counter-clockwise — hint: both are Fibonacci numbers.`,
+      ]);
     default:
-      return 'Notice how periodic alignment or phase divergence emerges without manual keyframes — headphones highlight stereo panning.';
+      return pickBySeed([
+        `What second caught your eye the most — the midpoint pattern or the final lock?`,
+        `Should the next variation run faster or pack 2× more elements?`,
+        `Tried this on headphones yet? Every hit pans stereo left-to-right across the screen.`,
+      ]);
   }
 }
 

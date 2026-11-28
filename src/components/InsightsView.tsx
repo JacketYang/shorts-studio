@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Flame, Plus, Radio, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
   formatUtc8DateTime,
   hookStyleLabel,
@@ -49,13 +50,18 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: state.channel.id }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '抓取失败' });
+      const parsed = await readJsonResponse<{ polledChannels?: number; updatedVideos?: number; quotaUsed?: number }>(
+        res,
+        '抓取失败'
+      );
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '抓取失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已通过 YouTube RSS + videos.list 刷新 ${data.polledChannels} 个参考频道，更新 ${data.updatedVideos} 条视频（仅消耗 ${data.quotaUsed} 配额单位）`,
+          text: `已通过 YouTube RSS + videos.list 刷新 ${parsed.data.polledChannels ?? 0} 个参考频道，更新 ${
+            parsed.data.updatedVideos ?? 0
+          } 条视频（仅消耗 ${parsed.data.quotaUsed ?? 0} 配额单位）`,
         });
         await onRefresh();
       }
@@ -71,13 +77,13 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
     setStatusMsg(null);
     try {
       const res = await fetch(`/api/reference-channels/${refId}/resolve`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '解析失败' });
+      const parsed = await readJsonResponse<{ reference_channel?: { yt_channel_id?: string } }>(res, '解析失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '解析失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已解析参考频道 ID: ${data.reference_channel?.yt_channel_id}（消耗 100 search.list 单位）`,
+          text: `已解析参考频道 ID: ${parsed.data.reference_channel?.yt_channel_id ?? ''}（消耗 100 search.list 单位）`,
         });
         await onRefresh();
       }
@@ -92,18 +98,26 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
     setBusy(true);
     setStatusMsg(null);
     try {
-      const res = await fetch('/api/ai/suggest-ideas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channelId: state.channel.id }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '选题生成失败' });
+      const parsed = await postAiWithPolling<{ addedCount?: number }>(
+        '/api/ai/suggest-ideas',
+        { channelId: state.channel.id },
+        {
+          fallbackError: '选题生成失败',
+          onProgress: (p) => {
+            const sec = Math.floor(p.elapsed_ms / 1000);
+            setStatusMsg({
+              ok: true,
+              text: `正在后台调用 ${p.model || 'AI'}（思考档位 ${p.thinking_level ?? 'max'}）结合爆款信号生成创意… 已耗时 ${sec}s`,
+            });
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '选题生成失败' });
       } else {
         setStatusMsg({
           ok: true,
-          text: `已基于参考爆款与趋势生成 ${data.addedCount} 条创意 (ideabatch/1)，请到「创意库与导入」查看或展开`,
+          text: `已基于参考爆款与趋势生成 ${parsed.data.addedCount ?? 0} 条创意 (ideabatch/1)，请到「创意库与导入」查看或展开`,
         });
         await onRefresh();
       }
@@ -118,18 +132,18 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
     setBusy(true);
     setStatusMsg(null);
     try {
-      const parsed = JSON.parse(importText);
+      const payload = JSON.parse(importText);
       const endpoint = importKind === 'trends' ? '/api/trends/import' : '/api/reference-channels/import';
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channelId: state.channel.id, payload: parsed }),
+        body: JSON.stringify({ channelId: state.channel.id, payload }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg({ ok: false, text: data.error ?? '导入失败' });
+      const parsed = await readJsonResponse<{ addedCount?: number }>(res, '导入失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '导入失败' });
       } else {
-        setStatusMsg({ ok: true, text: `导入成功：新增 ${data.addedCount} 条记录` });
+        setStatusMsg({ ok: true, text: `导入成功：新增 ${parsed.data.addedCount ?? 0} 条记录` });
         await onRefresh();
         setSubTab(importKind === 'trends' ? 'trends' : 'outliers');
       }

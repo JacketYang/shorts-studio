@@ -24,6 +24,7 @@ import {
   FIXTURE_PENDULUM_WAVE,
 } from '../domain/templates';
 import type { MelodyEntry, ValidationIssue, VideoSpec } from '../domain/types';
+import { postAiWithPolling } from '../lib/api-fetch';
 import {
   arenaLabel,
   describeSpecPublishStage,
@@ -433,18 +434,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setBusy(true);
     setAiMessage(null);
     try {
-      const res = await fetch('/api/ai/generate-specs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channelId: state.channel.id, count: aiCount }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiMessage({ ok: false, text: data.error ?? 'AI 生成失败' });
+      const parsed = await postAiWithPolling<{ model?: string; created?: unknown[]; cost_usd?: number }>(
+        '/api/ai/generate-specs',
+        { channelId: state.channel.id, count: aiCount },
+        {
+          fallbackError: 'AI 生成失败',
+          onProgress: (p) => {
+            const sec = Math.floor(p.elapsed_ms / 1000);
+            setAiMessage({
+              ok: true,
+              text: `正在后台调用 ${p.model || 'AI'}（思考档位 ${p.thinking_level ?? 'max'}）生成差异化 Spec… 已耗时 ${sec}s`,
+            });
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setAiMessage({ ok: false, text: parsed.data.error ?? 'AI 生成失败' });
       } else {
         setAiMessage({
           ok: true,
-          text: `已通过 ${data.model} 生成并入库 ${data.created?.length ?? 0} 条差异化 Spec（预估花费 $${Number(data.cost_usd ?? 0).toFixed(4)}）`,
+          text: `已通过 ${parsed.data.model ?? 'AI'} 生成并入库 ${parsed.data.created?.length ?? 0} 条差异化 Spec（预估花费 $${Number(
+            parsed.data.cost_usd ?? 0
+          ).toFixed(4)}）`,
         });
         await onRefresh();
       }

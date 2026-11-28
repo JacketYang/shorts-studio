@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { classifySeriesTag } from '../domain/analytics.ts';
 import { decryptSecret, signOAuthState } from './crypto.ts';
 import type { CommentRecord, ReferenceVideoRecord, RemoteVideo, VideoRecord } from '../domain/types.ts';
 import { resolveSecret } from './secrets.ts';
@@ -187,19 +188,222 @@ function parseIso8601Duration(iso: string): number {
   return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
 }
 
+export interface YoutubeVideoAnalyticsMetrics {
+  videoId: string;
+  views: number;
+  engagedViews?: number;
+  estimatedMinutesWatched: number;
+  averageViewDuration: number;
+  averageViewPercentage: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  subscribersGained: number;
+  subscribersLost: number;
+}
+
+export function parseYoutubeAnalyticsReport(payload: unknown): Map<string, YoutubeVideoAnalyticsMetrics> {
+  const map = new Map<string, YoutubeVideoAnalyticsMetrics>();
+  if (!payload || typeof payload !== 'object') return map;
+  const obj = payload as {
+    columnHeaders?: Array<{ name?: string }>;
+    rows?: Array<Array<string | number>>;
+  };
+  const headers = (obj.columnHeaders ?? []).map((h) => String(h.name ?? '').trim());
+  const rows = Array.isArray(obj.rows) ? obj.rows : [];
+  if (headers.length === 0 || rows.length === 0) return map;
+
+  const idx = (name: string) => headers.indexOf(name);
+  const idxVideo = idx('video');
+  if (idxVideo < 0) return map;
+
+  const numAt = (row: Array<string | number>, col: number) => {
+    if (col < 0) return 0;
+    const n = Number(row[col] ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const iViews = idx('views');
+  const iEngaged = idx('engagedViews');
+  const iMins = idx('estimatedMinutesWatched');
+  const iAvgDur = idx('averageViewDuration');
+  const iAvgPct = idx('averageViewPercentage');
+  const iLikes = idx('likes');
+  const iComments = idx('comments');
+  const iShares = idx('shares');
+  const iSubGain = idx('subscribersGained');
+  const iSubLoss = idx('subscribersLost');
+
+  for (const row of rows) {
+    const videoId = String(row[idxVideo] ?? '').trim();
+    if (!videoId) continue;
+    const entry: YoutubeVideoAnalyticsMetrics = {
+      videoId,
+      views: numAt(row, iViews),
+      estimatedMinutesWatched: numAt(row, iMins),
+      averageViewDuration: numAt(row, iAvgDur),
+      averageViewPercentage: numAt(row, iAvgPct),
+      likes: numAt(row, iLikes),
+      comments: numAt(row, iComments),
+      shares: numAt(row, iShares),
+      subscribersGained: numAt(row, iSubGain),
+      subscribersLost: numAt(row, iSubLoss),
+    };
+    if (iEngaged >= 0 && row[iEngaged] !== undefined && row[iEngaged] !== null) {
+      entry.engagedViews = numAt(row, iEngaged);
+    }
+    map.set(videoId, entry);
+  }
+  return map;
+}
+
+export function parseYoutubeRetentionCurve(
+  payload: unknown
+): Array<{ ratio: number; watch_ratio: number }> | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const obj = payload as {
+    columnHeaders?: Array<{ name?: string }>;
+    rows?: Array<Array<string | number>>;
+  };
+  const headers = (obj.columnHeaders ?? []).map((h) => String(h.name ?? '').trim());
+  const rows = Array.isArray(obj.rows) ? obj.rows : [];
+  const iRatio = headers.indexOf('elapsedVideoTimeRatio');
+  const iWatch = headers.indexOf('audienceWatchRatio');
+  if (iRatio < 0 || iWatch < 0 || rows.length === 0) return undefined;
+
+  const points: Array<{ ratio: number; watch_ratio: number }> = [];
+  for (const r of rows) {
+    const ratio = Number(r[iRatio]);
+    const watch = Number(r[iWatch]);
+    if (Number.isFinite(ratio) && Number.isFinite(watch)) {
+      points.push({ ratio: Number(ratio.toFixed(2)), watch_ratio: Number(watch.toFixed(3)) });
+    }
+  }
+  if (points.length === 0) return undefined;
+  // Sample down to <= 12 key checkpoints so payloads stay compact
+  if (points.length <= 12) return points;
+  const sampled: Array<{ ratio: number; watch_ratio: number }> = [];
+  for (let i = 0; i < 11; i++) {
+    const pos = Math.round((i / 10) * (points.length - 1));
+    sampled.push(points[pos]);
+  }
+  return sampled;
+}
+
+async function fetchYoutubeAnalyticsByVideoIds(params: {
+  accessToken: string;
+  videoIds: string[];
+  startDate: string;
+  endDate: string;
+}): Promise<{
+  metricsByVideoId: Map<string, YoutubeVideoAnalyticsMetrics>;
+  source: 'youtube_analytics_v2' | 'unavailable';
+  warning?: string;
+}> {
+  const combined = new Map<string, YoutubeVideoAnalyticsMetrics>();
+  if (params.videoIds.length === 0) {
+    return { metricsByVideoId: combined, source: 'youtube_analytics_v2' };
+  }
+
+  const fullMetrics =
+    'views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained,subscribersLost';
+  const fallbackMetrics =
+    'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained,subscribersLost';
+
+  let lastWarning: string | undefined;
+  for (let offset = 0; offset < params.videoIds.length; offset += 50) {
+    const batch = params.videoIds.slice(offset, offset + 50);
+    const runQuery = async (metricsStr: string) => {
+      const url = new URL('https://youtubeanalytics.googleapis.com/v2/reports');
+      url.searchParams.set('ids', 'channel==MINE');
+      url.searchParams.set('startDate', params.startDate);
+      url.searchParams.set('endDate', params.endDate);
+      url.searchParams.set('dimensions', 'video');
+      url.searchParams.set('metrics', metricsStr);
+      url.searchParams.set('filters', `video==${batch.join(',')}`);
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: `Bearer ${params.accessToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+      return { ok: res.ok, status: res.status, json };
+    };
+
+    try {
+      let resp = await runQuery(fullMetrics);
+      if (!resp.ok && resp.status === 400) {
+        resp = await runQuery(fallbackMetrics);
+      }
+      if (!resp.ok) {
+        lastWarning = resp.json?.error?.message ?? `YouTube Analytics HTTP ${resp.status}`;
+        continue;
+      }
+      const parsed = parseYoutubeAnalyticsReport(resp.json);
+      for (const [k, v] of parsed.entries()) {
+        combined.set(k, v);
+      }
+    } catch (err) {
+      lastWarning = err instanceof Error ? err.message : 'Analytics API 请求超时';
+    }
+  }
+
+  return {
+    metricsByVideoId: combined,
+    source: combined.size > 0 || !lastWarning ? 'youtube_analytics_v2' : 'unavailable',
+    warning: lastWarning,
+  };
+}
+
+async function fetchYoutubeRetentionCurve(params: {
+  accessToken: string;
+  videoId: string;
+  startDate: string;
+  endDate: string;
+}): Promise<Array<{ ratio: number; watch_ratio: number }> | undefined> {
+  try {
+    const url = new URL('https://youtubeanalytics.googleapis.com/v2/reports');
+    url.searchParams.set('ids', 'channel==MINE');
+    url.searchParams.set('startDate', params.startDate);
+    url.searchParams.set('endDate', params.endDate);
+    url.searchParams.set('dimensions', 'elapsedVideoTimeRatio');
+    url.searchParams.set('metrics', 'audienceWatchRatio');
+    url.searchParams.set('filters', `video==${params.videoId}`);
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${params.accessToken}` },
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) return undefined;
+    const json = await res.json().catch(() => null);
+    return parseYoutubeRetentionCurve(json);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function syncRemoteVideosFromYoutubeApi(params: {
   channelId: string;
   accessToken: string;
   maxResults?: number;
-}): Promise<{ videos: RemoteVideo[]; quotaUsed: number }> {
+}): Promise<{
+  videos: RemoteVideo[];
+  quotaUsed: number;
+  analyticsMatchedCount: number;
+  analyticsSource: 'youtube_analytics_v2' | 'data_api_only';
+  analyticsWarning?: string;
+}> {
   let quotaUsed = 0;
   const chInfo = await fetchAuthorizedYoutubeChannel(params.accessToken);
   quotaUsed += 1;
   if (!chInfo.uploads_playlist_id) {
-    return { videos: [], quotaUsed };
+    return {
+      videos: [],
+      quotaUsed,
+      analyticsMatchedCount: 0,
+      analyticsSource: 'data_api_only',
+    };
   }
 
-  const max = Math.min(50, params.maxResults ?? 25);
+  const max = Math.min(50, params.maxResults ?? 45);
   const plRes = await fetch(
     `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${encodeURIComponent(
       chInfo.uploads_playlist_id
@@ -219,7 +423,12 @@ export async function syncRemoteVideosFromYoutubeApi(params: {
     .map((i) => i.contentDetails?.videoId)
     .filter((id): id is string => Boolean(id));
   if (ids.length === 0) {
-    return { videos: [], quotaUsed };
+    return {
+      videos: [],
+      quotaUsed,
+      analyticsMatchedCount: 0,
+      analyticsSource: 'data_api_only',
+    };
   }
 
   const vidRes = await fetch(
@@ -241,13 +450,45 @@ export async function syncRemoteVideosFromYoutubeApi(params: {
     throw new Error(vidData.error?.message ?? '获取视频统计详情失败');
   }
 
+  // Pull real retention, averageViewPercentage, shares, subscribersGained/Lost & engagedViews from YouTube Analytics API v2
+  const endDate = new Date().toISOString().slice(0, 10);
+  const startDate = new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10);
+  const analyticsRes = await fetchYoutubeAnalyticsByVideoIds({
+    accessToken: params.accessToken,
+    videoIds: ids,
+    startDate,
+    endDate,
+  });
+
   const nowIso = new Date().toISOString();
+  let analyticsMatchedCount = 0;
+
   const remoteVideos: RemoteVideo[] = (vidData.items ?? []).map((item) => {
     const title = item.snippet?.title ?? item.id;
-    const views = Number(item.statistics?.viewCount ?? 0);
+    const dataApiViews = Number(item.statistics?.viewCount ?? 0);
     const dur = parseIso8601Duration(item.contentDetails?.duration ?? 'PT25S');
     const isLegacy = /[\u4e00-\u9fa5]/.test(title) || dur > 180;
-    const engaged = Math.round(views * 0.45);
+    const ana = analyticsRes.metricsByVideoId.get(item.id);
+    if (ana) analyticsMatchedCount++;
+
+    const views = ana ? Math.max(dataApiViews, ana.views) : dataApiViews;
+    const hasRealEngaged = Boolean(ana && typeof ana.engagedViews === 'number' && views > 0);
+    const engaged = hasRealEngaged
+      ? Math.round(ana!.engagedViews!)
+      : Math.round(views * 0.45);
+    const stayedPct = hasRealEngaged
+      ? Number(Math.min(100, (ana!.engagedViews! / views) * 100).toFixed(1))
+      : views > 0
+        ? 45.0
+        : 0;
+    const avgViewPct =
+      ana && ana.averageViewPercentage > 0 ? Number(ana.averageViewPercentage.toFixed(1)) : 80;
+    const avgViewSec =
+      ana && ana.averageViewDuration > 0 ? Math.round(ana.averageViewDuration) : Math.round(dur * 0.8);
+    const watchHours = ana
+      ? Number((ana.estimatedMinutesWatched / 60).toFixed(2))
+      : Number(((views * dur * 0.8) / 3600).toFixed(2));
+
     return {
       id: `rv-${params.channelId}-${item.id}`,
       channel_id: params.channelId,
@@ -257,24 +498,51 @@ export async function syncRemoteVideosFromYoutubeApi(params: {
       privacy: item.status?.privacyStatus ?? 'private',
       duration_sec: dur,
       is_legacy: isLegacy,
-      series_tag: title.toLowerCase().includes('sort') ? 'ball-sort' : 'melody-bounce',
+      series_tag: classifySeriesTag(title, isLegacy),
       views,
       engaged_views: engaged,
-      avg_view_pct: 80,
-      avg_view_sec: Math.round(dur * 0.8),
-      stayed_to_watch_pct: views > 0 ? 45.0 : 0,
-      stayed_is_estimated: true,
-      likes: Number(item.statistics?.likeCount ?? 0),
-      comments: Number(item.statistics?.commentCount ?? 0),
-      shares: 0,
-      subs_gained: 0,
-      subs_lost: 0,
-      watch_hours: Number(((views * dur * 0.8) / 3600).toFixed(2)),
+      avg_view_pct: avgViewPct,
+      avg_view_sec: avgViewSec,
+      stayed_to_watch_pct: stayedPct,
+      stayed_is_estimated: !hasRealEngaged,
+      likes: Math.max(Number(item.statistics?.likeCount ?? 0), ana?.likes ?? 0),
+      comments: Math.max(Number(item.statistics?.commentCount ?? 0), ana?.comments ?? 0),
+      shares: ana?.shares ?? 0,
+      subs_gained: ana?.subscribersGained ?? 0,
+      subs_lost: ana?.subscribersLost ?? 0,
+      watch_hours: watchHours,
       last_synced: nowIso,
     };
   });
 
-  return { videos: remoteVideos, quotaUsed };
+  // Fetch audience retention curves for the top 3 non-legacy videos when Analytics is active
+  if (analyticsMatchedCount > 0) {
+    const topIds = [...remoteVideos]
+      .filter((v) => !v.is_legacy && v.views >= 100)
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 3);
+    await Promise.all(
+      topIds.map(async (rv) => {
+        const curve = await fetchYoutubeRetentionCurve({
+          accessToken: params.accessToken,
+          videoId: rv.yt_video_id,
+          startDate,
+          endDate,
+        });
+        if (curve && curve.length > 0) {
+          rv.retention_curve = curve;
+        }
+      })
+    );
+  }
+
+  return {
+    videos: remoteVideos,
+    quotaUsed,
+    analyticsMatchedCount,
+    analyticsSource: analyticsMatchedCount > 0 ? 'youtube_analytics_v2' : 'data_api_only',
+    analyticsWarning: analyticsRes.warning,
+  };
 }
 
 /**

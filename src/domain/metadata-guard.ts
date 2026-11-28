@@ -438,12 +438,12 @@ function extractSubject(input: DiversifyMetadataInput): ExtractedSubject {
 }
 
 const QUESTION_PROMPTS = [
-  'Did the harmonic shift around the midpoint catch your ear?',
-  'Which parameter change would make the most interesting follow-up study?',
-  'Notice how the phase intervals tighten just before full alignment.',
-  'Listening on headphones brings out the left-right panning across impacts.',
-  'What classical motif or physical invariant should we test next?',
-  'Look closely at the symmetry plane when the cycle turns around.',
+  'How many seconds did it take before you recognized the pattern?',
+  'Which second hit the hardest — the midpoint twist or the final lock?',
+  'Try watching just one point from 0:01 to the end without blinking.',
+  'Put on headphones for this one — every impact pans stereo left to right.',
+  'Should the next episode double the speed or double the count?',
+  'Pick your favorite trail at 0:02 and see where it lands at the finish.',
 ];
 
 const DISCLOSURES = [
@@ -493,46 +493,46 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
       eng === 'rain'
         ? 'Falling Spheres'
         : eng === 'ring'
-          ? 'Chord Reflections'
+          ? 'Ring Bounces'
           : eng === 'multiply'
-            ? 'Particle Splitting'
-            : 'Ballistic Arcs';
+            ? 'Splitting Balls'
+            : 'Bouncing Ball';
     return [
       {
-        title: `Kinetic ${voiceName} Study: ${noun} Performing ${song} 🎶`,
-        hook: `${noun} voice ${song}`,
-        pattern: 'statement',
-        body: `Each impact triggers a synthesized ${voiceName} voice tuned directly to ${song}.`,
-      },
-      {
-        title: `How Gravity Solves the Rhythm of ${song} via ${noun}`,
-        hook: `Gravity times ${voiceName}`,
+        title: `Can ${noun} Play ${song} on ${voiceName}? 🎶`,
+        hook: `Can physics play this?`,
         pattern: 'question',
-        body: `Kinematics replace a human performer: collision timestamps drive every interval of ${song}.`,
+        body: `Every hit plays a live ${voiceName} note tuned directly to ${song}.`,
       },
       {
-        title: `Arranged for ${voiceName}: ${song} Across ${dur}s of Motion ✨`,
-        hook: `${voiceName} harmonic loop`,
+        title: `Gravity Alone Times Every Note of ${song} (${dur}s)`,
+        hook: `Gravity sets the beat`,
+        pattern: 'statement',
+        body: `Zero hand-edited keyframes: bounce timing alone drives every beat of ${song}.`,
+      },
+      {
+        title: `1 Rule, 0 Cuts: ${song} Performed by ${noun} ✨`,
+        hook: `1 rule, zero cuts`,
         pattern: 'number-contrast',
-        body: `Flight arcs and harmonic overtones stay locked across the ${dur}-second cycle.`,
+        body: `Motion and ${voiceName} notes stay locked across the whole ${dur}-second run.`,
       },
       {
-        title: `Hearing ${song} Inside Exact Geometric Timing 🎹`,
-        hook: `Acoustic timing study`,
+        title: `Name ${song} Before Bounce #8 on ${voiceName} 🎹`,
+        hook: `Name this tune fast`,
         pattern: 'challenge',
-        body: `Listen for how phrasing tightens whenever multiple bounces converge on the downbeat.`,
+        body: `Listen closely as phrasing tightens whenever multiple hits lock onto the beat.`,
       },
       {
-        title: `From Stillness to Resonance: ${song} Driven by ${noun}`,
-        hook: `Resonance in motion`,
+        title: `Watch Chaos Turn Into ${song} on ${voiceName}`,
+        hook: `Every bounce is real`,
         pattern: 'statement',
-        body: `Velocity and boundary geometry convert physical motion into clean ${voiceName} phrasing.`,
+        body: `Speed and wall angles turn pure physics into clean ${voiceName} phrasing.`,
       },
       {
-        title: `What Makes ${song} Work on Pure ${noun}? (${voiceName}) ⚡`,
-        hook: `Physics meets phrasing`,
+        title: `Why Does ${song} Sound So Clean on ${noun}? ⚡`,
+        hook: `${noun} play live`,
         pattern: 'question',
-        body: `Adjusting height or reflection angle shifts the density while keeping pitch intervals intact.`,
+        body: `Tweaking drop height or angle shifts the density while keeping every interval intact.`,
       },
     ];
   }
@@ -542,40 +542,40 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const pegLayout = typeof pObj.pegLayout === 'string' ? pObj.pegLayout : 'stagger';
     return [
       {
-        title: `${n} Marbles Route Cleanly Across ${bins} ${pegLayout} Peg Bins`,
-        hook: `${n} spheres, ${bins} lanes`,
+        title: `${n} Mixed Balls Sort Cleanly Into ${bins} Color Bins`,
+        hook: `${n} balls, 0 errors`,
         pattern: 'number-contrast',
-        body: `${n} color-coded spheres weave through a ${pegLayout} peg lattice and settle into ${bins} matched bins.`,
+        body: `${n} mixed spheres weave through ${pegLayout} pegs and land into ${bins} matched bins.`,
       },
       {
-        title: `Peg Deflection Math: Separating ${n} Drops Into ${bins} Colors`,
-        hook: `${pegLayout} lattice sort`,
+        title: `Can ${n} Falling Marbles Find ${bins} Matching Colors?`,
+        hook: `Mixed hopper → ${bins} bins`,
         pattern: 'question',
-        body: `Pre-calibrated peg impacts steer mixed drops into crisp chromatic columns.`,
+        body: `Pre-solved peg hits steer chaotic drops into crisp color-matched columns.`,
       },
       {
-        title: `Chromatic Funneling: ${bins} Target Columns Collect ${n} Spheres`,
-        hook: `${bins} chromatic stacks`,
+        title: `Zero Wrong Bins: ${n} Drops Find ${bins} Targets`,
+        hook: `Zero wrong bins`,
         pattern: 'statement',
-        body: `Each peg collision sounds a harmonic note on ${voiceName} as columns fill steadily.`,
+        body: `Each peg tap chimes on ${voiceName} as columns fill steadily.`,
       },
       {
-        title: `Inside a ${pegLayout} Quincunx: ${n} Rigid Bodies, ${bins} Bins`,
-        hook: `Zero cross-bin errors`,
+        title: `Chaos to Clean Stacks: ${n} Marbles, ${bins} Lanes`,
+        hook: `Watch every color land`,
         pattern: 'mystery',
-        body: `Deterministic trajectories ensure every single marble reaches its assigned target column.`,
+        body: `Every single marble lands inside its matching color bin by the end.`,
       },
       {
-        title: `Acoustic Routing on ${voiceName}: ${n} Bounces Finding ${bins} Goals`,
-        hook: `Tuned pegboard collisions`,
+        title: `Every Bounce Steers ${n} Balls Home (${bins} Bins)`,
+        hook: `${bins} clean color stacks`,
         pattern: 'challenge',
-        body: `Watch chaotic peg ricochets collapse into clean ordered columns scored by ${voiceName}.`,
+        body: `Watch wild peg ricochets collapse into clean ordered columns scored by ${voiceName}.`,
       },
       {
-        title: `Ballistic Sorting Architecture (${pegLayout}) for ${n} Rigid Marbles`,
-        hook: `Ballistic path separation`,
+        title: `7 Peg Rows Separate ${n} Colors Into ${bins} Bins`,
+        hook: `7 rows, ${bins} bins`,
         pattern: 'statement',
-        body: `Every release seed is solved backward from bin geometry so ${bins} hues land neatly apart.`,
+        body: `Every release path is solved backward so ${bins} colors land neatly apart.`,
       },
     ];
   }
@@ -584,40 +584,34 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const algo = (subj.algo ?? 'Sorting').toUpperCase();
     return [
       {
-        title: `Auditory Trace of ${algo} Ordering ${n} Elements (${voiceName})`,
-        hook: `${algo} over ${n} keys`,
-        pattern: 'statement',
-        body: `Every array comparison and swap emits a pitched ${voiceName} tone as ${n} values align.`,
-      },
-      {
-        title: `Why ${algo} Creates a Distinct Harmonic Footprint on ${n} Items 🔊`,
-        hook: `Acoustic footprint of ${algo}`,
+        title: `What ${algo} Sort Sounds Like on ${n} Colors`,
+        hook: `Hear ${algo} sort ${n}`,
         pattern: 'question',
-        body: `Partitioning and swap patterns produce an unmistakable sonic signature from disorder to gradient.`,
+        body: `Every comparison and swap plays a ${voiceName} note as ${n} colors align.`,
       },
       {
-        title: `Pivot & Merge Cadence: ${algo} Resolving ${n} Unsorted Values`,
-        hook: `Listen to the pivot phase`,
+        title: `Listen to ${algo} Untangle ${n} Shuffled Bars 🔊`,
+        hook: `Listen to the sweep`,
+        pattern: 'statement',
+        body: `Swap patterns create an unmistakable rhythm from chaos to rainbow gradient.`,
+      },
+      {
+        title: `${n} Scrambled Colors vs ${algo} Sort (${voiceName})`,
+        hook: `Wait for the final sweep`,
         pattern: 'challenge',
-        body: `Track how ${algo} structures ${n} scrambled keys step by step until the final verification sweep.`,
+        body: `Track how ${algo} cleans up ${n} shuffled colors step by step.`,
       },
       {
-        title: `${n} Scrambled Hues Organized Live by ${algo} Logic`,
-        hook: `${n} keys sorted in code`,
+        title: `How Fast Does ${algo} Fix ${n} Out-of-Order Bars?`,
+        hook: `${n} keys → clean rainbow`,
         pattern: 'number-contrast',
-        body: `Algorithm sonification pairs computer science comparisons with crisp scale pitches.`,
+        body: `Every step pairs computer science sorting logic with tuned ${voiceName} notes.`,
       },
       {
-        title: `Turning Array Inversions Into ${voiceName} Arpeggios: ${algo} (${n})`,
-        hook: `Swaps drive pitch`,
+        title: `Hear Chaos Turn Into Rainbow Order: ${algo} (${n})`,
+        hook: `Chaos to clean rainbow`,
         pattern: 'statement',
         body: `Notice the cadence tighten as ${algo} eliminates remaining out-of-order pairs across ${n} bars.`,
-      },
-      {
-        title: `From Random Permutation to Gradient: ${algo} Timing Study`,
-        hook: `Complexity made audible`,
-        pattern: 'question',
-        body: `Sub-quadratic partitions versus linear sweeps leave clear rhythmic contrasts in sound.`,
       },
     ];
   }
@@ -627,52 +621,40 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const noteId = input.id.split('~')[0];
     return [
       {
-        title: `Realignment at t=${dur}s: ${n} Detuned Pendulums Meet (${view})`,
-        hook: `Full reunion at ${dur}s`,
+        title: `${n} Pendulums, ${dur} Seconds: Watch Them Realign 🌊`,
+        hook: `Full sync at ${dur}.0s`,
         pattern: 'countdown',
-        body: `${n} independent oscillators sweep through shifting waves before converging cleanly at ${dur}s.`,
+        body: `${n} uncoupled pendulums weave through spirals and waves before snapping back at ${dur}s.`,
       },
       {
-        title: `Traveling Helices to Standing Waves Across ${n} Oscillators`,
-        hook: `Phase symmetry live`,
+        title: `Why ${n} Swinging Pendulums Lock Back at ${dur}s`,
+        hook: `Keep watching till ${dur}s`,
         pattern: 'question',
-        body: `Incremental period differences weave helical patterns over a ${dur}-second harmonic window.`,
+        body: `Tiny length steps create double spirals and twin waves over a ${dur}-second cycle.`,
       },
       {
-        title: `Harmonic Phase Choir on ${voiceName}: ${n} Synchronized Bobs ✨`,
-        hook: `${n}-pendulum resonance`,
+        title: `Chaos to Perfect Line in ${dur}s (${n} Pendulums) ✨`,
+        hook: `Chaos snaps back at ${dur}s`,
         pattern: 'statement',
-        body: `Every center-crossing sounds a ${voiceName} interval while ${n} paths evolve continuously.`,
+        body: `Every center crossing chimes on ${voiceName} while ${n} swings shift continuously.`,
       },
       {
-        title: `Integer Frequency Ratios Split ${n} Bobs Into Twin Braids`,
-        hook: `Pure phase geometry`,
-        pattern: 'number-contrast',
-        body: `At half-period T/2 odd and even indices invert completely before returning home.`,
-      },
-      {
-        title: `How ${dur}s Acoustic Beats Emerge From ${n} Uncoupled Strings`,
-        hook: `No springs between bobs`,
-        pattern: 'question',
-        body: `Zero mechanical coupling yet strict rational period steps create collective choreography (${noteId}).`,
-      },
-      {
-        title: `Mach’s Wave Machine Rebuilt in ${view} Geometry (${dur}s Run)`,
-        hook: `Physics of phase drift`,
-        pattern: 'mystery',
-        body: `Watch traveling crests fracture into polyrhythms and snapping triplets every quarter period.`,
-      },
-      {
-        title: `Counting Phase Closures: T/3, T/2 & Full Sync at ${dur}s`,
-        hook: `Fractional harmonic locks`,
+        title: `Try Tracking 1 Ball Among ${n} Pendulums (${dur}s)`,
+        hook: `Track just 1 pendulum`,
         pattern: 'challenge',
-        body: `Small integer step differences between adjacent pendulums turn chaos into momentary braids.`,
+        body: `At halfway (${Math.round(dur / 2)}s) odd and even swings split cleanly into twin waves.`,
       },
       {
-        title: `Polyrhythmic Envelope Sculpted by ${n} Independent Lengths (${voiceName})`,
-        hook: `${voiceName} phase sweep`,
-        pattern: 'statement',
-        body: `Rendered in continuous 60-fps kinematics with harmonic scale triggers at equilibrium crossings.`,
+        title: `Zero Springs Between Them — Full Reunion at ${dur}s`,
+        hook: `No springs, pure timing`,
+        pattern: 'question',
+        body: `Nothing connects the ${n} strings yet rational cycle steps create collective waves (${noteId}).`,
+      },
+      {
+        title: `Double Spirals, Twin Waves, Then Snap at ${dur}s (${view})`,
+        hook: `Watch the ${dur}s snap`,
+        pattern: 'mystery',
+        body: `Watch smooth lines fracture into spirals and braids before snapping shut.`,
       },
     ];
   }
@@ -681,40 +663,34 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const label = eng === 'orbits' ? 'Orbits' : eng === 'dpend' ? 'Double Pendulums' : 'Trajectories';
     const singular =
       eng === 'orbits'
-        ? 'Planetary Resonance'
+        ? `Lineup at ${dur}s`
         : eng === 'dpend'
-          ? 'Lyapunov Divergence'
-          : 'Lorenz Attractor';
+          ? 'Spot When Chaos Wins'
+          : 'The Butterfly Effect';
     return [
       {
-        title: `${singular} Study Across ${n} ${label} (${dur}s Window) ✨`,
+        title: `${n} ${label} — ${singular} (${dur}s) ✨`,
         hook: `${singular}`,
         pattern: 'statement',
-        body: `Tiny initial differences compound into macroscopic divergence while triggering ${voiceName} cues.`,
+        body: `Tiny initial gaps grow into wild motion while triggering live ${voiceName} notes.`,
       },
       {
-        title: `Mapping Sensitive Dependence in ${n} Coupled ${label}`,
-        hook: `Phase space evolution`,
+        title: `1 Tiny Difference Splits ${n} ${label} Apart`,
+        hook: `0.00001° start offset`,
         pattern: 'question',
-        body: `Differential equations integrate live across ${dur} seconds to show attractor geometry.`,
+        body: `Physics integrates live across ${dur} seconds to show where order breaks.`,
       },
       {
-        title: `Synchronized Until Chaos Breaks: ${n} ${label} in Orbit`,
-        hook: `Precision vs divergence`,
+        title: `Together at 0:01 — Pure Chaos by 0:10 (${n} ${label})`,
+        hook: `Spot when sync shatters`,
         pattern: 'challenge',
-        body: `Spot the exact moment neighboring trajectories shear apart despite nearly identical starts.`,
+        body: `Spot the exact second neighboring paths split despite nearly identical starts.`,
       },
       {
-        title: `Strange Attractor Kinematics & ${voiceName} Sonification (${n} Paths)`,
-        hook: `${voiceName} dynamics`,
+        title: `Can You Follow Just One of These ${n} ${label}?`,
+        hook: `Track 1 trail to ${dur}s`,
         pattern: 'number-contrast',
-        body: `Angular velocity and orbital sweeps drive tuned harmonic chimes throughout the trajectory.`,
-      },
-      {
-        title: `Differential Phase Portrait: ${label} Sweeping Through Equilibrium`,
-        hook: `RK4 solver live`,
-        pattern: 'mystery',
-        body: `Fourth-order Runge-Kutta integration preserves smooth orbital energy across all ${n} tracers.`,
+        body: `Speed and turns drive tuned ${voiceName} chimes all the way through the run.`,
       },
     ];
   }
@@ -724,28 +700,28 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const ratioDesc = subj.gearR && subj.gearR2 ? `${subj.gearR}:${subj.gearR2} gears` : `k=${subj.ratio ?? '5/2'}`;
     return [
       {
-        title: `How ${ratioDesc} Trace a ${pet}-Petal Geometric Bloom 🌸`,
-        hook: `${pet} petals from math`,
+        title: `${ratioDesc} Draw a Clean ${pet}-Petal Flower 🌸`,
+        hook: `${ratioDesc} → ${pet} petals`,
         pattern: 'question',
-        body: `Rolling gear kinematics (${ratioDesc}) close cleanly after drawing ${pet} symmetrical petals.`,
+        body: `One gear rolling inside another closes cleanly after tracing ${pet} matching petals.`,
       },
       {
-        title: `Trigonometric Closure: ${pet} Petals From ${ratioDesc}`,
-        hook: `${ratioDesc} petals lock`,
+        title: `Watch ${ratioDesc} Snap Shut After ${pet} Petals`,
+        hook: `Watch the last loop close`,
         pattern: 'statement',
-        body: `Parametric gear motion (${ratioDesc}) closes cleanly after tracing ${pet} symmetrical petals.`,
+        body: `Simple gear ratios (${ratioDesc}) lock back at zero after drawing ${pet} petals.`,
       },
       {
-        title: `Count All ${pet} Symmetrical Lobes (${ratioDesc}) ✨`,
-        hook: `One rule, ${pet} petals`,
+        title: `Count All ${pet} Symmetrical Petals (${ratioDesc}) ✨`,
+        hook: `One pen, ${pet} petals`,
         pattern: 'challenge',
-        body: `Polar & gear equations prove how integer ratios create botanical symmetry.`,
+        body: `Pure circular rotation shows how simple integer ratios draw crisp petals.`,
       },
       {
-        title: `1 Continuous Curve Plots ${pet} Balanced Petals (${ratioDesc})`,
-        hook: `1 line draws ${pet} petals`,
+        title: `1 Continuous Line Draws ${pet} Clean Petals (${ratioDesc})`,
+        hook: `1 line → ${pet} petals`,
         pattern: 'number-contrast',
-        body: `Parametric trig equations plotted at 60 steps/s guide the trace back to its origin.`,
+        body: `A single pen traces all ${pet} petals and snaps smoothly back to its start.`,
       },
     ];
   }
@@ -754,22 +730,22 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const r = subj.ratio ?? '3:2';
     return [
       {
-        title: `Visualizing a ${r} Musical Interval as an X-Y Knot 🎻`,
-        hook: `Ratio ${r} in motion`,
+        title: `What a ${r} Musical Chord Looks Like in 3D 🎻`,
+        hook: `See a ${r} musical chord`,
         pattern: 'statement',
-        body: `Two perpendicular sine waves oscillating at ${r} weave this shifting Lissajous figure.`,
+        body: `Two waves humming at a ${r} ratio twist together into a spinning 3D knot.`,
       },
       {
-        title: `What Does a ${r} Frequency Ratio Look Like in Phase Space?`,
-        hook: `Sound has a geometry`,
+        title: `Two Waves at ${r} Speed Twist Into a Living Knot`,
+        hook: `Sound drawn as a knot`,
         pattern: 'question',
-        body: `Phase drift rotates the ${r} curve in 3D space while matching ${voiceName} overtones play.`,
+        body: `As phase shifts, the ${r} knot turns in 3D while tuned ${voiceName} chimes play.`,
       },
       {
-        title: `Oscilloscope Harmonics: ${r} Phase-Sweep Portrait ✨`,
-        hook: `Continuous ${r} drift`,
+        title: `Watch a ${r} Sound Ratio Spin Live ✨`,
+        hook: `Watch the ${r} spin`,
         pattern: 'mystery',
-        body: `Harmonic frequency ratios produce closed knots whose lobes match numerator and denominator.`,
+        body: `Simple chord ratios weave glowing loops whose petals match the two numbers.`,
       },
     ];
   }
@@ -779,22 +755,22 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const terms = subj.terms ?? 70;
     return [
       {
-        title: `${terms} Spinning Circles Trace ${shape} Using Fourier Math`,
-        hook: `Circles draw ${shape}`,
+        title: `${terms} Spinning Circles Somehow Draw a ${shape} 🔄`,
+        hook: `${terms} circles → ${shape}`,
         pattern: 'number-contrast',
-        body: `${terms} epicycles spinning at harmonic speeds combine tip-to-tail to sketch ${shape}.`,
+        body: `${terms} spinning circles linked tip-to-tail combine to sketch a clean ${shape}.`,
       },
       {
-        title: `How Rotating Circles Reconstruct ${shape} Without Straight Lines 🔄`,
-        hook: `${terms} rotating phasors`,
+        title: `Zero Straight Lines — Just ${terms} Circles Drawing ${shape}`,
+        hook: `Only circles, 0 lines`,
         pattern: 'question',
-        body: `Discrete Fourier transform turns any closed silhouette into stacked rotating vectors.`,
+        body: `Fourier math turns any closed silhouette into stacked spinning circles.`,
       },
       {
-        title: `Complex Phasors Synthesizing ${shape} Over ${dur}s (${voiceName})`,
-        hook: `Discrete Fourier trace`,
+        title: `Guess the Shape Before Circle #10 Finishes (${shape})`,
+        hook: `Guess the shape early`,
         pattern: 'challenge',
-        body: `Follow the outer pen tip as all ${terms} stacked vectors complete a ${dur}-second revolution.`,
+        body: `Follow the outer pen tip as all ${terms} circles complete a full ${dur}-second loop.`,
       },
     ];
   }
@@ -804,47 +780,47 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const kMax = subj.kMax ?? 10;
     return [
       {
-        title: `${pts} Circle Points + Multiplication = Cardioid Caustic ❤️`,
-        hook: `Times tables make curves`,
+        title: `Times Tables on a Circle Draw Glowing Hearts (2→${kMax}) ❤️`,
+        hook: `Multiply 2→${kMax} live`,
         pattern: 'statement',
-        body: `Connecting i to k×i mod ${pts} as k sweeps from 2 to ${kMax} reveals sharp optical caustics.`,
+        body: `Connecting i to k×i across ${pts} points turns straight lines into glowing hearts.`,
       },
       {
-        title: `How Multiplier k=2→${kMax} Transforms ${pts} Circle Chords`,
-        hook: `k sweeps from 2 to ${kMax}`,
+        title: `${pts} Straight Lines Quietly Curve Into Shining Petals`,
+        hook: `Straight lines form curves`,
         pattern: 'question',
-        body: `Modular arithmetic turns simple straight chords into smooth epicycloid envelopes.`,
+        body: `Simple circle multiplication turns straight chords into smooth glowing petals.`,
       },
       {
-        title: `Cardioid to Nephroid: ${pts} Modular Chords Shifting Live ✨`,
-        hook: `Simple rule, deep order`,
+        title: `Multiply Around ${pts} Points — Watch Shapes Morph ✨`,
+        hook: `Watch the heart appear`,
         pattern: 'mystery',
-        body: `Integer multipliers k=2, 3, 4 flash clear petal cusps as straight chords tangent the envelope.`,
+        body: `Whole numbers k=2, 3, 4 flash sharp glowing cusps as lines sweep around the ring.`,
       },
     ];
   }
 
   if (eng === 'phyllo') {
     const seeds = subj.n ?? 1400;
-    const rangeTxt = subj.angleRange ? `Sweeping ${subj.angleRange}` : `137.5° Golden Angle`;
+    const rangeTxt = subj.angleRange ? `${subj.angleRange}` : `137.5°`;
     return [
       {
         title: `Why ${seeds} Seeds Need Exactly 137.5° (${rangeTxt}) 🌻`,
-        hook: `Why 137.508 degrees?`,
+        hook: `Why exactly 137.5°?`,
         pattern: 'question',
-        body: `With ${seeds} points packed radially, ${rangeTxt} shows why nature favors the golden ratio.`,
+        body: `Packing ${seeds} seeds around the center reveals golden spirals only near 137.508°.`,
       },
       {
-        title: `0.2° Drift Breaks All ${seeds} Fibonacci Sunflower Spirals`,
-        hook: `0.2° breaks the lattice`,
+        title: `0.2° Drift Shatters All ${seeds} Sunflower Spirals`,
+        hook: `0.2° breaks the spiral`,
         pattern: 'number-contrast',
-        body: `Packing ${seeds} seeds around the center reveals Fibonacci spirals only near 137.508°.`,
+        body: `Change the turn angle slightly and ${seeds} tight Fibonacci spirals collapse into spokes.`,
       },
       {
-        title: `${seeds} Golden-Angle Points Blooming via Vogel’s Law 🌻`,
-        hook: `Botanical packing code`,
+        title: `Watch ${seeds} Golden-Angle Seeds Bloom Live 🌻`,
+        hook: `Watch the spirals snap`,
         pattern: 'statement',
-        body: `Every new point turns by the irrational golden angle so gaps never align into spokes.`,
+        body: `Turning every seed by 137.508° leaves zero wasted space across ${seeds} points.`,
       },
     ];
   }
@@ -853,16 +829,16 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const limit = subj.n ?? 100;
     return [
       {
-        title: `Composite Multiples Stripped Below ${limit} (Prime Sieve) 🔢`,
+        title: `Watch Every Non-Prime Vanish From 1 to ${limit} 🔢`,
         hook: `Primes under ${limit}`,
         pattern: 'statement',
-        body: `Crossing off multiples from 2 upward isolates every prime number below ${limit}.`,
+        body: `Crossing out multiples from 2 upward leaves only prime numbers under ${limit}.`,
       },
       {
-        title: `How a 2,000-Year-Old Grid Filters Every Prime Under ${limit}`,
-        hook: `Ancient prime filter`,
+        title: `How a 2,000-Year-Old Grid Finds Primes Under ${limit}`,
+        hook: `2,000-year-old filter`,
         pattern: 'question',
-        body: `Each strike sounds ${voiceName} as the Sieve of Eratosthenes clears composites up to ${limit}.`,
+        body: `Each strike plays ${voiceName} as composite patterns clear out up to ${limit}.`,
       },
     ];
   }
@@ -872,16 +848,16 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const mass = subj.mass ?? '10,000 kg';
     return [
       {
-        title: `${mass} vs 1 kg: ${cols} Elastic Bounces Compute Pi`,
-        hook: `${cols} bounces = Pi`,
+        title: `${mass} vs 1 kg: Why It Hits Exactly ${cols} Times (π)`,
+        hook: `${cols} hits = digits of π`,
         pattern: 'number-contrast',
-        body: `Galperin's elastic collision theorem: a ${mass} block triggers ${cols} hits — exact digits of π.`,
+        body: `A ${mass} block triggers ${cols} wall & block hits — spelling out the digits of π.`,
       },
       {
-        title: `Why Two Sliding Blocks Encode the Digits of Pi (${cols} Hits)`,
-        hook: `Momentum computes Pi`,
+        title: `Two Sliding Blocks Secretly Count ${cols} = Digits of Pi`,
+        hook: `Physics computes Pi live`,
         pattern: 'question',
-        body: `Conservation of momentum & energy turns ${mass} vs 1 kg into a mechanical π counter.`,
+        body: `Zero π constants typed in — conservation laws alone count ${cols} hits.`,
       },
     ];
   }
@@ -891,16 +867,16 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     const rows = subj.rows ?? 12;
     return [
       {
-        title: `${balls} Random Drops Across ${rows} Rows Form a Bell Curve 🔔`,
-        hook: `Binomial trials live`,
+        title: `${balls} Coin-Flip Drops Build a Perfect Bell Curve 🔔`,
+        hook: `${balls} 50/50 coin drops`,
         pattern: 'statement',
-        body: `${balls} marbles take ${rows} random left/right bounces yet build a clean normal distribution.`,
+        body: `${balls} marbles bounce 50/50 left or right across ${rows} rows and form a clean bell curve.`,
       },
       {
-        title: `How ${balls} 50/50 Peg Bounces Converge on One Bell Envelope`,
-        hook: `${balls} independent trials`,
+        title: `Why ${balls} Random Drops Pile Up in the Middle`,
+        hook: `Random drops → bell curve`,
         pattern: 'question',
-        body: `Binomial probability turns individual deflections across ${rows} peg rows into smooth symmetry.`,
+        body: `Coin-flip physics across ${rows} peg rows turns pure chance into clean symmetry.`,
       },
     ];
   }
@@ -910,30 +886,30 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
     return isTauto
       ? [
           {
-            title: `Release From Any Height — All ${n} Spheres Tie at the Bottom 🥣`,
-            hook: `Any height, exact tie`,
+            title: `Drop ${n} Balls at Different Heights — All ${n} Tie! 🥣`,
+            hook: `Different heights, 1 tie`,
             pattern: 'mystery',
-            body: `On a cycloid bowl (tautochrone), steeper starts accelerate faster so every height finishes together.`,
+            body: `Inside a cycloid bowl, higher drops speed up early so every ball ties at the bottom.`,
           },
           {
-            title: `Why Higher Drops Inside a Cycloid Never Lose Time`,
-            hook: `Isochronous physics`,
+            title: `Why Higher Drops Never Lose Inside This Curved Bowl`,
+            hook: `Why do they all tie?`,
             pattern: 'question',
-            body: `Huygens' tautochrone curve equalizes travel time regardless of release height.`,
+            body: `This magic cycloid curve equalizes travel time no matter where you drop from.`,
           },
         ]
       : [
           {
-            title: `${subj.curvesCount ?? 4} Ramps Race Gravity: Why Straight Loses 🏁`,
-            hook: `Straight line loses`,
+            title: `${subj.curvesCount ?? 4} Ramps Race Gravity: Straight Line Loses! 🏁`,
+            hook: `Shortest line loses`,
             pattern: 'challenge',
-            body: `Among ${subj.curvesCount ?? 4} paths, the longer cycloid drop builds speed early and wins cleanly.`,
+            body: `Among ${subj.curvesCount ?? 4} ramps, the steeper cycloid builds speed early and wins cleanly.`,
           },
           {
-            title: `Variational Calculus Test: Which Descent Curve Wins?`,
-            hook: `Cycloid vs straight arc`,
+            title: `Which Gravity Ramp Reaches Bottom First? Pick Before Drop`,
+            hook: `Pick the winner now`,
             pattern: 'question',
-            body: `The brachistochrone problem proves the shortest distance is not the fastest descent.`,
+            body: `The shortest straight path is NOT the fastest path under gravity.`,
           },
         ];
   }
@@ -947,34 +923,34 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
 
   return [
     {
-      title: `Parametric Kinematics & Harmonic Mapping: ${cleanSubject}`,
-      hook: `Governing equations live`,
-      pattern: 'statement',
-      body: `A clean mathematical rule unfolds frame-by-frame with synchronized ${voiceName} audio cues.`,
-    },
-    {
-      title: `Why Does ${cleanSubject} Produce This Exact Geometry? 📐`,
-      hook: `Why this exact shape?`,
+      title: `Can Simple Physics Pull Off ${cleanSubject}?`,
+      hook: `Watch the pattern lock`,
       pattern: 'question',
-      body: `Small parameter steps transform simple equations into intricate geometric motion.`,
+      body: `One simple rule unfolds frame-by-frame with live ${voiceName} audio cues.`,
     },
     {
-      title: `Tracing Phase Closure Across ${cleanSubject}`,
-      hook: `Follow the phase closure`,
+      title: `Why Does ${cleanSubject} Snap Together Like That? 📐`,
+      hook: `Why does it snap shut?`,
+      pattern: 'question',
+      body: `Tiny step differences turn simple motion into intricate visual symmetry.`,
+    },
+    {
+      title: `Watch Chaos Lock Into ${cleanSubject} (${dur}s)`,
+      hook: `Chaos locks at ${dur}s`,
       pattern: 'challenge',
-      body: `Trace the curve evolve across the full cycle before the geometry locks cleanly.`,
+      body: `Follow the pattern evolve across ${dur} seconds before everything snaps cleanly.`,
     },
     {
-      title: `1 Governing Equation, Continuous Symmetry: ${cleanSubject}`,
-      hook: `One rule. Pure order.`,
+      title: `1 Simple Rule, Zero Keyframes: ${cleanSubject}`,
+      hook: `One rule, zero cuts`,
       pattern: 'number-contrast',
-      body: `Pure numerical integration and harmonic ${voiceName} tone mapping.`,
+      body: `Pure live simulation paired with tuned ${voiceName} audio.`,
     },
     {
-      title: `Inside the Phase Portrait of ${cleanSubject} ✨`,
-      hook: `Phase portrait study`,
+      title: `Keep Watching Till the Final Lock: ${cleanSubject} ✨`,
+      hook: `Watch till the lock`,
       pattern: 'mystery',
-      body: `Overlapping trajectories lock into symmetry near the climax of the ${dur}-second run.`,
+      body: `Overlapping paths snap into clean symmetry right near the ${dur}-second mark.`,
     },
   ];
 }
