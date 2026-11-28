@@ -18,6 +18,7 @@ import {
   validateImportPayload,
 } from './src/domain/videospec.ts';
 import { encryptSecret, verifyOAuthState, verifyWorkerSignature } from './src/server/crypto.ts';
+import { getRuntimeBuildInfo } from './src/server/build-info.ts';
 import {
   SECRET_ENV_MAP,
   SECRET_LABELS,
@@ -255,13 +256,14 @@ async function startServer() {
       ok: true,
       service: 'shorts-studio',
       timestamp: new Date().toISOString(),
+      build: getRuntimeBuildInfo(),
     });
   });
 
   app.get('/api/state', (req, res) => {
     const db = loadDb();
     const channelId = typeof req.query.channelId === 'string' ? req.query.channelId : db.channels[0]?.id;
-    res.json({ ...getChannelScopedState(db, channelId), _build: { rev: process.env.BUILD_REV || 'dev', deployed_at: process.env.BUILD_AT || null } });
+    res.json({ ...getChannelScopedState(db, channelId), _build: getRuntimeBuildInfo() });
   });
 
   app.get('/api/templates', (_req, res) => {
@@ -447,6 +449,8 @@ async function startServer() {
         analyticsMatchedCount,
         analyticsSource,
         analyticsWarning,
+        analyticsEnableUrl,
+        analyticsNeedsReauth,
       } = await syncRemoteVideosFromYoutubeApi({
         channelId: channel.id,
         accessToken,
@@ -495,6 +499,8 @@ async function startServer() {
         analyticsMatchedCount,
         analyticsSource,
         analyticsWarning,
+        analyticsEnableUrl,
+        analyticsNeedsReauth,
       });
     } catch (err: unknown) {
       if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {

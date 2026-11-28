@@ -290,6 +290,34 @@ export function parseYoutubeRetentionCurve(
   return sampled;
 }
 
+export function parseAnalyticsWarning(rawWarning?: string): {
+  warning?: string;
+  enableUrl?: string;
+  needsReauth?: boolean;
+} {
+  if (!rawWarning) return {};
+  const urlMatch = rawWarning.match(/https:\/\/console\.(?:developers|cloud)\.google\.com\/[^\s)]+/);
+  const enableUrl = urlMatch?.[0];
+  if (
+    /has not been used in project|is disabled/i.test(rawWarning) &&
+    /youtubeanalytics\.googleapis\.com/i.test(rawWarning)
+  ) {
+    const projMatch = rawWarning.match(/project\s+(\d+)/i);
+    const proj = projMatch?.[1] ? `（GCP 项目 ${projMatch[1]}）` : '';
+    return {
+      warning: `Google Cloud 项目尚未启用 YouTube Analytics API${proj}，启用后等待 1~2 分钟再重试同步即可`,
+      enableUrl,
+    };
+  }
+  if (/insufficient|permission|scope|unauthorized/i.test(rawWarning) || /HTTP 401|HTTP 403/.test(rawWarning)) {
+    return {
+      warning: `当前 YouTube 授权缺少 Analytics 读取权限，请前往「频道与设置」重新授权一次频道`,
+      needsReauth: true,
+    };
+  }
+  return { warning: rawWarning, enableUrl };
+}
+
 async function fetchYoutubeAnalyticsByVideoIds(params: {
   accessToken: string;
   videoIds: string[];
@@ -299,6 +327,8 @@ async function fetchYoutubeAnalyticsByVideoIds(params: {
   metricsByVideoId: Map<string, YoutubeVideoAnalyticsMetrics>;
   source: 'youtube_analytics_v2' | 'unavailable';
   warning?: string;
+  enableUrl?: string;
+  needsReauth?: boolean;
 }> {
   const combined = new Map<string, YoutubeVideoAnalyticsMetrics>();
   if (params.videoIds.length === 0) {
@@ -347,10 +377,13 @@ async function fetchYoutubeAnalyticsByVideoIds(params: {
     }
   }
 
+  const parsedWarn = parseAnalyticsWarning(lastWarning);
   return {
     metricsByVideoId: combined,
     source: combined.size > 0 || !lastWarning ? 'youtube_analytics_v2' : 'unavailable',
-    warning: lastWarning,
+    warning: parsedWarn.warning,
+    enableUrl: parsedWarn.enableUrl,
+    needsReauth: parsedWarn.needsReauth,
   };
 }
 
@@ -390,6 +423,8 @@ export async function syncRemoteVideosFromYoutubeApi(params: {
   analyticsMatchedCount: number;
   analyticsSource: 'youtube_analytics_v2' | 'data_api_only';
   analyticsWarning?: string;
+  analyticsEnableUrl?: string;
+  analyticsNeedsReauth?: boolean;
 }> {
   let quotaUsed = 0;
   const chInfo = await fetchAuthorizedYoutubeChannel(params.accessToken);
@@ -542,6 +577,8 @@ export async function syncRemoteVideosFromYoutubeApi(params: {
     analyticsMatchedCount,
     analyticsSource: analyticsMatchedCount > 0 ? 'youtube_analytics_v2' : 'data_api_only',
     analyticsWarning: analyticsRes.warning,
+    analyticsEnableUrl: analyticsRes.enableUrl,
+    analyticsNeedsReauth: analyticsRes.needsReauth,
   };
 }
 

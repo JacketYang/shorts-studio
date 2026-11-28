@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BarChart2,
   CalendarDays,
+  Check,
   CheckSquare,
   Clapperboard,
   Compass,
+  Copy,
   Film,
   FolderKanban,
+  GitCommitHorizontal,
   LayoutDashboard,
   Menu,
   MessageSquare,
@@ -24,6 +27,7 @@ import { SettingsView } from './components/SettingsView';
 import { StudioView } from './components/StudioView';
 import { VideosView } from './components/VideosView';
 import { WorkbenchView } from './components/WorkbenchView';
+import { formatUtc8DateTime } from './lib/studio-display';
 import type { StudioState } from './types/ui';
 
 type NavTab =
@@ -58,6 +62,8 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [buildCardOpen, setBuildCardOpen] = useState(false);
+  const [copiedBuild, setCopiedBuild] = useState(false);
 
   const fetchState = useCallback(async (targetChannelId: string) => {
     try {
@@ -94,6 +100,116 @@ export default function App() {
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
   const reviewCount = state?.specs.filter((s) => s.status === 'in_review').length ?? 0;
+  const buildInfo = state?._build;
+
+  const buildSourceLabel = (source?: string) => {
+    if (source === 'env') return 'GitHub / 部署环境变量';
+    if (source === 'git') return '本地 Git 仓库';
+    if (source === 'bundle') return '前端构建产物指纹';
+    return '代码运行时指纹';
+  };
+
+  const handleCopyBuildInfo = async () => {
+    if (!buildInfo) return;
+    const summary = [
+      `rev=${buildInfo.rev}`,
+      buildInfo.full_sha ? `sha=${buildInfo.full_sha}` : null,
+      buildInfo.branch ? `branch=${buildInfo.branch}` : null,
+      buildInfo.commit_message ? `msg=${buildInfo.commit_message}` : null,
+      `deployed_utc8=${formatUtc8DateTime(buildInfo.deployed_at ?? buildInfo.started_at, { withSeconds: true })}`,
+      `started_utc8=${formatUtc8DateTime(buildInfo.started_at, { withSeconds: true })}`,
+      `env=${buildInfo.env}`,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    try {
+      await navigator.clipboard?.writeText(summary);
+      setCopiedBuild(true);
+      setTimeout(() => setCopiedBuild(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  };
+
+  const renderBuildFooter = () => {
+    if (!buildInfo) return null;
+    const displayTime = formatUtc8DateTime(buildInfo.deployed_at ?? buildInfo.started_at);
+    const fullTip = [
+      `运行版本: ${buildInfo.rev}${buildInfo.branch ? ` (${buildInfo.branch})` : ''}`,
+      buildInfo.commit_message ? `提交说明: ${buildInfo.commit_message}` : null,
+      `部署时间: ${formatUtc8DateTime(buildInfo.deployed_at ?? buildInfo.started_at, { withSeconds: true })} UTC+8`,
+      `服务启动: ${formatUtc8DateTime(buildInfo.started_at, { withSeconds: true })} UTC+8`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    return (
+      <div className="relative border-t border-slate-200 p-3">
+        {buildCardOpen && (
+          <div
+            role="dialog"
+            aria-label="运行版本详情"
+            className="mb-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900">当前运行版本</span>
+              <button
+                type="button"
+                aria-label="关闭版本详情"
+                onClick={() => setBuildCardOpen(false)}
+                className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="font-mono text-xs font-semibold text-slate-900 break-all">
+              {buildInfo.full_sha ? buildInfo.full_sha.slice(0, 12) : buildInfo.rev}
+              {buildInfo.branch ? ` · ${buildInfo.branch}` : ''}
+            </div>
+            {buildInfo.commit_message && (
+              <div className="text-slate-600 line-clamp-2" title={buildInfo.commit_message}>
+                {buildInfo.commit_message}
+              </div>
+            )}
+            <div className="space-y-0.5 pt-1 text-[10px] text-slate-500 font-mono">
+              <div>来源: {buildSourceLabel(buildInfo.source)}</div>
+              <div>部署: {formatUtc8DateTime(buildInfo.deployed_at ?? buildInfo.started_at, { withSeconds: true })} UTC+8</div>
+              <div>启动: {formatUtc8DateTime(buildInfo.started_at, { withSeconds: true })} UTC+8</div>
+              <div>模式: {buildInfo.env}</div>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyBuildInfo}
+              className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+            >
+              {copiedBuild ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedBuild ? '已复制版本信息' : '复制版本信息'}</span>
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setBuildCardOpen((v) => !v)}
+          aria-expanded={buildCardOpen}
+          title={fullTip}
+          className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <span className="min-w-0">
+              <span className="block font-mono font-semibold text-slate-800 truncate">
+                版本 {buildInfo.rev}
+                {buildInfo.branch ? ` · ${buildInfo.branch}` : ''}
+              </span>
+              <span className="block font-mono text-[10px] text-slate-500 truncate">
+                {displayTime} UTC+8
+              </span>
+            </span>
+          </span>
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -134,6 +250,7 @@ export default function App() {
             );
           })}
         </nav>
+        {renderBuildFooter()}
       </aside>
 
       {/* Mobile Drawer */}
@@ -170,6 +287,7 @@ export default function App() {
                 );
               })}
             </nav>
+            {renderBuildFooter()}
           </aside>
         </div>
       )}

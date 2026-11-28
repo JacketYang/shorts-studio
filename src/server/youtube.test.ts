@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseYoutubeAnalyticsReport, parseYoutubeRetentionCurve } from './youtube.ts';
+import { parseAnalyticsWarning, parseYoutubeAnalyticsReport, parseYoutubeRetentionCurve } from './youtube.ts';
 
 test('parseYoutubeAnalyticsReport maps real retention, shares, subscribers, and engagedViews accurately', () => {
   const report = {
@@ -46,3 +46,18 @@ test('parseYoutubeRetentionCurve downsamples long retention reports cleanly', ()
   assert.equal(curve[0].ratio, 0);
   assert.equal(curve[curve.length - 1].ratio, 1);
 });
+
+test('parseAnalyticsWarning extracts GCP Console enable URL and detects missing scope', () => {
+  const disabled = parseAnalyticsWarning(
+    'YouTube Analytics API has not been used in project 59186898076 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/youtubeanalytics.googleapis.com/overview?project=59186898076 then retry.'
+  );
+  assert.equal(
+    disabled.enableUrl,
+    'https://console.developers.google.com/apis/api/youtubeanalytics.googleapis.com/overview?project=59186898076'
+  );
+  assert.ok(disabled.warning?.includes('59186898076'));
+
+  const perm = parseAnalyticsWarning('Request had insufficient authentication scopes.');
+  assert.equal(perm.needsReauth, true);
+});
+

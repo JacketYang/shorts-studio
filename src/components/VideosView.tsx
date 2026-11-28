@@ -32,7 +32,13 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
   const [subTab, setSubTab] = useState<'all' | 'legacy' | 'csv' | 'scoreboard'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [csvText, setCsvText] = useState(SAMPLE_STUDIO_CSV);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{
+    ok: boolean;
+    text: string;
+    actionUrl?: string;
+    actionLabel?: string;
+    needsReauth?: boolean;
+  } | null>(null);
   const [sequelReadyCount, setSequelReadyCount] = useState<number>(0);
   const [expandCount, setExpandCount] = useState<2 | 3 | 4>(3);
   const [deleteTarget, setDeleteTarget] = useState<RemoteVideo | null>(null);
@@ -110,6 +116,8 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         analyticsMatchedCount?: number;
         analyticsSource?: string;
         analyticsWarning?: string;
+        analyticsEnableUrl?: string;
+        analyticsNeedsReauth?: boolean;
       }>(res, '同步 YouTube 远端视频失败');
       if (!parsed.ok) {
         setStatusMsg({ ok: false, text: parsed.data.error ?? '同步 YouTube 远端视频失败' });
@@ -119,13 +127,16 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           anaCount > 0
             ? `，其中 ${anaCount} 条已拉取 YouTube Analytics 真实留存/分享/涨粉数据`
             : parsed.data.analyticsWarning
-              ? `（Analytics 接口提示：${parsed.data.analyticsWarning}，暂用基础估算；可导入 Studio CSV 补充）`
+              ? `（Analytics 提示：${parsed.data.analyticsWarning}）`
               : '（新视频 Analytics 数据尚未生成时暂用估算，可稍后再同步或导入 Studio CSV）';
         setStatusMsg({
           ok: true,
           text: `已从 YouTube API 同步 ${parsed.data.syncedCount ?? 0} 条远端视频${anaNote}（消耗配额 ${
             parsed.data.quotaUsed ?? 0
           } 单位）`,
+          actionUrl: parsed.data.analyticsEnableUrl,
+          actionLabel: parsed.data.analyticsEnableUrl ? '前往开启 Analytics API ↗' : undefined,
+          needsReauth: parsed.data.analyticsNeedsReauth,
         });
         await onRefresh();
       }
@@ -608,23 +619,46 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
               : 'border-rose-200 bg-rose-50 text-rose-800'
           }`}
         >
-          <span>{statusMsg.text}</span>
-          {sequelReadyCount > 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onNavigate('library')}
-                className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
-              >
-                前往创意库查看
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('studio')}
-                className="rounded bg-slate-900 px-2.5 py-1 text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                前往制作与渲染
-              </button>
+          <span className="min-w-0 flex-1">{statusMsg.text}</span>
+          {(statusMsg.actionUrl || statusMsg.needsReauth || sequelReadyCount > 0) && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {statusMsg.actionUrl && (
+                <a
+                  href={statusMsg.actionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded border border-emerald-400 bg-white px-2.5 py-1 text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                >
+                  {statusMsg.actionLabel ?? '打开设置页面 ↗'}
+                </a>
+              )}
+              {statusMsg.needsReauth && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('channels')}
+                  className="rounded border border-amber-300 bg-white px-2.5 py-1 text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                >
+                  前往频道与设置重新授权
+                </button>
+              )}
+              {sequelReadyCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('library')}
+                    className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    前往创意库查看
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('studio')}
+                    className="rounded bg-slate-900 px-2.5 py-1 text-white hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    前往制作与渲染
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

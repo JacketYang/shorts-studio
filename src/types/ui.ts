@@ -61,6 +61,21 @@ export interface SecretItem {
   tail: string | null;
 }
 
+export interface RuntimeBuildInfo {
+  rev: string;
+  short_sha: string | null;
+  full_sha: string | null;
+  branch: string | null;
+  commit_message: string | null;
+  commit_at: string | null;
+  built_at: string | null;
+  deployed_at: string | null;
+  started_at: string;
+  app_version: string;
+  env: string;
+  source: 'env' | 'git' | 'bundle' | 'fingerprint';
+}
+
 export interface StudioState {
   channel: SafeChannelView;
   profile: ChannelProfile;
@@ -99,5 +114,6 @@ export interface StudioState {
   ai_calls: AICallEntry[];
   audit_log: AuditLogEntry[];
   jobs: JobItem[];
+  _build?: RuntimeBuildInfo;
 }
 
