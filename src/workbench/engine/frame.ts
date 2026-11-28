@@ -123,24 +123,42 @@ export function drawFrame(ctx: Ctx, scene: Scene, theme: Theme, hook: string, t:
   ctx.restore();
   if (hook) {
     ctx.save();
-    ctx.font = `800 66px ${FONT}`;
+    ctx.font = `800 64px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     let lines = wrap(ctx, hook, 920);
     if (lines.length > 2) {
-      ctx.font = `800 54px ${FONT}`;
+      ctx.font = `800 52px ${FONT}`;
       lines = wrap(ctx, hook, 940);
     }
-    const a = clamp(t / 0.45, 0, 1);
+    const pop = clamp(t / 0.25, 0, 1);
+    const a = 0.9 + 0.1 * pop;
     ctx.globalAlpha = a;
     if (!theme.isLight) {
-      ctx.shadowColor = 'rgba(0,0,0,0.45)';
-      ctx.shadowBlur = 8;
+      ctx.shadowColor = 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = 10;
+    } else {
+      ctx.shadowColor = 'rgba(255,255,255,0.65)';
+      ctx.shadowBlur = 6;
     }
     ctx.fillStyle = theme.ink;
-    const lh = 76;
-    const y0 = 192 - ((lines.length - 1) * lh) / 2 + (1 - a) * -14;
+    const lh = lines.length > 2 ? 60 : 72;
+    const y0 = 236 - ((lines.length - 1) * lh) / 2 + (1 - pop) * -6;
     lines.slice(0, 3).forEach((l, i) => ctx.fillText(l, W / 2, y0 + i * lh));
+    ctx.restore();
+  }
+  if (scene.duration > 0) {
+    const p = clamp(t / scene.duration, 0, 1);
+    const barW = 540;
+    const barX = (W - barW) / 2;
+    const barY = 314;
+    ctx.save();
+    ctx.globalAlpha = theme.isLight ? 0.24 : 0.28;
+    ctx.fillStyle = theme.muted;
+    ctx.fillRect(barX, barY, barW, 5);
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = p > 0.88 ? theme.successInk : theme.accentInk;
+    ctx.fillRect(barX, barY, Math.max(8, barW * p), 5);
     ctx.restore();
   }
 }

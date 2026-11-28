@@ -52,7 +52,7 @@ export function computeScoreboardAndMix(videos: RemoteVideo[], specs: SpecRecord
 
   const buckets = new Map<
     string,
-    { count: number; views: number; subs: number; rewardSum: number; stayedSum: number }
+    { count: number; views: number; subs: number; rewardSum: number; stayedSum: number; viewPctSum: number }
   >();
 
   for (const v of active) {
@@ -61,22 +61,27 @@ export function computeScoreboardAndMix(videos: RemoteVideo[], specs: SpecRecord
       ? `${linked.spec.axes.mechanic} · ${linked.spec.axes.hook_style}`
       : `${v.series_tag || 'other'}`;
 
-    const cur = buckets.get(armKey) ?? { count: 0, views: 0, subs: 0, rewardSum: 0, stayedSum: 0 };
+    const cur = buckets.get(armKey) ?? { count: 0, views: 0, subs: 0, rewardSum: 0, stayedSum: 0, viewPctSum: 0 };
     cur.count += 1;
     cur.views += v.views;
     cur.subs += v.subs_gained - v.subs_lost;
     cur.rewardSum += v.reward_score ?? 0;
     cur.stayedSum += v.stayed_to_watch_pct;
+    cur.viewPctSum += Math.min(100, v.avg_view_pct ?? 0);
     buckets.set(armKey, cur);
   }
 
   const rawArms: ArmScore[] = Array.from(buckets.entries()).map(([arm, agg]) => {
     const avgReward = agg.count > 0 ? agg.rewardSum / agg.count : 0;
     const avgStayedPct = agg.count > 0 ? agg.stayedSum / agg.count : 0;
+    const avgViewPct = agg.count > 0 ? agg.viewPctSum / agg.count : 0;
     const subsPer1k = agg.views > 0 ? (agg.subs / agg.views) * 1000 : 0;
     // Upper confidence / exploration bonus for low-N arms
     const explorationBonus = 1 / Math.sqrt(agg.count + 1);
-    const tsScore = Number((avgReward + subsPer1k * 0.35 + (avgStayedPct - 45) * 0.04 + explorationBonus * 0.6).toFixed(2));
+    const completionAdj = avgViewPct > 0 ? Math.max(-0.35, Math.min(0.4, (avgViewPct - 65) * 0.015)) : 0;
+    const tsScore = Number(
+      (avgReward + subsPer1k * 0.35 + (avgStayedPct - 45) * 0.055 + completionAdj + explorationBonus * 0.6).toFixed(2)
+    );
     return {
       arm,
       count: agg.count,

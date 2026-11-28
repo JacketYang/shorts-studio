@@ -527,7 +527,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         const legacyPublicCount = state.remote_videos.filter((v) => v.is_legacy && v.privacy === 'public').length;
         const topSub = [...active].sort((a, b) => b.subs_gained - a.subs_gained || b.engaged_views - a.engaged_views)[0];
         const topStayed = [...active].filter((v) => v.views >= 300).sort((a, b) => b.stayed_to_watch_pct - a.stayed_to_watch_pct)[0];
-        const lowStayedCount = active.filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 32).length;
+        const lowStayedCount = active.filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 38).length;
         return (
           <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-700 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -537,7 +537,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                   基于表现数据合规扩散创作（已接入 60/30/10 配比与合规守卫）
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  自动提取高完播/高涨粉方向、避开 &lt;32% 低迷题材与撞车开头；每条强制校验公版/CC0 音频、防重复标题与 9:16 安全区。
+                  自动提取高完播/高涨粉方向、避开 &lt;38% 低迷题材与撞车开头；每条强制校验公版/CC0 音频、防重复标题与 9:16 安全区。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -589,7 +589,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                 <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
                   <div className="text-[11px] text-slate-500">自动降权 / 待治理项</div>
                   <div className="mt-0.5 font-medium text-slate-900">
-                    {lowStayedCount} 条低留存(&lt;32%)已避开 · {legacyPublicCount} 条旧视频待不公开
+                    {lowStayedCount} 条低留存(&lt;38%)已避开 · {legacyPublicCount} 条旧视频待不公开
                   </div>
                 </div>
               </div>

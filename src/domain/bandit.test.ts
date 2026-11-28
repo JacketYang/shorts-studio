@@ -139,7 +139,7 @@ test('findL1AutoApproveCandidates picks specs waiting >= 8h in L1', () => {
   assert.equal(candidates.length, 1);
 });
 
-import { parseStudioCsv } from './analytics';
+import { classifySeriesTag, parseStudioCsv } from './analytics';
 import { sampleNovelCombos } from './novelty';
 
 test('parseStudioCsv accurately parses Chinese Studio headers, HH:MM:SS duration, and views vs engaged views', () => {
@@ -170,6 +170,14 @@ test('parseStudioCsv accurately parses Chinese Studio headers, HH:MM:SS duration
   assert.equal(legacy.series_tag, 'legacy-cn');
 });
 
+test('classifySeriesTag classifies real channel sorting, chord-drop, and pendulum titles accurately', () => {
+  assert.equal(classifySeriesTag('20 Pendulums, 22 Seconds: Watch Them Realign', false), 'pendulum-wave');
+  assert.equal(classifySeriesTag('Turning Array Inversions Into bell Arpeggios', false), 'sorting-algo');
+  assert.equal(classifySeriesTag('When Falling Spheres Strike Every Chord of Ode to Joy', false), 'melody-bounce');
+  assert.equal(classifySeriesTag('Boundary-Triggered Cloning Plays Happy Birthday as Density Climbs', false), 'melody-bounce');
+  assert.equal(classifySeriesTag('16 Balls, 4 Bins: Sorted in 10 Seconds', false), 'ball-sort');
+});
+
 test('sampleNovelCombos prioritizes top Bandit arm weights and classical pd melodies', () => {
   const combos = sampleNovelCombos(
     2,
@@ -182,4 +190,5 @@ test('sampleNovelCombos prioritizes top Bandit arm weights and classical pd melo
   assert.equal(combos[0].mechanic, 'melody-bounce');
   assert.equal(combos[0].music_piece.startsWith('pd:'), true);
 });
+
 

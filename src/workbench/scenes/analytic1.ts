@@ -12,14 +12,17 @@ export const buildPendWave: Builder = (c, p) => {
   const sc = scaleFreqs(p.scale ?? 0, 392, N);
   const voice: AudioEvent['voice'] = p.voice ?? 'kalimba';
   const audio: AudioEvent[] = [];
-  const dur = T + 2.2;
+  const dur = T + 1.4;
   for (let i = 0; i < N; i++) {
     for (let k = 0; ; k++) {
       const t = (0.25 + 0.5 * k) / f[i];
-      if (t > dur - 0.6) break;
+      if (t > dur - 0.5) break;
       audio.push({ t: t + 0.05, f: sc[i], voice, v: 0.24, pan: (i / (N - 1) - 0.5) * 1.2 });
     }
   }
+  audio.push({ t: T, f: sc[0], voice: 'celesta', v: 0.45, pan: 0 });
+  audio.push({ t: T + 0.03, f: sc[Math.min(N - 1, 4)], voice: 'celesta', v: 0.42, pan: -0.25 });
+  audio.push({ t: T + 0.06, f: sc[Math.min(N - 1, 7)], voice: 'celesta', v: 0.42, pan: 0.25 });
   const pos = (i: number, t: number) => Math.sin(TAU * f[i] * t);
   const sp = (view === 'rails' ? 1050 : 880) / (N - 1);
   const r = clamp(sp * 0.38, 6, 20);
@@ -72,7 +75,8 @@ export const buildPendWave: Builder = (c, p) => {
       const a = clamp(1 - Math.abs(t - T) / 0.7, 0, 1);
       if (a > 0) text(ctx, 'ALIGNED!', 540, view === 'rails' ? 1520 : 1470, 84, theme.successInk, { alpha: a });
       text(ctx, `${Math.min(t, T).toFixed(1)} s`, 540, 1600, 108, theme.ink, { alpha: 0.95 });
-      text(ctx, `${N} pendulums · realign every ${T} s`, 540, 1700, 38, theme.accentInk, { weight: 600 });
+      const rem = Math.max(0, T - t);
+      text(ctx, rem > 0.15 ? `${N} pendulums · sync in ${rem.toFixed(1)} s` : `${N} pendulums · full alignment`, 540, 1700, 38, rem > 0.15 ? theme.accentInk : theme.successInk, { weight: 600 });
     },
   };
 };
@@ -81,22 +85,24 @@ export const buildPendWave: Builder = (c, p) => {
 export const buildOrbits: Builder = (c, p) => {
   const theme = c.theme;
   const N: number = p.n ?? 14;
-  const T: number = p.T ?? 30;
+  const T: number = p.T ?? 22;
   const K: number = p.K ?? 3;
-  const connect: boolean = p.connect ?? false;
+  const connect: boolean = p.connect ?? true;
   const CX = 540, CY = 880;
   const rad = (i: number) => 110 + (i * 330) / (N - 1);
   const revs = (i: number) => K + (N - 1 - i);
   const sc = scaleFreqs(p.scale ?? 2, 329.63, N);
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
   const audio: AudioEvent[] = [];
-  const dur = T + 3;
+  const dur = T + 1.6;
   for (let i = 0; i < N; i++)
     for (let k = 0; ; k++) {
       const t = (k * T) / revs(i);
-      if (t > dur - 1) break;
+      if (t > dur - 0.6) break;
       audio.push({ t: t + 0.05, f: sc[N - 1 - i], voice, v: 0.48, pan: (i / (N - 1) - 0.5) * 0.7 });
     }
+  audio.push({ t: T, f: sc[0], voice: 'celesta', v: 0.44, pan: 0 });
+  audio.push({ t: T + 0.03, f: sc[Math.min(N - 1, 4)], voice: 'celesta', v: 0.4, pan: -0.2 });
   const ang = (i: number, t: number) => -Math.PI / 2 + (TAU * revs(i) * t) / T;
   return {
     duration: dur,
@@ -156,7 +162,8 @@ export const buildOrbits: Builder = (c, p) => {
         ball(ctx, x, y, 11 + 4 * fl, col, 1.6 + fl * 0.6, theme.isLight);
       }
       text(ctx, `${Math.min(t, T).toFixed(1)} s`, 540, 1480, 125, theme.ink, { alpha: 0.95 });
-      text(ctx, flashT > 0.4 ? 'ALL ALIGNED!' : `${N} orbits · realign at ${T} s`, 540, 1600, flashT > 0.4 ? 74 : 44, flashT > 0.4 ? theme.successInk : theme.accentInk);
+      const rem = Math.max(0, T - t);
+      text(ctx, flashT > 0.4 ? 'ALL ALIGNED!' : `${N} orbits · sync in ${rem.toFixed(1)} s`, 540, 1600, flashT > 0.4 ? 74 : 44, flashT > 0.4 ? theme.successInk : theme.accentInk);
     },
   };
 };
@@ -195,10 +202,10 @@ export const buildPi: Builder = (c, p) => {
   const h2 = 55 + d * 22;
   const res = simPi(d, h1, h2, h1 + 120, h1 + 120 + h1 + h2 + 340);
   const N = res.n;
-  const intro = 2.2;
-  const slot = N <= 5 ? 1.7 : clamp(22 / N, 0.0066, 0.2);
+  const intro = 0.65;
+  const slot = N <= 5 ? 1.35 : clamp(17 / N, 0.0066, 0.18);
   const tN = intro + (N - 1) * slot;
-  const dur = tN + (N <= 5 ? 4.2 : 3.2);
+  const dur = tN + (N <= 5 ? 2.6 : 2.2);
   const PXS = 170;
   const piStr = ['3', '3.1', '3.14', '3.141'][d];
   const audio: AudioEvent[] = [];

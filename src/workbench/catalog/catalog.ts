@@ -285,32 +285,32 @@ function musicRecipes(): Recipe[] {
           id: `accel-${song.id}`,
           engine: 'hop',
           cat: 'music',
-          vars: { s, n: 4 },
+          vars: { s, n: 3 },
           theme: i + 5,
           params: (v) => ({
             song,
             layout: LAYOUTS[(i + v + 1) % 4],
-            rounds: 4,
-            speedup: 0.78,
-            target: 32,
+            rounds: 3,
+            speedup: 0.74,
+            target: 23,
             voice: VOICES[(i + 4 + v) % VOICES.length],
             transpose: TRANSPOSES[(i + 3 + v) % TRANSPOSES.length],
           }),
           titles: [
-            '{s} Gets Faster Every Round (4× Speedup) ⚡',
-            'Can You Follow {s} as It Speeds Up 4 Times?',
-            'Each Pass Shrinks {s} by 22% Until It Blurs',
-            '4 Rounds of {s}: Slow Start to Hyper-Speed ({voice})',
+            '{s} Gets Faster Every Round (3× Speedup) ⚡',
+            'Can You Follow {s} as It Speeds Up 3 Times?',
+            'Each Pass Shrinks {s} by 26% Until It Blurs',
+            '3 Rounds of {s}: Slow Start to Hyper-Speed ({voice})',
             'Watch the Ball Outrun {s} in {n} Fast Rounds',
           ],
           hooks: [
             'Faster every single round',
-            'Round 4 goes hyper-speed',
-            '22% faster each loop',
+            'Round 3 goes hyper-speed',
+            '26% faster each loop',
             'Can your ears keep up?',
           ],
           intro: [
-            '{s} repeats across {n} accelerating rounds, shrinking every step by 22% on {voice}.',
+            '{s} repeats across {n} accelerating rounds, shrinking every step by 26% on {voice}.',
             'Starts calm and clear, then compresses into a rapid-fire blur by round {n}.',
           ],
           detail:
@@ -334,7 +334,7 @@ function musicRecipes(): Recipe[] {
             song,
             gravity: (i + v) % 2 ? 0 : 1250,
             cap: [64, 72, 56, 84][(i + v) % 4],
-            duration: 26,
+            duration: 22,
             voice: VOICES[(i + 5 + v) % VOICES.length],
             transpose: TRANSPOSES[(i + 4 + v) % TRANSPOSES.length],
           }),
@@ -485,14 +485,14 @@ function algoRecipes(): Recipe[] {
 function physRecipes(): Recipe[] {
   const out: Recipe[] = [];
   const pw: [number, number, number, 'rails' | 'wave'][] = [
-    [15, 20, 12, 'rails'],
+    [15, 19, 12, 'rails'],
     [20, 22, 15, 'wave'],
-    [24, 25, 15, 'rails'],
-    [30, 30, 20, 'wave'],
+    [24, 24, 15, 'rails'],
+    [30, 25, 18, 'wave'],
     [18, 18, 12, 'wave'],
     [12, 16, 10, 'rails'],
-    [32, 32, 20, 'rails'],
-    [25, 24, 18, 'wave'],
+    [32, 24, 18, 'rails'],
+    [25, 21, 16, 'wave'],
   ];
   pw.forEach(([n, T, K, view], i) =>
     out.push(
@@ -575,14 +575,14 @@ function physRecipes(): Recipe[] {
   });
 
   const orb: [number, number, number, boolean][] = [
-    [14, 30, 3, false],
-    [10, 24, 4, true],
-    [20, 40, 2, false],
-    [8, 20, 5, true],
-    [16, 32, 3, true],
-    [12, 36, 2, false],
-    [24, 36, 2, true],
-    [6, 15, 6, false],
+    [14, 22, 3, true],
+    [10, 20, 4, true],
+    [20, 24, 2, true],
+    [8, 18, 5, true],
+    [16, 22, 3, true],
+    [12, 24, 2, false],
+    [24, 25, 2, true],
+    [6, 16, 6, false],
   ];
   orb.forEach(([n, T, K, connect], i) =>
     out.push(
@@ -625,12 +625,12 @@ function physRecipes(): Recipe[] {
   );
 
   const dp: [number, number, 'lines' | 'tips', number][] = [
-    [40, 30, 'lines', 1e-5],
-    [60, 32, 'tips', 1e-5],
-    [30, 28, 'lines', 1e-4],
-    [80, 34, 'tips', 1e-6],
-    [25, 28, 'lines', 3e-5],
-    [50, 30, 'tips', 2e-5],
+    [40, 23, 'lines', 1e-5],
+    [60, 24, 'tips', 1e-5],
+    [30, 21, 'lines', 1e-4],
+    [80, 25, 'tips', 1e-6],
+    [25, 21, 'lines', 3e-5],
+    [50, 23, 'tips', 2e-5],
   ];
   dp.forEach(([n, dur, mode, eps], i) =>
     out.push(
@@ -826,7 +826,7 @@ function mathRecipes(): Recipe[] {
           R,
           r,
           d: d + (v % 3) * 0.05,
-          dur: 24,
+          dur: 21,
           scale: (i + v) % 8,
           voice: VOICES[(i + v) % VOICES.length],
         }),
@@ -873,7 +873,7 @@ function mathRecipes(): Recipe[] {
           mode: 'rose',
           n,
           dn: d,
-          dur: 24,
+          dur: 21,
           scale: (i + 1 + v) % 8,
           voice: VOICES[(i + 2 + v) % VOICES.length],
         }),
@@ -920,7 +920,7 @@ function mathRecipes(): Recipe[] {
           a,
           b,
           layers: 1 + (v % 3),
-          dur: 24,
+          dur: 21,
           scale: (i + 2 + v) % 8,
           voice: VOICES[(i + 3 + v) % VOICES.length],
         }),
@@ -968,7 +968,7 @@ function mathRecipes(): Recipe[] {
           shape: e.shape,
           hue: e.hue,
           terms: 70,
-          dur: 26,
+          dur: 22,
           scale: (i + 3 + v) % 8,
           voice: VOICES[(i + 4 + v) % VOICES.length],
         }),
@@ -997,12 +997,12 @@ function mathRecipes(): Recipe[] {
   );
 
   const tm: [number, number, number][] = [
-    [200, 10, 26],
-    [300, 20, 30],
-    [180, 8, 22],
-    [240, 34, 34],
-    [360, 12, 26],
-    [150, 6, 20],
+    [200, 10, 22],
+    [300, 20, 24],
+    [180, 8, 20],
+    [240, 34, 24],
+    [360, 12, 22],
+    [150, 6, 19],
   ];
   tm.forEach(([n, k1, dur], i) =>
     out.push(
@@ -1093,7 +1093,7 @@ function mathRecipes(): Recipe[] {
           n: e.n,
           a0: e.a0,
           a1: e.a1,
-          dur: 24,
+          dur: 21,
           scale: (i + 5 + v) % 8,
           voice: VOICES[(i + 2 + v) % VOICES.length],
         }),
@@ -1175,7 +1175,7 @@ function mathRecipes(): Recipe[] {
         params: (v) => ({
           n,
           eps,
-          dur: 28,
+          dur: 23,
           scale: (i + 7 + v) % 8,
           voice: VOICES[(i + 4 + v) % VOICES.length],
         }),

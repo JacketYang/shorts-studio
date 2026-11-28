@@ -51,11 +51,11 @@ export function planNotes(
   const toks = parseSong(song.notes);
   const B = toks.reduce((a, t) => a + t.beats, 0);
   const sp = o.speedup ?? 1;
-  const target = o.target ?? 26;
-  const lead = o.lead ?? 0.9;
+  const target = o.target ?? 21.5;
+  const lead = o.lead ?? 0.24;
   const pitchMul = o.transpose ? Math.pow(2, o.transpose / 12) : 1;
   const geo = (r: number) => { let s = 0; for (let i = 0; i < r; i++) s += Math.pow(sp, i); return s; };
-  const unitFor = (r: number) => (target - lead - 0.8) / (B * geo(r));
+  const unitFor = (r: number) => (target - lead - 0.5) / (B * geo(r));
   let rounds = o.rounds ?? 1;
   if (!o.rounds) while (rounds < 3 && unitFor(rounds) > 0.4) rounds++;
   const unit0 = clamp(unitFor(rounds), 0.13, 0.5);

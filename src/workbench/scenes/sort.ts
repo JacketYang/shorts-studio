@@ -20,7 +20,7 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   const pegLayout = (p.pegLayout ?? 'stagger') as PegLayout;
 
   for (let r = 0; r < rows; r++) {
-    const y = 560 + r * 90;
+    const y = 495 + r * 95;
     if (pegLayout === 'grid') {
       for (let x = 115; x <= 965; x += 110) pegs.push([x, y]);
     } else if (pegLayout === 'funnel') {
@@ -40,14 +40,33 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   for (let i = n - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [colors[i], colors[j]] = [colors[j], colors[i]]; }
   const order = Array.from({ length: n }, (_, i) => i);
   for (let i = n - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
-  const tr = order.map((o) => 0.9 + o * gap);
   const keys = colors.map((cl) => cl + (rng() - 0.5) * nb * 1.1);
   const slotOrder = keys.map((_, i) => i).sort((a, b) => keys[a] - keys[b]);
   const slotOf = new Array(n).fill(0);
   slotOrder.forEach((bIdx, k) => { slotOf[bIdx] = k; });
   const x = Array.from({ length: n }, (_, i) => 90 + (slotOf[i] + 0.5) * (900 / n));
-  const y = new Array(n).fill(420);
-  const vx = new Array(n).fill(0), vy = new Array(n).fill(0);
+  // Ensure the very first ball dropped hits a row-0 peg directly for instant <0.25s audio/visual hook
+  const row0Pegs = pegs.filter(([, py]) => py < 510);
+  if (row0Pegs.length > 0) {
+    let bestBall = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < n; i++) {
+      for (const [px] of row0Pegs) {
+        const dist = Math.abs(x[i] - px);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestBall = i;
+        }
+      }
+    }
+    const zeroIdx = order.indexOf(0);
+    if (zeroIdx !== -1 && bestBall !== zeroIdx) {
+      [order[zeroIdx], order[bestBall]] = [order[bestBall], order[zeroIdx]];
+    }
+  }
+  const tr = order.map((o) => 0.03 + o * gap);
+  const y = new Array(n).fill(430);
+  const vx = new Array(n).fill(0), vy = new Array(n).fill(300);
   const landed = new Array(n).fill(false);
   const scaleIdx: number = p.scale ?? 0;
   const voice: AudioEvent['voice'] = p.voice ?? 'marimba';
@@ -55,7 +74,7 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   const audio: AudioEvent[] = [];
   const frames: Float32Array[] = [];
   const landedAt: number[] = [];
-  const total = 0.9 + n * gap + 5.5;
+  const total = 0.03 + n * gap + 4.8;
   const dt = 1 / 240;
   const lastHit = new Array(n).fill(-1);
   let tAll = -1;
@@ -153,9 +172,9 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
     }
   }
   const ok = cnt === n && colors.every((cl, i) => Math.floor((x[i] - 100) / bw) === cl && y[i] > 1300);
-  const duration = tAll > 0 ? Math.min(total, tAll + 2.4) : total;
+  const duration = tAll > 0 ? Math.min(total, tAll + 1.6) : total;
   const chord = [0, 2, 4, 6].map((k) => scale[k + 2] * 2);
-  chord.forEach((f, k) => audio.push({ t: (tAll > 0 ? tAll : total - 2) + 0.6 + k * 0.08, f, voice: 'celesta', v: 0.55 }));
+  chord.forEach((f, k) => audio.push({ t: (tAll > 0 ? tAll : total - 1.5) + 0.35 + k * 0.08, f, voice: 'celesta', v: 0.55 }));
   const scene: Scene = {
     duration,
     audio,
@@ -179,7 +198,7 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
       for (const [px, py] of pegs) { ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill(); }
       ctx.restore();
       ctx.fillStyle = theme.muted;
-      rrect(ctx, 70, 420 + R + 4, 940, 10, 5);
+      rrect(ctx, 70, 430 + R + 4, 940, 10, 5);
       ctx.fill();
       for (let b = 0; b < nb; b++) {
         ctx.save();

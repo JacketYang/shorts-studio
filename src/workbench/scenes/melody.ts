@@ -19,17 +19,20 @@ function noteColor(theme: Theme, i: number, total: number, glow = 0): string {
 
 function labels(ctx: Ctx, plan: Plan, name: string, t: number, tt: number[], theme: Theme) {
   text(ctx, '♪ ' + name, 540, 1650, 50, theme.ink, { alpha: 0.88, weight: 700 });
+  const k = Math.max(0, lastLE(tt, t));
   if (plan.rounds > 1 && plan.notes[plan.notes.length - 1].speed !== 1) {
-    const k = Math.max(0, lastLE(tt, t));
     const nn = plan.notes[k];
     text(ctx, `ROUND ${nn.round + 1}/${plan.rounds}  ·  ${nn.speed.toFixed(1)}× SPEED`, 540, 1575, 42, theme.accentInk);
+  } else if (plan.notes.length > 0) {
+    const hitCount = tt[0] <= t ? k + 1 : 0;
+    text(ctx, `${hitCount} / ${plan.notes.length} NOTES`, 540, 1575, 38, theme.accentInk, { alpha: 0.9 });
   }
 }
 
 /* ---------- 1. Ball hops across xylophone bars ---------- */
 export const buildHop: Builder = (c, p) => {
   const theme = c.theme;
-  const plan = planNotes(p.song, { target: p.target ?? 26, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
   const R = p.ballR ?? 30;
@@ -58,7 +61,11 @@ export const buildHop: Builder = (c, p) => {
   const tt = notes.map((x) => x.t);
   const ctr = notes.map((x) => bars[rankOf(x.f)]);
   const ballAt = (t: number): [number, number] => {
-    if (t <= tt[0]) { const s = t / tt[0]; return [ctr[0].cx, lerp(-80, ctr[0].cy, s * s)]; }
+    if (t <= tt[0]) {
+      const s = clamp(t / tt[0], 0, 1);
+      const startX = lerp(540, ctr[0].cx, 0.45);
+      return [lerp(startX, ctr[0].cx, s), lerp(420, ctr[0].cy, s * s)];
+    }
     const k = lastLE(tt, t);
     if (k >= notes.length - 1) return [ctr[k].cx, ctr[k].cy];
     const T = tt[k + 1] - tt[k];
@@ -68,7 +75,7 @@ export const buildHop: Builder = (c, p) => {
   };
   const voice = p.voice ?? 'marimba';
   const audio: AudioEvent[] = notes.map((x) => ({ t: x.t, f: x.f, voice, v: 0.9, pan: (ctr[x.idx].x - 540) / 700 }));
-  const duration = plan.end + 1.4;
+  const duration = plan.end + 1.0;
   return {
     duration,
     audio,
@@ -147,7 +154,7 @@ export const buildHop: Builder = (c, p) => {
 /* ---------- 2. Rain of balls on piano-like keys ---------- */
 export const buildRain: Builder = (c, p) => {
   const theme = c.theme;
-  const plan = planNotes(p.song, { target: p.target ?? 26, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
   const sp = 920 / n;
@@ -155,41 +162,47 @@ export const buildRain: Builder = (c, p) => {
   const R = Math.min(28, kw / 2 - 2);
   const xs = Array.from({ length: n }, (_, i) => 80 + sp * (i + 0.5));
   const tt = notes.map((x) => x.t);
-  const Tf = Math.min(p.fall ?? 0.9, 0.85);
+  const Tf = Math.min(p.fall ?? 0.68, 0.72);
   const hitY = 1240;
   const top = 340;
   const voice = p.voice ?? 'celesta';
   const audio: AudioEvent[] = notes.map((x) => ({ t: x.t, f: x.f, voice, v: 0.85, pan: (xs[rankOf(x.f)] - 540) / 700 }));
   return {
-    duration: plan.end + 1.4,
+    duration: plan.end + 1.0,
     audio,
     draw(ctx, t) {
       const k = lastLE(tt, t + Tf);
       const glow = new Float32Array(n);
+      const dep = new Float32Array(n);
       for (let j = k; j >= 0; j--) {
         const dt = t - tt[j];
         if (dt > 0.9) break;
-        if (dt >= 0) glow[rankOf(notes[j].f)] = Math.max(glow[rankOf(notes[j].f)], 1 - dt / 0.6);
+        if (dt >= 0) {
+          const b = rankOf(notes[j].f);
+          glow[b] = Math.max(glow[b], 1 - dt / 0.6);
+          dep[b] = Math.max(dep[b], Math.max(0, 1 - dt / 0.14));
+        }
       }
       for (let i = 0; i < n; i++) {
         const baseCol = noteColor(theme, i, n, glow[i]);
         ctx.save();
-        ctx.globalAlpha = theme.isLight ? 0.08 : 0.14;
+        ctx.globalAlpha = theme.isLight ? 0.08 : 0.15;
         ctx.fillStyle = baseCol;
         ctx.fillRect(xs[i] - kw / 2, top, kw, hitY - top);
         ctx.restore();
 
-        if (!theme.isLight && glow[i] > 0) halo(ctx, xs[i], hitY, kw * 1.2, baseCol, glow[i] * 0.6);
+        const ky = hitY + 6 + dep[i] * 11;
+        if (!theme.isLight && glow[i] > 0) halo(ctx, xs[i], hitY, kw * 1.25, baseCol, glow[i] * 0.65);
         ctx.fillStyle = baseCol;
-        rrect(ctx, xs[i] - kw / 2, hitY + 6, kw, 270, 16);
+        rrect(ctx, xs[i] - kw / 2, ky, kw, 268, 16);
         ctx.fill();
         if (theme.isLight) {
           ctx.strokeStyle = theme.muted;
           ctx.lineWidth = 2;
           ctx.stroke();
         }
-        ctx.fillStyle = 'rgba(255,255,255,0.42)';
-        rrect(ctx, xs[i] - kw / 2 + 4, hitY + 10, kw - 8, 12, 6);
+        ctx.fillStyle = 'rgba(255,255,255,0.46)';
+        rrect(ctx, xs[i] - kw / 2 + 4, ky + 4, kw - 8, 12, 6);
         ctx.fill();
       }
       for (let j = k; j >= 0; j--) {
@@ -200,17 +213,28 @@ export const buildRain: Builder = (c, p) => {
         let y: number;
         let alpha = 1;
         if (dt < 0) {
-          const s = (t - (tt[j] - Tf)) / Tf;
+          const s = clamp((t - (tt[j] - Tf)) / Tf, 0, 1);
           y = lerp(top, hitY - R, s * s);
           ctx.save();
-          ctx.globalAlpha = theme.isLight ? 0.16 : 0.28;
+          ctx.globalAlpha = theme.isLight ? 0.18 : 0.3;
           ctx.fillStyle = col;
           ctx.fillRect(xs[r] - R * 0.55, y - 110 * s, R * 1.1, 110 * s);
           ctx.restore();
         } else {
           const u = clamp(dt / 0.4, 0, 1);
-          y = hitY - R - 4 * 55 * u * (1 - u);
+          y = hitY - R - 4 * 58 * u * (1 - u);
           alpha = 1 - clamp((dt - 0.35) / 0.45, 0, 1);
+          if (dt < 0.28) {
+            const rp = dt / 0.28;
+            ctx.save();
+            ctx.globalAlpha = (1 - rp) * 0.72;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 4 * (1 - rp) + 1.5;
+            ctx.beginPath();
+            ctx.arc(xs[r], hitY, R + 58 * easeOut(rp), Math.PI, TAU);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
         ctx.globalAlpha = alpha;
         ball(ctx, xs[r], y, R, col, 1.8, theme.isLight);
@@ -224,7 +248,7 @@ export const buildRain: Builder = (c, p) => {
 /* ---------- 3. Ball inside a ring draws a star while playing ---------- */
 export const buildRing: Builder = (c, p) => {
   const theme = c.theme;
-  const plan = planNotes(p.song, { target: p.target ?? 26, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const CX = 540, CY = 900, RR = 420;
   const step = (TAU * p.k) / p.m + (p.drift ?? 0);
@@ -233,8 +257,10 @@ export const buildRing: Builder = (c, p) => {
     const a = -Math.PI / 2 + j * step;
     return { x: CX + RR * Math.cos(a), y: CY + RR * Math.sin(a), a };
   });
+  const startX = CX + 170 * Math.cos(P[0].a + 1.25);
+  const startY = CY + 170 * Math.sin(P[0].a + 1.25);
   const pos = (t: number): [number, number] => {
-    if (t <= tt[0]) { const s = t / tt[0]; return [lerp(CX, P[0].x, s), lerp(CY, P[0].y, s)]; }
+    if (t <= tt[0]) { const s = clamp(t / tt[0], 0, 1); return [lerp(startX, P[0].x, s), lerp(startY, P[0].y, s)]; }
     const k = lastLE(tt, t);
     if (k >= notes.length - 1) return [P[k].x, P[k].y];
     const s = (t - tt[k]) / (tt[k + 1] - tt[k]);
@@ -243,7 +269,7 @@ export const buildRing: Builder = (c, p) => {
   const voice = p.voice ?? 'kalimba';
   const audio: AudioEvent[] = notes.map((x, j) => ({ t: x.t, f: x.f, voice, v: 0.85, pan: (P[j].x - CX) / 600 }));
   return {
-    duration: plan.end + 1.6,
+    duration: plan.end + 1.1,
     audio,
     draw(ctx, t) {
       const k = lastLE(tt, t);
@@ -302,13 +328,13 @@ export const buildRing: Builder = (c, p) => {
 /* ---------- 4. Every bounce adds a ball (and a note) ---------- */
 export const buildMultiply: Builder = (c, p) => {
   const theme = c.theme;
-  const D: number = p.duration ?? 26;
+  const D: number = p.duration ?? 22;
   const cap: number = p.cap ?? 70;
   const g: number = p.gravity ?? 0;
   const R0 = 430, CX = 540, CY = 900;
   const br: number = p.ballR ?? 19;
-  const speed: number = p.speed ?? 650;
-  const plan = planNotes(p.song, { target: 26, rounds: 1, transpose: p.transpose ?? 0 });
+  const speed: number = p.speed ?? 680;
+  const plan = planNotes(p.song, { target: 21.5, rounds: 1, transpose: p.transpose ?? 0 });
   const fs = plan.notes.map((n) => n.f);
   const rng = c.rng;
   const dt = 1 / 240;
@@ -317,13 +343,13 @@ export const buildMultiply: Builder = (c, p) => {
   const spawn = (x: number, y: number, a: number) => {
     bx.push(x); by.push(y); vx.push(Math.cos(a) * speed); vy.push(Math.sin(a) * speed);
   };
-  spawn(CX, CY - 160, rng() * TAU);
+  spawn(CX + 210, CY - 240, -0.55 + (rng() - 0.5) * 0.45);
   const frames: Float32Array[] = [];
   const hitsT: number[] = [];
   const hitsA: number[] = [];
   const audio: AudioEvent[] = [];
   const voice = p.voice ?? 'rhodes';
-  const gap = (D * 0.8) / (cap - 1);
+  const gap = (D * 0.82) / (cap - 1);
   let lastSpawn = -1, lastSound = -1, hi = 0;
   for (let i = 0; i <= steps; i++) {
     const t = i * dt;

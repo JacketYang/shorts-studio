@@ -93,14 +93,37 @@ export function synth(events: AudioEvent[], duration: number, echo = true) {
     for (let i = dl; i < n; i++) L[i] += 0.16 * L[i - dl];
     for (let i = dr; i < n; i++) R[i] += 0.16 * R[i - dr];
   }
-  let peak = 0;
-  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
-  const k = peak > 0 ? 0.85 / peak : 1;
-  const fade = Math.floor(0.3 * SR);
+  // Fast single-pass peak-envelope leveling so sudden 20+ note chord bursts
+  // compress smoothly without forcing the whole track's RMS gain down.
+  let env = 0;
   for (let i = 0; i < n; i++) {
-    const f = i > n - fade ? (n - i) / fade : 1;
-    L[i] *= k * f;
-    R[i] *= k * f;
+    const abs = Math.max(Math.abs(L[i]), Math.abs(R[i]));
+    env = abs > env ? env * 0.94 + abs * 0.06 : env * 0.99985;
+    if (env > 0.75) {
+      const atten = 1 / (1 + (env - 0.75) * 0.85);
+      L[i] *= atten;
+      R[i] *= atten;
+    }
+  }
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < n; i++) {
+    const l = L[i];
+    const r = R[i];
+    peak = Math.max(peak, Math.abs(l), Math.abs(r));
+    sumSq += l * l + r * r;
+  }
+  const rms = n > 0 ? Math.sqrt(sumSq / (2 * n)) : 0;
+  const linearGain = peak > 0 ? 0.88 / peak : 1;
+  const rmsGain = rms > 1e-5 ? 0.22 / rms : linearGain;
+  const preGain = Math.min(rmsGain, linearGain * 4.5, 5.5);
+  const fadeIn = Math.max(1, Math.floor(0.008 * SR));
+  const fadeOut = Math.max(1, Math.floor(0.25 * SR));
+  for (let i = 0; i < n; i++) {
+    let f = i < fadeIn ? i / fadeIn : 1;
+    if (i > n - fadeOut) f *= (n - i) / fadeOut;
+    L[i] = Math.tanh(L[i] * preGain) * 0.9 * f;
+    R[i] = Math.tanh(R[i] * preGain) * 0.9 * f;
   }
   return { L, R };
 }

@@ -116,20 +116,39 @@ export function classifySeriesTag(title: string, isLegacy: boolean): string {
   const t = title.toLowerCase();
   if (t.includes('pendulum')) return 'pendulum-wave';
   if (t.includes('orbit') || t.includes('clocks') || t.includes('petals')) return 'orbit-sync';
+  if ((t.includes('ball') && t.includes('bin')) || t.includes('ball sort') || t.includes('color bins')) return 'ball-sort';
+  if (
+    t.includes('sort') ||
+    t.includes('array inversions') ||
+    t.includes('bubble ') ||
+    t.includes('insertion ') ||
+    t.includes('selection ') ||
+    t.includes('shell ') ||
+    t.includes('quick ')
+  ) {
+    return 'sorting-algo';
+  }
   if (
     t.includes('canon') ||
     t.includes('elise') ||
     t.includes('ode to joy') ||
     t.includes('mountain king') ||
+    t.includes('happy birthday') ||
+    t.includes('turkish march') ||
+    t.includes('bella ciao') ||
+    t.includes('bumblebee') ||
     t.includes('xylophone') ||
     t.includes('bouncing ball') ||
     t.includes('balls play') ||
-    t.includes('slinkies')
+    t.includes('slinkies') ||
+    t.includes('cloning') ||
+    t.includes('acoustic cavity') ||
+    t.includes('falling spheres') ||
+    t.includes('chord') ||
+    t.includes('melody')
   ) {
     return 'melody-bounce';
   }
-  if ((t.includes('ball') && t.includes('bin')) || t.includes('ball sort')) return 'ball-sort';
-  if (t.includes('sort')) return 'sorting-algo';
   return 'physics-misc';
 }
 

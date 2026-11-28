@@ -157,7 +157,7 @@ export const buildSorting: Builder = (c, p) => {
   if (p.start === 'reversed') init.reverse();
   else for (let i = n - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [init[i], init[j]] = [init[j], init[i]]; }
   const ops = runAlgo(algo, init);
-  const sortDur = clamp(ops.length / 180, p.minDur ?? 14, p.maxDur ?? 28);
+  const sortDur = clamp(ops.length / 210, p.minDur ?? 12, p.maxDur ?? 19);
   const snaps = Math.floor(sortDur * 60);
   const per = ops.length / snaps;
   const disp = init.slice();
@@ -182,13 +182,13 @@ export const buildSorting: Builder = (c, p) => {
     frames.push(Uint16Array.from(disp));
     hl.push(Int16Array.from([ta, tb]));
     cmpC.push(cc); wrC.push(wc);
-    if (ta >= 0) audio.push({ t: s / 60 + 0.1, f: freq(disp[ta]), voice, v: 0.36, pan: (ta / n - 0.5) * 0.8 });
-    if (tb >= 0 && s % 2 === 0) audio.push({ t: s / 60 + 0.1, f: freq(disp[tb]), voice, v: 0.24, pan: (tb / n - 0.5) * 0.8 });
+    if (ta >= 0) audio.push({ t: s / 60 + 0.04, f: freq(disp[ta]), voice, v: 0.38, pan: (ta / n - 0.5) * 0.8 });
+    if (tb >= 0 && s % 2 === 0) audio.push({ t: s / 60 + 0.04, f: freq(disp[tb]), voice, v: 0.25, pan: (tb / n - 0.5) * 0.8 });
   }
-  const sweepT = sortDur + 0.5;
-  const sweepD = 1.5;
-  for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 60))) audio.push({ t: sweepT + (i / n) * sweepD + 0.1, f: freq(i + 1), voice: 'celesta', v: 0.4, pan: (i / n - 0.5) * 0.8 });
-  const duration = sweepT + sweepD + 1.3;
+  const sweepT = sortDur + 0.35;
+  const sweepD = 1.1;
+  for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 60))) audio.push({ t: sweepT + (i / n) * sweepD + 0.05, f: freq(i + 1), voice: 'celesta', v: 0.42, pan: (i / n - 0.5) * 0.8 });
+  const duration = sweepT + sweepD + 0.9;
   const info = ALGOS[algo];
   const usePalette = theme.style === 'bauhaus' || theme.style === 'paper';
 
@@ -202,7 +202,7 @@ export const buildSorting: Builder = (c, p) => {
       const h = hl[s];
       const sweeping = t >= sweepT;
       const sw = sweeping ? ((t - sweepT) / sweepD) * n : -1;
-      const hot = (i: number) => (t < sortDur && (i === h[0] || i === h[1])) || (sweeping && i <= sw);
+      const hot = (i: number) => (t < sortDur && (i === h[0] || i === h[1])) || (sweeping && Math.abs(i - sw) < 1.5);
       const col = (i: number, v: number) => {
         if (t < sortDur && (i === h[0] || i === h[1])) return theme.ink;
         if (sweeping && i <= sw) return theme.successInk;
@@ -213,6 +213,14 @@ export const buildSorting: Builder = (c, p) => {
         const bw = 960 / n, base = 1440, mh = 930;
         for (let i = 0; i < n; i++) {
           const v = arr[i];
+          const isHot = hot(i);
+          if (isHot) {
+            ctx.save();
+            ctx.globalAlpha = 0.16;
+            ctx.fillStyle = sweeping ? theme.successInk : theme.accentInk;
+            ctx.fillRect(60 + i * bw - 2, base - mh, Math.max(4, bw + 4), mh);
+            ctx.restore();
+          }
           ctx.fillStyle = col(i, v);
           const ht = (v / n) * mh;
           ctx.fillRect(60 + i * bw, base - ht, Math.max(1, bw - (bw > 5 ? 1.5 : 0.3)), ht);
@@ -224,7 +232,7 @@ export const buildSorting: Builder = (c, p) => {
           const v = arr[i];
           ctx.fillStyle = col(i, v);
           ctx.beginPath();
-          ctx.arc(60 + (i + 0.5) * bw, base - (v / n) * mh, hot(i) ? r * 1.5 : r, 0, TAU);
+          ctx.arc(60 + (i + 0.5) * bw, base - (v / n) * mh, hot(i) ? r * 1.75 : r, 0, TAU);
           ctx.fill();
         }
       } else if (view === 'pyramid') {
@@ -242,13 +250,13 @@ export const buildSorting: Builder = (c, p) => {
           ctx.fillStyle = col(i, arr[i]);
           ctx.beginPath();
           ctx.moveTo(cx, cy);
-          ctx.arc(cx, cy, hot(i) ? r + 14 : r, a0, a0 + (TAU / n) * 1.04);
+          ctx.arc(cx, cy, hot(i) ? r + 18 : r, a0, a0 + (TAU / n) * 1.04);
           ctx.closePath();
           ctx.fill();
         }
       }
       text(ctx, info.label, 540, 1560, 68, theme.ink);
-      text(ctx, info.big + '  ·  ' + n + ' elements', 540, 1637, 40, theme.accentInk);
+      text(ctx, sweeping && sw >= n ? '✓ SORTED · ' + info.label.toUpperCase() : info.big + '  ·  ' + n + ' elements', 540, 1637, 40, sweeping ? theme.successInk : theme.accentInk);
       text(ctx, `${cmpC[s].toLocaleString('en-US')} comparisons · ${wrC[s].toLocaleString('en-US')} writes`, 540, 1705, 34, theme.subInk, { weight: 600 });
     },
   };

@@ -29,6 +29,8 @@ import {
   GEMINI_MODEL_T1,
   testAiConnection,
 } from './ai-protocols.ts';
+import { buildWorkbenchBindingForDraft } from '../workbench/bridge.ts';
+import { THEMES } from '../workbench/engine/util.ts';
 import { DEFAULT_AI_CONFIG, normalizeAiConfig } from './store.ts';
 
 export { fetchAvailableAiModels, GEMINI_MODEL_T1, testAiConnection };
@@ -73,19 +75,24 @@ function buildAnalyticsGuidance(remoteVideos: RemoteVideo[] = [], history: SpecR
 
   const ranked = [...active].sort(
     (a, b) =>
-      b.engaged_views + (b.subs_gained - b.subs_lost) * 160 + b.stayed_to_watch_pct * 6 -
-      (a.engaged_views + (a.subs_gained - a.subs_lost) * 160 + a.stayed_to_watch_pct * 6)
+      b.engaged_views + (b.subs_gained - b.subs_lost) * 160 + b.stayed_to_watch_pct * 6 + Math.min(100, b.avg_view_pct) * 3 -
+      (a.engaged_views + (a.subs_gained - a.subs_lost) * 160 + a.stayed_to_watch_pct * 6 + Math.min(100, a.avg_view_pct) * 3)
   );
   const topWinners = ranked.slice(0, 4).map(
     (v) =>
-      `${v.title} [${v.duration_sec}s, ${v.views} views, ${v.stayed_to_watch_pct.toFixed(1)}% stayed, +${v.subs_gained - v.subs_lost} subs, ${v.watch_hours.toFixed(1)}h]`
+      `${v.title} [${v.duration_sec}s, ${v.views} views, ${v.stayed_to_watch_pct.toFixed(1)}% stayed, ${v.avg_view_pct.toFixed(0)}% avg view, +${v.subs_gained - v.subs_lost} subs]`
   );
   const underperformers = active
-    .filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 32)
-    .slice(0, 4)
-    .map((v) => `${v.title} [${v.stayed_to_watch_pct.toFixed(1)}% stayed, ${v.views} views]`);
+    .filter((v) => (v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 38) || (v.duration_sec > 32 && v.avg_view_pct > 0 && v.avg_view_pct < 60))
+    .slice(0, 5)
+    .map((v) => `${v.title} [${v.duration_sec}s, ${v.stayed_to_watch_pct.toFixed(1)}% stayed, ${v.avg_view_pct.toFixed(0)}% avg view]`);
 
-  return { scoreboard, armWeights, fatiguedOpeners, topWinners, underperformers };
+  const midDropAlerts = active
+    .filter((v) => v.stayed_to_watch_pct >= 52 && v.avg_view_pct > 0 && v.avg_view_pct < 62)
+    .slice(0, 3)
+    .map((v) => `${v.title} [${v.stayed_to_watch_pct.toFixed(1)}% stayed -> ${v.avg_view_pct.toFixed(0)}% avg view: tighten to 20-24s & boost midpoint escalation]`);
+
+  return { scoreboard, armWeights, fatiguedOpeners, topWinners, underperformers, midDropAlerts };
 }
 
 function buildSpecFromCreativeDraft(params: {
@@ -109,7 +116,7 @@ function buildSpecFromCreativeDraft(params: {
   const { combo, item, idx } = params;
   const step = Math.max(0, params.intensityStep ?? idx);
   const seed = Math.floor(100000 + Math.random() * 899999);
-  const dur = Math.min(48, Math.max(15, Number(item.duration_sec) || 24 + (idx % 3) * 3));
+  const dur = Math.min(34, Math.max(15, Number(item.duration_sec) || 21 + (idx % 3) * 2));
   const hookLine = String(item.hook_line || 'Guess this physics melody').slice(0, 48);
   const title = String(item.title || `${combo.arena} ${combo.rule} simulation`).slice(0, 100);
   const isMelodyBounce = combo.mechanic === 'melody-bounce';
@@ -197,11 +204,41 @@ function buildSpecFromCreativeDraft(params: {
             goal: { type: 'sorted_by_color', celebrate: 'confetti-light' },
           };
 
+  const specKey = `${combo.mechanic.slice(0, 2)}-${combo.arena}-${seed}-${idx}`;
+  const wbBinding = buildWorkbenchBindingForDraft({
+    mechanic: combo.mechanic,
+    arena: combo.arena,
+    rule: combo.rule,
+    musicPiece: combo.music_piece,
+    durationSec: dur,
+    seed,
+    step,
+    hookLine,
+    title,
+    specKey,
+    engineChoice: item.engine_choice,
+    songChoice: item.song_choice,
+    voiceChoice: item.voice_choice,
+    tempoScaleChoice: item.tempo_scale,
+    themeIndexChoice: item.theme_index,
+  });
+  const wbTheme = THEMES[wbBinding.themeIndex];
+  const enrichedParams: Record<string, unknown> = {
+    ...paramsObj,
+    workbench_engine: wbBinding.engine,
+    workbench_params: wbBinding.params,
+    workbench_theme: wbBinding.themeIndex,
+    workbench_category: wbBinding.category,
+    workbench_cat_label: wbBinding.catLabel,
+    workbench_hook: hookLine,
+    workbench_filename: specKey,
+  };
+
   const seriesSlug = typeof item.series_slug === 'string' && item.series_slug.trim() ? item.series_slug.trim() : null;
 
   return {
     schema: 'videospec/1',
-    spec_key: `${combo.mechanic.slice(0, 2)}-${combo.arena}-${seed}-${idx}`,
+    spec_key: specKey,
     channel_slug: params.channel.slug,
     concept: {
       working_title: String(item.working_title || title),
@@ -217,7 +254,7 @@ function buildSpecFromCreativeDraft(params: {
           }
         : null,
       novelty_notes: String(
-        item.novelty_notes || `New combination: ${combo.mechanic} in ${combo.arena} with ${combo.rule} and ${combo.music_piece}`
+        item.novelty_notes || `New combination: ${combo.mechanic} (${wbBinding.engine}) in ${combo.arena} with ${combo.rule} and ${wbBinding.melodyRefId}`
       ),
       // T12：模型必须给出 twist；缺失时用一个兜底值而不是留空，
       // 否则这条 spec 会直接被 W106/W107 之外的校验拦下
@@ -228,7 +265,7 @@ function buildSpecFromCreativeDraft(params: {
       width: 1080,
       height: 1920,
       fps: 30,
-      duration_sec: dur,
+      duration_sec: wbBinding.durationSec,
       loop: { enabled: combo.ending === 'loop', mode: combo.ending === 'loop' ? 'audio-return' : 'none' },
     },
     scene: {
@@ -237,10 +274,10 @@ function buildSpecFromCreativeDraft(params: {
       seed,
       style: {
         palette: {
-          family: params.profile.brand.palette_family,
-          colors: ['#00F5D4', '#F15BB5', '#FEE440', '#9B5DE5'],
+          family: wbBinding.paletteFamily,
+          colors: wbBinding.paletteColors,
         },
-        background: { type: 'gradient', colors: ['#05060F', '#101437'] },
+        background: { type: 'gradient', colors: wbBinding.bgColors },
         trail: { enabled: true, length_frames: 16, fade: 0.85 },
         // T12：fx.level 限定 2 或 3（模型给别的值时向下夹到 2）
         fx: { level: (Number(item.fx_level) >= 3 ? 3 : 2) as 2 | 3 },
@@ -267,19 +304,27 @@ function buildSpecFromCreativeDraft(params: {
         label: String(item.hud_label || (combo.mechanic === 'ball-sort' ? 'BINS' : 'NOTES')).slice(0, 24),
         position: 'bottom-safe' as const,
       },
-      params: paramsObj,
+      params: enrichedParams,
     },
     timeline: [
-      { t: 0, dur: 1.6, type: 'text', role: 'hook', text: hookLine, position: 'top-safe', style: 'bold-white-shadow' },
+      {
+        t: 0,
+        dur: 1.8,
+        type: 'text',
+        role: 'hook',
+        text: hookLine,
+        position: 'top-safe',
+        style: wbTheme?.isLight ? 'clean-dark-ink' : 'bold-white-shadow',
+      },
       { t: -2.0, dur: 2.0, type: 'text', role: 'end_card', text: 'Wait for the loop', position: 'bottom-safe', style: 'small-white' },
     ],
     audio: {
       mode: 'sim-driven',
       music: {
-        melody_ref: { source: 'library', id: combo.music_piece },
-        transpose: step % 3 === 1 ? 2 : step % 3 === 2 ? -2 : 0,
-        tempo_bpm: 104 + step * 4,
-        instrument: step % 2 === 0 ? 'marimba' : 'glockenspiel',
+        melody_ref: { source: 'library', id: wbBinding.melodyRefId },
+        transpose: typeof wbBinding.params.transpose === 'number' ? wbBinding.params.transpose : 0,
+        tempo_bpm: wbBinding.tempoBpm,
+        instrument: wbBinding.instrument,
         note_mapping: 'per_collision',
         wrap: 'loop',
         reverb: 0.12,
@@ -289,7 +334,7 @@ function buildSpecFromCreativeDraft(params: {
     publish: {
       title,
       description: `${String(item.description || hookLine)}\n\n#physics #simulation #acoustics`,
-      tags: ['physics simulation', 'kinetic acoustics', combo.mechanic],
+      tags: ['physics simulation', 'kinetic acoustics', combo.mechanic, wbBinding.engine],
       category_id: '24',
       made_for_kids: false,
       contains_synthetic_media: false,
@@ -301,12 +346,12 @@ function buildSpecFromCreativeDraft(params: {
       mechanic: combo.mechanic,
       arena: combo.arena,
       rule: combo.rule,
-      music_piece: combo.music_piece,
+      music_piece: wbBinding.melodyRefId,
       hook_style: combo.hook_style,
       title_pattern: combo.title_pattern,
       ending: combo.ending,
-      palette_family: params.profile.brand.palette_family,
-      instrument: step % 2 === 0 ? 'marimba' : 'glockenspiel',
+      palette_family: wbBinding.paletteFamily,
+      instrument: wbBinding.instrument,
     },
     provenance: {
       generator: {
@@ -593,13 +638,20 @@ export async function generateSpecBatchWithGemini(params: {
 Allowed templates: ${Object.keys(TEMPLATE_REGISTRY).join(', ')}
 Available melodies: ${melodySummary}
 Data-driven 60/30/10 Bandit recommendation: ${guidance.scoreboard.weeklyHighlight}
-Top-performing videos on this channel (emulate their instant curiosity hook & recognizable musical payoff): ${JSON.stringify(guidance.topWinners)}
-Low-stayed videos to AVOID repeating (too abstract or slow opening): ${JSON.stringify(guidance.underperformers)}
+Top-performing videos on this channel (emulate their instant curiosity hook, 18-26s pacing, & recognizable musical payoff): ${JSON.stringify(guidance.topWinners)}
+Low-retention or over-long videos to AVOID repeating (<38% stayed or >32s sag): ${JSON.stringify(guidance.underperformers)}
+Mid-video drop alerts (strong opener but weak midpoint — inject 40%-80% escalation): ${JSON.stringify(guidance.midDropAlerts)}
 Fatigued title openers strictly BANNED: ${JSON.stringify(guidance.fatiguedOpeners)}
 Recent titles to avoid: ${JSON.stringify(recentTitles)}
 Assigned combinations (${combos.length}): ${JSON.stringify(combos)}
 
-Return JSON array of ${combos.length} creative specs matching fields: working_title, hook_line, payoff, emotion, novelty_notes, duration_sec, title, description, first_comment, series_slug, series_episode, series_title.`;
+Audio-Visual Engine Direction (CRITICAL for visual impact & energetic sound):
+- Choose varied high-impact engines in "engine_choice": hop (3-round speedup), rain (chord waterfall), ring (spinning star ring), multiply (cloning storm), pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
+- Choose high-energy recognizable public-domain songs in "song_choice": mountain (In the Hall of the Mountain King), turkish (Turkish March), carol (Carol of the Bells), beethoven5, canon, elise, prelude, ode, nachtmusik, saints.
+- Choose punchy voices in "voice_choice": marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck.
+- Set lively "tempo_scale" between 1.12 and 1.45 and distinct vivid "theme_index" (4=Warm Obsidian Gold, 1=Blueprint, 3=Phosphor Scope, 7=Velvet, 2=Bauhaus, 0=Paper). Keep duration_sec crisp 18-25s.
+
+Return JSON array of ${combos.length} creative specs matching fields: working_title, hook_line, payoff, emotion, novelty_notes, twist, duration_sec, title, description, first_comment, series_slug, series_episode, series_title, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label, engine_choice, song_choice, voice_choice, tempo_scale, theme_index.`;
 
   const aiResult = await callStructuredAi({
     aiConfig: cfg,
@@ -639,6 +691,11 @@ Return JSON array of ${combos.length} creative specs matching fields: working_ti
             description: 'Live counter shown in the safe zone',
           },
           hud_label: { type: Type.STRING, description: '<=24 chars, e.g. BALLS' },
+          engine_choice: { type: Type.STRING },
+          song_choice: { type: Type.STRING },
+          voice_choice: { type: Type.STRING },
+          tempo_scale: { type: Type.NUMBER },
+          theme_index: { type: Type.INTEGER },
         },
         required: [
           'working_title', 'hook_line', 'payoff', 'novelty_notes', 'twist',
@@ -734,7 +791,9 @@ Fatigued title openers to AVOID: ${JSON.stringify(guidance.fatiguedOpeners)}
 Previous episode twist to BEAT (must differ): ${JSON.stringify(prevTwist)}
 Task: Produce 3 NEW sequel drafts (Part ${seriesProfile.nextEpisodeStart}, Part ${seriesProfile.nextEpisodeStart + 1}, Part ${seriesProfile.nextEpisodeStart + 2}). Keep the series spirit, escalate intensity step-by-step, and give each sequel a distinct title opener without #hashtags.
 Assigned combinations (3): ${JSON.stringify(combos)}
-Return JSON array of 3 items with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label.`;
+Audio-Visual Escalation Direction:
+- Pick high-impact visual engines across the 3 parts via "engine_choice" (hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race), energetic public-domain "song_choice" (mountain, turkish, carol, beethoven5, canon, elise, prelude, ode, nachtmusik), punchy "voice_choice" (marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck), faster "tempo_scale" (1.15-1.50), and vivid contrasting "theme_index" (4, 1, 3, 7, 2, 0). Keep duration_sec crisp 18-25s.
+Return JSON array of 3 items with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label, engine_choice, song_choice, voice_choice, tempo_scale, theme_index.`;
 
   const aiResult = await callStructuredAi({
     aiConfig: cfg,
@@ -766,6 +825,11 @@ Return JSON array of 3 items with fields: working_title, hook_line, payoff, nove
             enum: ['none', 'balls', 'notes', 'bounces', 'bins_filled'],
           },
           hud_label: { type: Type.STRING },
+          engine_choice: { type: Type.STRING },
+          song_choice: { type: Type.STRING },
+          voice_choice: { type: Type.STRING },
+          tempo_scale: { type: Type.NUMBER },
+          theme_index: { type: Type.INTEGER },
         },
         required: [
           'working_title',
@@ -862,8 +926,8 @@ export function analyzeChannelExpansionBasis(params: {
       netSubs: v.subs_gained - v.subs_lost,
     })),
     avoidedFormats: active
-      .filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 32)
-      .slice(0, 3)
+      .filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 38)
+      .slice(0, 4)
       .map((v) => ({
         title: v.title,
         stayedPct: Number(v.stayed_to_watch_pct.toFixed(1)),
@@ -892,12 +956,12 @@ export function buildDataDrivenExpansionDrafts(params: {
   );
   const melodyPool = compliantMelodies.length > 0 ? compliantMelodies : params.melodies;
 
-  // Penalize mechanics associated with <32% stayed videos
+  // Penalize mechanics associated with <38% stayed or >32s low-completion videos
   const adjustedWeights = { ...guidance.armWeights };
   for (const rv of params.remoteVideos) {
-    if (!rv.is_legacy && rv.stayed_to_watch_pct > 0 && rv.stayed_to_watch_pct < 32) {
+    if (!rv.is_legacy && rv.stayed_to_watch_pct > 0 && rv.stayed_to_watch_pct < 38) {
       if (TEMPLATE_REGISTRY[rv.series_tag]) {
-        adjustedWeights[rv.series_tag] = (adjustedWeights[rv.series_tag] ?? 0) - 2.0;
+        adjustedWeights[rv.series_tag] = (adjustedWeights[rv.series_tag] ?? 0) - 2.5;
       }
     }
   }
@@ -933,7 +997,7 @@ export function buildDataDrivenExpansionDrafts(params: {
   const specs = combos.map((combo, idx) => {
     const mel = melodyPool.find((m) => m.id === combo.music_piece);
     const melName = mel?.title ?? combo.music_piece;
-    const dur = combo.mechanic === 'ball-sort' ? 19 : combo.mechanic === 'melody-bounce' ? 26 + idx * 2 : 30 + idx * 2;
+    const dur = combo.mechanic === 'ball-sort' ? 18 : combo.mechanic === 'melody-bounce' ? 21 + (idx % 3) * 2 : 22 + (idx % 3) * 2;
     const titlePick = titleTemplates[idx % titleTemplates.length](melName, combo.arena, dur);
     const hookPick = hookTemplates[idx % hookTemplates.length](melName, dur);
     const rawDraft = buildSpecFromCreativeDraft({
@@ -1027,14 +1091,20 @@ export async function generateDataDrivenExpansionSpecs(params: {
 
   const prompt = `Channel: ${params.channel.slug} (${params.profile.niche})
 Data-driven expansion basis:
-- Proven winners (expand from these pacing & recognizable musical payoffs): ${JSON.stringify(basis.topWinners)}
-- Low-retention formats to AVOID (<32% stayed): ${JSON.stringify(basis.avoidedFormats)}
+- Proven winners (emulate their instant hook, 18-26s length & recognizable musical payoff): ${JSON.stringify(basis.topWinners)}
+- Low-retention formats to AVOID (<38% stayed): ${JSON.stringify(basis.avoidedFormats)}
+- Midpoint drop alerts (prevent mid-video drop-off with escalating density/tempo): ${JSON.stringify(guidance.midDropAlerts)}
 - Fatigued title openers strictly BANNED: ${JSON.stringify(basis.fatiguedOpeners)}
 - 60/30/10 Bandit strategy: ${basis.recommendedMixLabel}
 - Compliant public-domain/CC0/original melodies: ${melodyPool.map((m) => `${m.id} (${m.title})`).join(', ')}
 - Assigned distinct combinations (${combos.length}): ${JSON.stringify(combos)}
+- Audio-Visual Engine Direction (make every video look visually striking & sound energetic):
+  * Choose varied high-impact engines in "engine_choice": hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
+  * Choose high-energy recognizable songs in "song_choice": mountain, turkish, carol, beethoven5, canon, elise, prelude, ode, nachtmusik, saints.
+  * Choose expressive voices in "voice_choice": marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck.
+  * Choose punchy "tempo_scale" (1.12-1.45) and contrasting "theme_index" (4=Warm Obsidian Gold, 1=Blueprint, 3=Phosphor Scope, 7=Velvet, 2=Bauhaus, 0=Paper). Keep duration_sec crisp 18-25s.
 
-Return a JSON array of ${combos.length} compliant, publish-ready 9:16 Shorts drafts with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label.`;
+Return a JSON array of ${combos.length} compliant, publish-ready 9:16 Shorts drafts with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label, engine_choice, song_choice, voice_choice, tempo_scale, theme_index.`;
 
   const aiResult = await callStructuredAi({
     aiConfig: cfg,
@@ -1060,6 +1130,11 @@ Return a JSON array of ${combos.length} compliant, publish-ready 9:16 Shorts dra
           fx_level: { type: Type.INTEGER, enum: [2, 3] },
           hud_counter: { type: Type.STRING, enum: ['none', 'balls', 'notes', 'bounces', 'bins_filled'] },
           hud_label: { type: Type.STRING },
+          engine_choice: { type: Type.STRING },
+          song_choice: { type: Type.STRING },
+          voice_choice: { type: Type.STRING },
+          tempo_scale: { type: Type.NUMBER },
+          theme_index: { type: Type.INTEGER },
         },
         required: [
           'working_title',
