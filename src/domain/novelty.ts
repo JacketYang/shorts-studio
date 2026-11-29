@@ -33,40 +33,63 @@ const STRUCTURAL_AXES = ['mechanic', 'arena', 'rule', 'music_piece', 'hook_style
  */
 export const STRUCTURAL_AXES_VISIBLE: readonly string[] = STRUCTURAL_AXES;
 
-export function normalizeTitleForDupCheck(title: string): string {
-  return title
+interface CachedTitleTokens {
+  norm: string;
+  first3: string;
+  grams: Set<string>;
+}
+
+const TITLE_CACHE_MAX = 4096;
+const titleTokenCache = new Map<string, CachedTitleTokens>();
+
+function getTitleTokens(title: string): CachedTitleTokens {
+  const hit = titleTokenCache.get(title);
+  if (hit) return hit;
+  const norm = title
     .toLowerCase()
     .replace(/#\w+/g, '')
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
     .replace(/[^a-z0-9\u4e00-\u9fa5\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  const first3 = norm.split(' ').slice(0, 3).join(' ');
+  const grams = new Set<string>();
+  if (norm) {
+    if (norm.length <= 3) {
+      grams.add(norm);
+    } else {
+      for (let i = 0; i <= norm.length - 3; i++) {
+        grams.add(norm.slice(i, i + 3));
+      }
+    }
+  }
+  const entry: CachedTitleTokens = { norm, first3, grams };
+  if (titleTokenCache.size >= TITLE_CACHE_MAX) {
+    titleTokenCache.clear();
+  }
+  titleTokenCache.set(title, entry);
+  return entry;
+}
+
+export function normalizeTitleForDupCheck(title: string): string {
+  return getTitleTokens(title).norm;
 }
 
 export function firstThreeWords(title: string): string {
-  return normalizeTitleForDupCheck(title).split(' ').slice(0, 3).join(' ');
+  return getTitleTokens(title).first3;
 }
 
 export function jaccard3Gram(a: string, b: string): number {
-  const normA = normalizeTitleForDupCheck(a);
-  const normB = normalizeTitleForDupCheck(b);
-  if (!normA || !normB) return 0;
-  const grams = (s: string) => {
-    const out = new Set<string>();
-    if (s.length <= 3) {
-      out.add(s);
-      return out;
-    }
-    for (let i = 0; i <= s.length - 3; i++) {
-      out.add(s.slice(i, i + 3));
-    }
-    return out;
-  };
-  const sa = grams(normA);
-  const sb = grams(normB);
+  const ta = getTitleTokens(a);
+  const tb = getTitleTokens(b);
+  if (!ta.norm || !tb.norm) return 0;
+  const sa = ta.grams;
+  const sb = tb.grams;
+  const smaller = sa.size <= sb.size ? sa : sb;
+  const larger = sa.size <= sb.size ? sb : sa;
   let inter = 0;
-  for (const g of sa) {
-    if (sb.has(g)) inter++;
+  for (const g of smaller) {
+    if (larger.has(g)) inter++;
   }
   const union = sa.size + sb.size - inter;
   return union === 0 ? 0 : inter / union;
@@ -80,24 +103,58 @@ export function countDifferentAxes(a: VideoSpec['axes'], b: VideoSpec['axes']): 
   return diff;
 }
 
+interface HistoryItemWithTs {
+  item: NoveltyContext['channelHistory'][number];
+  ts: number;
+  dateStr: string;
+}
+
+const sortedHistoryCache = new WeakMap<NoveltyContext['channelHistory'], HistoryItemWithTs[]>();
+
+function getSortedHistory(history: NoveltyContext['channelHistory']): HistoryItemWithTs[] {
+  const cached = sortedHistoryCache.get(history);
+  if (cached && cached.length === history.length) return cached;
+  const wrapped = history
+    .map((item) => {
+      const iso = item.scheduled_at ?? item.created_at;
+      return {
+        item,
+        ts: new Date(iso).getTime(),
+        dateStr: iso.slice(0, 10),
+      };
+    })
+    .sort((a, b) => b.ts - a.ts);
+  sortedHistoryCache.set(history, wrapped);
+  return wrapped;
+}
+
 export function evaluateNovelty(candidate: VideoSpec, ctx: NoveltyContext): NoveltyReport {
   const now = ctx.now ?? new Date();
+  const nowMs = now.getTime();
   const msDay = 86_400_000;
   const mode = ctx.channelProfile.novelty_mode;
   const violations: NoveltyRuleViolation[] = [];
 
-  const sortedHistory = [...ctx.channelHistory].sort((a, b) => {
-    const ta = new Date(a.scheduled_at ?? a.created_at).getTime();
-    const tb = new Date(b.scheduled_at ?? b.created_at).getTime();
-    return tb - ta;
-  });
+  const wrappedHistory = getSortedHistory(ctx.channelHistory);
+  const sortedHistory = wrappedHistory.map((w) => w.item);
 
-  const withinDays = (iso: string, days: number) =>
-    now.getTime() - new Date(iso).getTime() <= days * msDay;
-
-  const recent7d = sortedHistory.filter((h) => withinDays(h.scheduled_at ?? h.created_at, 7));
-  const recent14d = sortedHistory.filter((h) => withinDays(h.scheduled_at ?? h.created_at, 14));
-  const recent30d = sortedHistory.filter((h) => withinDays(h.scheduled_at ?? h.created_at, 30));
+  const recent7d: NoveltyContext['channelHistory'] = [];
+  const recent14d: NoveltyContext['channelHistory'] = [];
+  const recent30d: NoveltyContext['channelHistory'] = [];
+  const cutoff7 = nowMs - 7 * msDay;
+  const cutoff14 = nowMs - 14 * msDay;
+  const cutoff30 = nowMs - 30 * msDay;
+  for (const w of wrappedHistory) {
+    if (w.ts >= cutoff30) {
+      recent30d.push(w.item);
+      if (w.ts >= cutoff14) {
+        recent14d.push(w.item);
+        if (w.ts >= cutoff7) {
+          recent7d.push(w.item);
+        }
+      }
+    }
+  }
 
   const isSeries = Boolean(candidate.concept.series?.slug);
   const seriesSlug = candidate.concept.series?.slug;

@@ -154,3 +154,38 @@ test('computeEngineBoostsFromRemote rewards high-retention pendwave/rain and dow
   assert.ok(loopChecked.sorting < -1.0, `Rainbow sorting should match sorting and stay negative, got ${loopChecked.sorting}`);
   assert.ok(loopChecked.rain > 0.5, `True rain should not be diluted by Rainbow/plinko, got ${loopChecked.rain}`);
 });
+
+test('pickDiversePassBatch completes rapidly under dense channel history + remote titles', () => {
+  const recipes = buildCatalog();
+  const profile = makeStrictProfile();
+  const now = new Date('2026-11-29T12:00:00.000Z');
+  const historySpecs = recipes.slice(0, 27).map((r, idx) => {
+    const s = r.spec(0);
+    return {
+      id: `hist-${idx}`,
+      channel_id: 'ch-test',
+      spec: workbenchItemToStudioSpec(toWorkbenchEnqueueItem(s, 25), 'ch-test'),
+      created_at: new Date(now.getTime() - idx * 18 * 3600_000).toISOString(),
+    };
+  });
+  const remoteTitles = recipes.slice(0, 50).map((r) => r.spec(0).title);
+  const ctx = buildAuditContextFromHistory({
+    channelProfile: profile,
+    specs: historySpecs,
+    renders: [],
+    videos: [],
+    remoteTitles,
+    now,
+  });
+
+  const t0 = performance.now();
+  const batch = pickDiversePassBatch(recipes, 7, ctx, {
+    analyticsBoost: { pendwave: 1.15, ring: 0.8, hop: 0.75, rain: 0.74, sorting: -1.18 },
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(batch.picks.length, 7);
+  assert.ok(batch.picks.every((p) => p.audit.passed));
+  assert.ok(elapsedMs < 800, `Expected pickDiversePassBatch under 800ms, took ${Math.round(elapsedMs)}ms`);
+});
+

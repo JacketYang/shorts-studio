@@ -49,18 +49,18 @@ interface WorkbenchCardProps {
   channelStatus: WorkbenchChannelStatus;
   downloaded: boolean;
   busy: boolean;
-  onToggleSelect: () => void;
-  onTogglePublishedLocal: () => void;
-  onOpenPreview: () => void;
-  onGenerateDownload: () => void;
-  onEnqueueReview: () => void;
-  onEnqueueSchedule: () => void;
-  onRenderAndSync: () => void;
-  onReroll: () => void;
-  onMarkDownloaded: () => void;
+  onToggleSelect: (id: string) => void;
+  onTogglePublishedLocal: (id: string) => void;
+  onOpenPreview: (spec: WorkbenchSpec) => void;
+  onGenerateDownload: (spec: WorkbenchSpec) => void;
+  onEnqueueReview: (spec: WorkbenchSpec) => void;
+  onEnqueueSchedule: (spec: WorkbenchSpec) => void;
+  onRenderAndSync: (spec: WorkbenchSpec) => void;
+  onReroll: (spec: WorkbenchSpec) => void;
+  onMarkDownloaded: (id: string) => void;
 }
 
-export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
+export const WorkbenchCard: React.FC<WorkbenchCardProps> = React.memo(({
   spec,
   audit,
   result,
@@ -133,7 +133,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
           <input
             type="checkbox"
             checked={selected}
-            onChange={onToggleSelect}
+            onChange={() => onToggleSelect(spec.id)}
             aria-label={`选择 ${spec.title}`}
             className="h-3.5 w-3.5 accent-slate-900"
           />
@@ -145,7 +145,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
       </div>
 
       {/* Unobstructed 9:16 Artwork Box */}
-      <WorkbenchThumb spec={spec} onOpen={onOpenPreview} />
+      <WorkbenchThumb spec={spec} onOpen={() => onOpenPreview(spec)} />
 
       {/* Title */}
       <h3 className="line-clamp-2 min-h-[2.45rem] text-[13px] font-semibold leading-snug text-slate-900">
@@ -196,7 +196,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
           <a
             href={result.url}
             download={fname}
-            onClick={onMarkDownloaded}
+            onClick={() => onMarkDownloaded(spec.id)}
             className="inline-flex items-center justify-center gap-1 rounded-md bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
           >
             ⬇ 下载 {result.ext.toUpperCase()} ({mb} MB)
@@ -207,7 +207,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
               onClick={async () => {
                 try {
                   await saveWithPicker(result.blob, fname, result.ext);
-                  onMarkDownloaded();
+                  onMarkDownloaded(spec.id);
                   setSaveMsg('已保存到本地');
                 } catch (err) {
                   const m = err instanceof Error ? err.message : '';
@@ -221,7 +221,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={onRenderAndSync}
+              onClick={() => onRenderAndSync(spec)}
               className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-900 hover:bg-slate-100 disabled:opacity-40"
             >
               存入生产线
@@ -232,7 +232,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
       ) : (
         <button
           type="button"
-          onClick={onGenerateDownload}
+          onClick={() => onGenerateDownload(spec)}
           className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
         >
           ⬇ 生成并下载
@@ -283,7 +283,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onReroll}
+            onClick={() => onReroll(spec)}
             title="切换画风（白底印刷/蓝图/示波器）、音色（木琴/拇指琴/钢片琴/电钢/拨奏）、音阶调性与去重文案，直至通过严格审校"
             className="rounded px-1 py-0.5 hover:bg-slate-100 hover:text-slate-900"
           >
@@ -323,7 +323,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                onClick={onEnqueueReview}
+                onClick={() => onEnqueueReview(spec)}
                 title="送入「制作与渲染」和「审核队列」"
                 className="rounded px-1 py-0.5 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
               >
@@ -332,7 +332,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                onClick={onEnqueueSchedule}
+                onClick={() => onEnqueueSchedule(spec)}
                 title="直接加入「排期与配额」"
                 className="rounded px-1 py-0.5 font-medium text-sky-700 hover:bg-sky-50 hover:text-sky-900 disabled:opacity-40"
               >
@@ -344,7 +344,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
             <input
               type="checkbox"
               checked={isPublished}
-              onChange={onTogglePublishedLocal}
+              onChange={() => onTogglePublishedLocal(spec.id)}
               className="h-3 w-3 accent-emerald-600"
             />
             <span>已发布</span>
@@ -366,4 +366,4 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
       )}
     </article>
   );
-};
+});

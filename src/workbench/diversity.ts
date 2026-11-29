@@ -361,9 +361,12 @@ export function pickDiversePassBatch(
     };
 
     let chosen: DiverseBatchSelection['picks'][number] | null = null;
+    const roundBlockedNonSeriesEngines = new Set<string>();
 
     for (const recipe of sortedPool) {
       if (usedBaseIds.has(recipe.id)) continue;
+      if (roundBlockedNonSeriesEngines.has(recipe.engine)) continue;
+
       const curV = options?.currentVariants?.[recipe.id] ?? 0;
       const curSpec = recipe.spec(curV);
       const curAudit = auditWorkbenchSpecStrict(curSpec, stepCtx);
@@ -377,6 +380,27 @@ export function pickDiversePassBatch(
           audit: curAudit,
         };
         break;
+      }
+
+      const violationRules = new Set(curAudit.novelty.violations.map((v) => v.rule));
+      const hasEngineCap =
+        violationRules.has('R1_MECHANIC_7D_CAP') || violationRules.has('R1_MECHANIC_30D_RATIO');
+      if (hasEngineCap) {
+        if (!curSpec.title.toLowerCase().includes('part ')) {
+          roundBlockedNonSeriesEngines.add(recipe.engine);
+        }
+        continue;
+      }
+      if (violationRules.has('R6_CHANNEL_DAILY_CAP') || violationRules.has('R8_SERIES_WEEKLY_CAP')) {
+        continue;
+      }
+      if (violationRules.has('R3_MUSIC_14D_COOLDOWN')) {
+        const nextSpec = recipe.spec(curV + 1);
+        const curSong = (curSpec.params as { song?: { name?: string } })?.song?.name;
+        const nextSong = (nextSpec.params as { song?: { name?: string } })?.song?.name;
+        if (curSong && curSong === nextSong) {
+          continue;
+        }
       }
 
       const mutated = findPassingVariant(recipe, curV, stepCtx, 12);

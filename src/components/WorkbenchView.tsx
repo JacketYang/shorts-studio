@@ -96,6 +96,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   const [showInsights, setShowInsights] = useState(false);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [pinSelectedFirst, setPinSelectedFirst] = useState(false);
+  const [onlySelected, setOnlySelected] = useState(false);
   const [doneLocal, setDoneLocal] = useState<Set<string>>(() => new Set(loadSet('wb_done')));
   const [downloaded, setDownloaded] = useState<Set<string>>(() => new Set(loadSet('wb_downloaded')));
   const [results, setResults] = useState<Record<string, WorkbenchRenderResult>>({});
@@ -104,7 +106,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   const [queued, setQueued] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [enqueuing, setEnqueuing] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<{ text: string; targetTab: string; targetLabel: string } | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    text: string;
+    targetTab: string;
+    targetLabel: string;
+    showQuickEnqueue?: boolean;
+  } | null>(null);
 
   const [previewSpec, setPreviewSpec] = useState<WorkbenchSpec | null>(null);
   const [zip, setZip] = useState<{ url: string; name: string; n: number; mb: string } | null>(null);
@@ -165,10 +172,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     [state.profile, state.specs, state.renders, state.videos, state.remote_videos]
   );
 
+  const auditCacheRef = useRef<{
+    ctx: typeof auditCtx | null;
+    entries: Map<string, WorkbenchAuditReport>;
+  }>({ ctx: null, entries: new Map() });
+
   const auditMap = useMemo(() => {
+    if (auditCacheRef.current.ctx !== auditCtx) {
+      auditCacheRef.current = { ctx: auditCtx, entries: new Map() };
+    }
+    const cache = auditCacheRef.current.entries;
     const map = new Map<string, WorkbenchAuditReport>();
     for (const s of specs) {
-      map.set(s.id, auditWorkbenchSpecStrict(s, auditCtx));
+      const cacheKey = `${s.id}|${s.title}|${s.hook}|${s.description.length}|${s.tags.join(',')}`;
+      let rep = cache.get(cacheKey);
+      if (!rep) {
+        rep = auditWorkbenchSpecStrict(s, auditCtx);
+        cache.set(cacheKey, rep);
+      }
+      map.set(s.id, rep);
     }
     return map;
   }, [specs, auditCtx]);
@@ -190,7 +212,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     });
   }, []);
 
-  const toggleDoneLocal = (id: string) => {
+  const toggleDoneLocal = useCallback((id: string) => {
     setDoneLocal((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -198,7 +220,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       saveSet('wb_done', next);
       return next;
     });
-  };
+  }, []);
 
   const enqueueItemsToServer = useCallback(
     async (targetSpecs: WorkbenchSpec[], autoSchedule: boolean, silent = false): Promise<Map<string, string>> => {
@@ -242,7 +264,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     [onRefresh, state.channel.title]
   );
 
-  const handleBatchEnqueue = async (targetSpecs: WorkbenchSpec[], autoSchedule: boolean) => {
+  const handleBatchEnqueue = useCallback(async (targetSpecs: WorkbenchSpec[], autoSchedule: boolean) => {
     if (targetSpecs.length === 0) return;
     setEnqueuing(true);
     setStatusNotice(null);
@@ -257,7 +279,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     } finally {
       setEnqueuing(false);
     }
-  };
+  }, [enqueueItemsToServer]);
 
   const handleLocalBatchDiversify = (targets: WorkbenchSpec[]) => {
     if (targets.length === 0) return;
@@ -306,11 +328,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
         .map((s) => s.id.split('~')[0])
     );
     const analyticsBoost = computeEngineBoostsFromRemote(state.remote_videos);
-    const batch = pickDiversePassBatch(recipes, 7, auditCtx, {
-      currentVariants: variants,
-      excludeBaseIds,
-      analyticsBoost,
-    });
+    let batch =
+      selected.size > 0
+        ? pickDiversePassBatch(recipes, 7, auditCtx, {
+            currentVariants: variants,
+            excludeBaseIds: new Set([
+              ...excludeBaseIds,
+              ...Array.from(selected).map((id) => id.split('~')[0]),
+            ]),
+            analyticsBoost,
+          })
+        : null;
+    if (!batch || batch.picks.length < 7) {
+      batch = pickDiversePassBatch(recipes, 7, auditCtx, {
+        currentVariants: variants,
+        excludeBaseIds,
+        analyticsBoost,
+      });
+    }
     if (batch.picks.length === 0) {
       setStatusNotice({
         text: '当前频道历史冲突密集，暂未凑齐无冲突批次，请对列表条目点「🔄 换风蜕变」或先清理队列。',
@@ -325,18 +360,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     if (Object.keys(batch.metaOverridesUpdate).length > 0) {
       setMetaOverrides((prev) => ({ ...prev, ...batch.metaOverridesUpdate }));
     }
+    setCat('all');
+    setQuery('');
+    setHideDone(false);
+    setOnlySelected(false);
+    setPinSelectedFirst(true);
     setSelected(new Set(batch.picks.map((p) => p.spec.id)));
     const avgScore = Math.round(
       batch.picks.reduce((sum, item) => sum + item.audit.score, 0) / batch.picks.length
     );
     setStatusNotice({
-      text: `已跨 5 大分类与浅/深画风自动严选并勾选 ${batch.picks.length} 条全过审创意（平均严审分 ${avgScore}，全部满足去重与无 AI Slop 要求）。`,
+      text: `已跨 5 大分类与浅/深画风自动严选并置顶勾选 ${batch.picks.length} 条全过审创意（平均严审分 ${avgScore}，全部满足去重与无 AI Slop 要求）。`,
       targetTab: 'studio',
-      targetLabel: '可直接点「送入审校队列」',
+      targetLabel: '前往「制作与渲染」',
+      showQuickEnqueue: true,
     });
   };
 
-  const handleRerollSpec = (s: WorkbenchSpec) => {
+  const handleRerollSpec = useCallback((s: WorkbenchSpec) => {
     const base = s.id.split('~')[0];
     const recipe = recipes.find((r) => r.id === base);
     if (!recipe) {
@@ -357,7 +398,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       next.add(res.spec.id);
       return next;
     });
-  };
+  }, [recipes, variants, auditCtx]);
 
   const handleAiBatchRewrite = async (targets: WorkbenchSpec[]) => {
     if (targets.length === 0) return;
@@ -532,28 +573,59 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();
-    return specs.filter((s) => {
+    const list = specs.filter((s) => {
+      if (onlySelected && !selected.has(s.id)) return false;
       if (cat !== 'all' && s.category !== cat) return false;
       if (kw && !s.title.toLowerCase().includes(kw) && !s.engine.toLowerCase().includes(kw)) return false;
       if (hideDone && (isMarkedDone(s) || statusMap.get(s.id)?.inChannel)) return false;
       return true;
     });
-  }, [specs, cat, query, hideDone, isMarkedDone, statusMap]);
+    if (pinSelectedFirst && selected.size > 0) {
+      const picked: WorkbenchSpec[] = [];
+      const rest: WorkbenchSpec[] = [];
+      for (const s of list) {
+        if (selected.has(s.id)) picked.push(s);
+        else rest.push(s);
+      }
+      return [...picked, ...rest];
+    }
+    return list;
+  }, [specs, cat, query, hideDone, onlySelected, pinSelectedFirst, selected, isMarkedDone, statusMap]);
 
   useEffect(() => {
     setLimit(36);
-  }, [cat, query, hideDone]);
+  }, [cat, query, hideDone, onlySelected]);
 
   const shown = filtered.slice(0, limit);
 
-  const toggleSelect = (id: string) => {
+  const toggleSelect = useCallback((id: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
+
+  const handleOpenPreview = useCallback((s: WorkbenchSpec) => {
+    setPreviewSpec(s);
+  }, []);
+
+  const handleGenerateDownload = useCallback((s: WorkbenchSpec) => {
+    enqueueRender(s, true, false);
+  }, [enqueueRender]);
+
+  const handleEnqueueReview = useCallback((s: WorkbenchSpec) => {
+    void handleBatchEnqueue([s], false);
+  }, [handleBatchEnqueue]);
+
+  const handleEnqueueSchedule = useCallback((s: WorkbenchSpec) => {
+    void handleBatchEnqueue([s], true);
+  }, [handleBatchEnqueue]);
+
+  const handleRenderAndSync = useCallback((s: WorkbenchSpec) => {
+    enqueueRender(s, false, true);
+  }, [enqueueRender]);
 
   const selectedSpecs = specs.filter((s) => selected.has(s.id));
   const selectedNotInChannel = selectedSpecs.filter((s) => !statusMap.get(s.id)?.inChannel);
@@ -685,9 +757,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
           <div className="inline-flex flex-wrap max-w-full items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1">
             <button
               type="button"
-              onClick={() => setCat('all')}
+              onClick={() => {
+                setCat('all');
+                setOnlySelected(false);
+              }}
               className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                cat === 'all'
+                cat === 'all' && !onlySelected
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -698,9 +773,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               <button
                 key={c.id}
                 type="button"
-                onClick={() => setCat(c.id)}
+                onClick={() => {
+                  setCat(c.id);
+                  setOnlySelected(false);
+                }}
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  cat === c.id
+                  cat === c.id && !onlySelected
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -711,6 +789,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {selected.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlySelected((v) => !v)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                  onlySelected
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                {onlySelected ? `✓ 仅看已选 (${selected.size})` : `仅看已选 (${selected.size})`}
+              </button>
+            )}
             <input
               type="search"
               value={query}
@@ -787,9 +878,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
           </button>
           <button
             type="button"
-            onClick={() => setSelected(new Set())}
+            onClick={() => {
+              setSelected(new Set());
+              setPinSelectedFirst(false);
+              setOnlySelected(false);
+            }}
             disabled={selected.size === 0}
-            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
           >
             清空 ({selected.size})
           </button>
@@ -798,7 +893,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
             type="button"
             disabled={busy || selectedSpecs.length === 0}
             onClick={() => selectedSpecs.forEach((s) => enqueueRender(s, false, false))}
-            className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+            title={selectedSpecs.length === 0 ? '请先勾选视频或点「🎯 智能严选防重」' : '在浏览器批量合成选中视频并供打包下载'}
+            className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
           >
             批量本地生成 ({selectedSpecs.length})
           </button>
@@ -806,7 +902,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
             type="button"
             disabled={zipping || totalDone === 0}
             onClick={handleMakeZip}
-            className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+            title={totalDone === 0 ? '请先至少生成 1 个视频后再打包' : '打包已生成视频与发布文案'}
+            className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-medium text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
             📦 {zipping ? '打包中…' : `打包 ZIP (${doneSelected.length || totalDone})`}
           </button>
@@ -829,8 +926,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
             type="button"
             disabled={aiBatching || selectedSpecs.length === 0}
             onClick={() => void handleAiBatchRewrite(selectedSpecs)}
-            className="rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1.5 font-medium text-violet-800 hover:bg-violet-100 disabled:opacity-40"
-            title="6 条打包一次请求 + low 思考降本，输出自动过合规守卫"
+            className="rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1.5 font-medium text-violet-800 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-40"
+            title={selectedSpecs.length === 0 ? '请先勾选视频后再用 AI 润色' : '6 条打包一次请求 + low 思考降本，输出自动过合规守卫'}
           >
             ✨ {aiBatching ? 'AI 改写中…' : `AI 批量改写 (${Math.min(30, selectedSpecs.length)})`}
           </button>
@@ -841,7 +938,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               type="button"
               disabled={enqueuing || selectedNotInChannel.length === 0}
               onClick={() => void handleBatchEnqueue(selectedNotInChannel, false)}
-              className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+              title={selectedNotInChannel.length === 0 ? '请先勾选尚未入库的视频（或点「🎯 智能严选防重」）' : '将选中视频送入制作与审核队列'}
+              className="rounded-md bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
               送入审校队列 ({selectedNotInChannel.length})
             </button>
@@ -849,7 +947,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               type="button"
               disabled={enqueuing || selectedNotInChannel.length === 0}
               onClick={() => void handleBatchEnqueue(selectedNotInChannel, true)}
-              className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+              title={selectedNotInChannel.length === 0 ? '请先勾选尚未入库的视频' : '直接加入排期与配额队列'}
+              className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
               直接加入排期 ({selectedNotInChannel.length})
             </button>
@@ -857,7 +956,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               type="button"
               disabled={busy || selectedSpecs.length === 0}
               onClick={() => selectedSpecs.forEach((s) => enqueueRender(s, false, true))}
-              className="rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-medium text-sky-800 hover:bg-sky-100 disabled:opacity-40"
+              title={selectedSpecs.length === 0 ? '请先勾选视频' : '在浏览器渲染 1080p 成片并自动存入生产线存储'}
+              className="rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-medium text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-40"
             >
               渲染并存入生产线存储 ({selectedSpecs.length})
             </button>
@@ -868,14 +968,34 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       {/* Notices & Progress */}
       {statusNotice && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
-          <span>{statusNotice.text}</span>
-          <button
-            type="button"
-            onClick={() => onNavigate(statusNotice.targetTab)}
-            className="font-semibold text-sky-800 underline hover:text-sky-950"
-          >
-            {statusNotice.targetLabel}
-          </button>
+          <span className="min-w-0 flex-1">{statusNotice.text}</span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {statusNotice.showQuickEnqueue && selectedNotInChannel.length > 0 && (
+              <button
+                type="button"
+                disabled={enqueuing}
+                onClick={() => void handleBatchEnqueue(selectedNotInChannel, false)}
+                className="rounded-md bg-slate-900 px-2.5 py-1 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                {enqueuing ? '入库中…' : `立即送入审校队列 (${selectedNotInChannel.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate(statusNotice.targetTab)}
+              className="font-semibold text-sky-800 underline hover:text-sky-950"
+            >
+              {statusNotice.targetLabel}
+            </button>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setStatusNotice(null)}
+              className="rounded px-1 text-sky-700 hover:bg-sky-100"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 
@@ -938,15 +1058,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               channelStatus={statusMap.get(s.id)!}
               downloaded={downloaded.has(s.id)}
               busy={busy || enqueuing}
-              onToggleSelect={() => toggleSelect(s.id)}
-              onTogglePublishedLocal={() => toggleDoneLocal(s.id)}
-              onOpenPreview={() => setPreviewSpec(s)}
-              onGenerateDownload={() => enqueueRender(s, true, false)}
-              onEnqueueReview={() => void handleBatchEnqueue([s], false)}
-              onEnqueueSchedule={() => void handleBatchEnqueue([s], true)}
-              onRenderAndSync={() => enqueueRender(s, false, true)}
-              onReroll={() => handleRerollSpec(s)}
-              onMarkDownloaded={() => markDownloaded(s.id)}
+              onToggleSelect={toggleSelect}
+              onTogglePublishedLocal={toggleDoneLocal}
+              onOpenPreview={handleOpenPreview}
+              onGenerateDownload={handleGenerateDownload}
+              onEnqueueReview={handleEnqueueReview}
+              onEnqueueSchedule={handleEnqueueSchedule}
+              onRenderAndSync={handleRenderAndSync}
+              onReroll={handleRerollSpec}
+              onMarkDownloaded={markDownloaded}
             />
           ))}
         </div>
