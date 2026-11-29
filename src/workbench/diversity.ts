@@ -250,21 +250,24 @@ export function computeEngineBoostsFromRemote(
     if (v.is_legacy || v.views <= 0) continue;
     const t = v.title.toLowerCase();
     const stayed = v.stayed_to_watch_pct || 45;
-    const avgView = v.avg_view_pct ?? 60;
+    // Cap loop-inflated avg_view_pct at 100% (same rule as domain/analytics.ts)
+    const avgView = Math.min(100, v.avg_view_pct ?? 60);
     const subs = v.subs_gained ?? 0;
-    // Performance score centered around 0: >0 means outperforms channel baseline
-    const perf = (stayed - 45) * 0.08 + (avgView - 65) * 0.03 + subs * 0.25;
+    // Performance score centered around 0: >0 means outperforms channel baseline (~49% stayed)
+    const lowStayPenalty = stayed > 0 && stayed < 38 ? -1.4 : 0;
+    const perf = (stayed - 47) * 0.09 + (avgView - 70) * 0.03 + subs * 0.28 + lowStayPenalty;
     const w = Math.min(3, Math.log10(Math.max(10, v.views)) / 2);
 
-    if (/pendulum|swing/.test(t)) add('pendwave', perf, w);
-    else if (/orbit|planet|align/.test(t)) add('orbits', perf, w);
-    else if (/falling|sphere|chord|drop height|rain/.test(t)) add('rain', perf, w);
-    else if (/ring|cavity|star/.test(t)) add('ring', perf, w);
-    else if (/multiply|cloning|emitter|choir/.test(t)) add('multiply', perf, w);
-    else if (/sort|inversion|quicksort|bubble|merge|radix|heap/.test(t)) add('sorting', perf, w);
-    else if (/plinko|bin|hopper|marble/.test(t)) add('plinko', perf, w);
-    else if (/pi\b|collision|100\^/.test(t)) add('pi', perf, w);
-    else if (/xylophone|bounce|hop|mountain king|canon|ode to joy|elise/.test(t)) add('hop', perf, w);
+    if (/\bpendulum\b|\bpendulums\b|\bswing/.test(t)) add('pendwave', perf, w);
+    else if (/\borbit|\bplanet|\balign/.test(t)) add('orbits', perf, w);
+    else if (/\bplinko\b|\bcolor bins?\b|\bhopper\b|(?:ball|marble)s?.*\bbins?\b/.test(t)) add('plinko', perf, w);
+    else if (/\b(?:bubble|insertion|selection|quick|merge|heap|shell|comb|cocktail|radix|odd-even)\b|\bsorting\b|\barray inversions?\b/.test(t)) add('sorting', perf, w);
+    else if (/\bfalling\b.*\b(?:sphere|spheres|note|notes|chord|chords)\b|\bdrop height\b|\brain\b/.test(t)) add('rain', perf, w);
+    else if (/\bring\b|\bcavity\b|\bstar\b/.test(t)) add('ring', perf, w);
+    else if (/\bmultiply|\bcloning\b|\bemitter\b|\bchoir\b/.test(t)) add('multiply', perf, w);
+    else if (/\bpi\b|\bcollision|\b100\^/.test(t)) add('pi', perf, w);
+    else if (/\bramp|\bbrachistochrone\b/.test(t)) add('race', perf, w);
+    else if (/\bxylophone\b|\bbounce|\bhop\b|mountain king|canon in d|ode to joy|elise|turkish march/.test(t)) add('hop', perf, w);
   }
 
   for (const [key, agg] of acc.entries()) {

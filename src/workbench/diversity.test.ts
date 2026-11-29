@@ -142,4 +142,15 @@ test('computeEngineBoostsFromRemote rewards high-retention pendwave/rain and dow
   assert.ok(weighted.picks.every((p) => p.audit.passed));
   assert.ok(weighted.picks.some((p) => p.spec.engine === 'pendwave'));
   assert.ok(weighted.picks.some((p) => p.spec.engine === 'rain'));
+
+  // Regression: loop-inflated avg_view_pct (200%) on low-stay plinko must NOT beat 62% rain,
+  // and 'Rainbow'/'Brain' substrings must not pollute rain.
+  const loopChecked = computeEngineBoostsFromRemote([
+    { title: '16 Balls, 4 Bins, Spiral Machine', views: 1156, stayed_to_watch_pct: 32.4, avg_view_pct: 207.7, subs_gained: 0 },
+    { title: 'Quick Sort Turns Chaos Into a Rainbow', views: 1098, stayed_to_watch_pct: 26.3, avg_view_pct: 128.8, subs_gained: 0 },
+    { title: 'When Falling Spheres Strike Every Chord of Ode to Joy', views: 1526, stayed_to_watch_pct: 61.9, avg_view_pct: 50, subs_gained: 0 },
+  ]);
+  assert.ok(loopChecked.plinko < -1.0, `Low-stay plinko with loop avgPct should be negative, got ${loopChecked.plinko}`);
+  assert.ok(loopChecked.sorting < -1.0, `Rainbow sorting should match sorting and stay negative, got ${loopChecked.sorting}`);
+  assert.ok(loopChecked.rain > 0.5, `True rain should not be diluted by Rainbow/plinko, got ${loopChecked.rain}`);
 });

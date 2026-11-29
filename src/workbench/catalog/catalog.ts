@@ -340,7 +340,7 @@ function musicRecipes(): Recipe[] {
           }),
           titles: [
             '1 Ball Splits Every Bounce to Play {s} 🎶',
-            'Watch 1 Emitter Multiply Into a {s} Choir',
+            'Watch 1 Emitter Multiply Into a Choir of {s}',
             'Every Wall Hit Doubles the Balls Playing {s}',
             'From 1 Quiet Pulse to a Storm of {s} ({voice})',
             'How Many Balls Can Fit Before {s} Ends?',
