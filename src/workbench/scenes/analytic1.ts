@@ -202,10 +202,10 @@ export const buildPi: Builder = (c, p) => {
   const h2 = 55 + d * 22;
   const res = simPi(d, h1, h2, h1 + 120, h1 + 120 + h1 + h2 + 340);
   const N = res.n;
-  const intro = 0.65;
-  const slot = N <= 5 ? 1.35 : clamp(17 / N, 0.0066, 0.18);
+  const intro = 0.28;
+  const slot = N <= 5 ? 1.85 : clamp(17 / N, 0.0066, 0.18);
   const tN = intro + (N - 1) * slot;
-  const dur = tN + (N <= 5 ? 2.6 : 2.2);
+  const dur = tN + (N <= 5 ? 2.8 : 2.2);
   const PXS = 170;
   const piStr = ['3', '3.1', '3.14', '3.141'][d];
   const audio: AudioEvent[] = [];

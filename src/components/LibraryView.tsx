@@ -1534,7 +1534,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div className="space-y-1">
               <div className="text-sm font-semibold text-slate-900">工坊 19 种高质量音画创意引擎（已接入生产线）</div>
               <p className="text-xs text-slate-600">
-                涵盖旋律弹跳/雨阵/圆环/裂变、彩色球分拣、12 种排序算法之声、双摆/洛伦兹/万花尺/傅里叶本轮等 19 种高清引擎与 215+ 配方。
+                涵盖旋律弹跳/雨阵/圆环/裂变、彩色球分拣、11 种排序算法之声、双摆/洛伦兹/万花尺/傅里叶本轮等 19 种高清引擎与 215 配方。
               </p>
             </div>
             <button

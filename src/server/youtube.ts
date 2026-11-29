@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { classifySeriesTag } from '../domain/analytics.ts';
+import { classifySeriesTag, median } from '../domain/analytics.ts';
 import { decryptSecret, signOAuthState } from './crypto.ts';
 import type { CommentRecord, ReferenceVideoRecord, RemoteVideo, VideoRecord } from '../domain/types.ts';
 import { resolveSecret } from './secrets.ts';
@@ -1039,9 +1039,9 @@ export async function pollReferenceChannelOutliers(params: {
     }
   }
 
-  const allViews = entries.map((e) => viewsById.get(e.videoId) ?? 0).sort((a, b) => a - b);
-  const median = allViews.length > 0 ? allViews[Math.floor(allViews.length / 2)] : 1;
-  const denom = Math.max(median, 1);
+  const allViews = entries.map((e) => viewsById.get(e.videoId) ?? 0);
+  const medianViews = allViews.length > 0 ? median(allViews) : 1;
+  const denom = Math.max(medianViews, 1);
 
   const videos: ReferenceVideoRecord[] = entries.map((e) => {
     const v = viewsById.get(e.videoId) ?? 0;

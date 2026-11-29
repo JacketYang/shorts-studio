@@ -234,6 +234,45 @@ export interface DiverseBatchSelection {
   metaOverridesUpdate: Record<string, WorkbenchMetaOverride>;
 }
 
+export function computeEngineBoostsFromRemote(
+  remoteVideos: Array<{ title: string; views: number; stayed_to_watch_pct: number; avg_view_pct?: number; subs_gained?: number; is_legacy?: boolean; series_tag?: string }>
+): Record<string, number> {
+  const boosts: Record<string, number> = {};
+  const acc = new Map<string, { weight: number; scoreSum: number }>();
+  const add = (key: string, score: number, weight: number) => {
+    const cur = acc.get(key) ?? { weight: 0, scoreSum: 0 };
+    cur.weight += weight;
+    cur.scoreSum += score * weight;
+    acc.set(key, cur);
+  };
+
+  for (const v of remoteVideos) {
+    if (v.is_legacy || v.views <= 0) continue;
+    const t = v.title.toLowerCase();
+    const stayed = v.stayed_to_watch_pct || 45;
+    const avgView = v.avg_view_pct ?? 60;
+    const subs = v.subs_gained ?? 0;
+    // Performance score centered around 0: >0 means outperforms channel baseline
+    const perf = (stayed - 45) * 0.08 + (avgView - 65) * 0.03 + subs * 0.25;
+    const w = Math.min(3, Math.log10(Math.max(10, v.views)) / 2);
+
+    if (/pendulum|swing/.test(t)) add('pendwave', perf, w);
+    else if (/orbit|planet|align/.test(t)) add('orbits', perf, w);
+    else if (/falling|sphere|chord|drop height|rain/.test(t)) add('rain', perf, w);
+    else if (/ring|cavity|star/.test(t)) add('ring', perf, w);
+    else if (/multiply|cloning|emitter|choir/.test(t)) add('multiply', perf, w);
+    else if (/sort|inversion|quicksort|bubble|merge|radix|heap/.test(t)) add('sorting', perf, w);
+    else if (/plinko|bin|hopper|marble/.test(t)) add('plinko', perf, w);
+    else if (/pi\b|collision|100\^/.test(t)) add('pi', perf, w);
+    else if (/xylophone|bounce|hop|mountain king|canon|ode to joy|elise/.test(t)) add('hop', perf, w);
+  }
+
+  for (const [key, agg] of acc.entries()) {
+    boosts[key] = Number((agg.scoreSum / Math.max(0.5, agg.weight)).toFixed(3));
+  }
+  return boosts;
+}
+
 export function pickDiversePassBatch(
   recipes: Recipe[],
   count: number,
@@ -241,6 +280,7 @@ export function pickDiversePassBatch(
   options?: {
     currentVariants?: Record<string, number>;
     excludeBaseIds?: Set<string>;
+    analyticsBoost?: Record<string, number>;
   }
 ): DiverseBatchSelection {
   const baseNow = ctx.now ?? new Date();
@@ -258,6 +298,7 @@ export function pickDiversePassBatch(
   const excluded = new Set(options?.excludeBaseIds ?? []);
   const usedEngines = new Set<string>();
   const usedBaseIds = new Set<string>();
+  const boost = options?.analyticsBoost ?? {};
 
   const categories = ['music', 'phys', 'math', 'algo', 'sort'];
   const byCategory = new Map<string, Recipe[]>();
@@ -269,6 +310,13 @@ export function pickDiversePassBatch(
     byCategory.set(r.category, list);
   }
 
+  // When live analytics exist, bias slot cadence toward proven high-stay categories (music/phys)
+  // while preserving 1 slot for math/sort and keeping low-performing algo in optional explore slot.
+  const hasAnalytics = Object.keys(boost).length > 0;
+  const categorySchedule = hasAnalytics
+    ? ['phys', 'music', 'music', 'sort', 'phys', 'math', 'music', 'algo']
+    : categories;
+
   const picks: DiverseBatchSelection['picks'] = [];
   const variantsUpdate: Record<string, number> = {};
   const metaOverridesUpdate: Record<string, WorkbenchMetaOverride> = {};
@@ -277,15 +325,20 @@ export function pickDiversePassBatch(
   let slotsInDay = dayOffset === 0 ? existingToday : 0;
 
   for (let round = 0; round < count * 4 && picks.length < count; round++) {
-    const targetCat = categories[round % categories.length];
+    const targetCat = categorySchedule[round % categorySchedule.length];
     const pool = byCategory.get(targetCat) ?? recipes;
     if (pool.length === 0) continue;
 
-    // Prioritize unseen engines first, then light/dark contrast
+    // Prioritize unseen engines first, then analytics performance boost, then light/dark contrast
     const sortedPool = [...pool].sort((a, b) => {
       const aUsed = usedEngines.has(a.engine) ? 1 : 0;
       const bUsed = usedEngines.has(b.engine) ? 1 : 0;
       if (aUsed !== bUsed) return aUsed - bUsed;
+      if (hasAnalytics) {
+        const ab = boost[a.engine] ?? 0;
+        const bb = boost[b.engine] ?? 0;
+        if (Math.abs(bb - ab) > 0.15) return bb - ab;
+      }
       if (wantLight !== null) {
         const va = options?.currentVariants?.[a.id] ?? 0;
         const vb = options?.currentVariants?.[b.id] ?? 0;

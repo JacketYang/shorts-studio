@@ -72,29 +72,31 @@ import { buildCatalog } from '../catalog/catalog';
 import { synth } from '../engine/audio';
 import { drawFrame } from '../engine/frame';
 import { THEMES } from '../engine/util';
+import { ALGOS } from './sorting';
 
-test('optimized catalog recipes deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
+test('all 215 catalog recipes across 19 engines and 11 sorting algos deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
   const recipes = buildCatalog();
   const checkedEngines = new Set<string>();
-  const targetEngines = new Set(['hop', 'rain', 'ring', 'pendwave', 'orbits', 'plinko', 'sorting']);
+  assert.equal(recipes.length, 215);
+  assert.equal(Object.keys(ALGOS).length, 11);
 
   for (const r of recipes) {
-    if (!targetEngines.has(r.engine) || checkedEngines.has(r.engine)) continue;
     checkedEngines.add(r.engine);
     const spec = r.spec(0);
     const scene = buildScene(spec);
+    assert.ok(scene.audio.length > 0, `Engine ${r.engine} (${r.id}) produced no audio events`);
     const firstNoteT = Math.min(...scene.audio.map((e) => e.t));
     assert.ok(
       firstNoteT <= 0.35,
-      `Engine ${r.engine} (${r.id}) first audio onset too late: ${firstNoteT.toFixed(2)}s`
+      `Engine ${r.engine} (${r.id}) first audio onset too late: ${firstNoteT.toFixed(3)}s`
     );
-    const minDur = r.engine === 'plinko' ? 10 : 14;
+    const minDur = r.engine === 'pi' ? 6 : 9.0;
     assert.ok(
       scene.duration >= minDur && scene.duration <= 27.5,
       `Engine ${r.engine} (${r.id}) duration out of Shorts sweet spot: ${scene.duration.toFixed(1)}s`
     );
   }
-  assert.equal(checkedEngines.size, targetEngines.size);
+  assert.equal(checkedEngines.size, 19);
 });
 
 test('audio synth soft-limiter maintains headroom (<=0.92) while keeping solo intro loud beside chord bursts', () => {

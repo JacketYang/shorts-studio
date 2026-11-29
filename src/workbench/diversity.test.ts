@@ -4,6 +4,7 @@ import { buildCatalog } from './catalog/catalog.ts';
 import {
   auditWorkbenchSpecStrict,
   buildAuditContextFromHistory,
+  computeEngineBoostsFromRemote,
   findPassingVariant,
   pickDiversePassBatch,
 } from './diversity.ts';
@@ -114,4 +115,31 @@ test('findPassingVariant escapes exact title + recent mechanic/music collisions 
   );
   // Wait: if R1 weekly cap (same mechanic >=2 in 7d) blocks single recipe reroll, metadata should still be clean
   assert.equal(rerolled.audit.metadata.passed, true);
+});
+
+test('computeEngineBoostsFromRemote rewards high-retention pendwave/rain and downweights low-stay sorting', () => {
+  const boosts = computeEngineBoostsFromRemote([
+    { title: '20 Pendulums, 22 Seconds: Watch Them Realign', views: 4551, stayed_to_watch_pct: 53.4, avg_view_pct: 89.2, subs_gained: 8 },
+    { title: 'Falling Spheres Strike Every Chord of Ode to Joy', views: 1200, stayed_to_watch_pct: 62.2, avg_view_pct: 50.0, subs_gained: 1 },
+    { title: 'Turning Array Inversions Into bell Arpeggios', views: 480, stayed_to_watch_pct: 24.4, avg_view_pct: 42.0, subs_gained: 0 },
+  ]);
+
+  assert.ok(boosts.pendwave > 1.5, `Expected strong positive boost for pendwave, got ${boosts.pendwave}`);
+  assert.ok(boosts.rain > 0.5, `Expected positive boost for rain, got ${boosts.rain}`);
+  assert.ok(boosts.sorting < -1.0, `Expected negative boost for sorting, got ${boosts.sorting}`);
+
+  const recipes = buildCatalog();
+  const ctx = buildAuditContextFromHistory({
+    channelProfile: makeStrictProfile(),
+    specs: [],
+    renders: [],
+    videos: [],
+    remoteTitles: [],
+    now: new Date('2026-11-16T10:00:00.000Z'),
+  });
+  const weighted = pickDiversePassBatch(recipes, 7, ctx, { analyticsBoost: boosts });
+  assert.equal(weighted.picks.length, 7);
+  assert.ok(weighted.picks.every((p) => p.audit.passed));
+  assert.ok(weighted.picks.some((p) => p.spec.engine === 'pendwave'));
+  assert.ok(weighted.picks.some((p) => p.spec.engine === 'rain'));
 });

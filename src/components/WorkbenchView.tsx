@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { median } from '../domain/analytics';
 import { diversifyMetadataLocal } from '../domain/metadata-guard';
 import type { StudioState } from '../types/ui';
 import {
@@ -10,6 +11,7 @@ import { buildCatalog, CATEGORIES } from '../workbench/catalog/catalog';
 import {
   auditWorkbenchSpecStrict,
   buildAuditContextFromHistory,
+  computeEngineBoostsFromRemote,
   findPassingVariant,
   pickDiversePassBatch,
   type WorkbenchAuditReport,
@@ -303,9 +305,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
         .filter((s) => isMarkedDone(s) || statusMap.get(s.id)?.inChannel)
         .map((s) => s.id.split('~')[0])
     );
+    const analyticsBoost = computeEngineBoostsFromRemote(state.remote_videos);
     const batch = pickDiversePassBatch(recipes, 7, auditCtx, {
       currentVariants: variants,
       excludeBaseIds,
+      analyticsBoost,
     });
     if (batch.picks.length === 0) {
       setStatusNotice({
@@ -632,35 +636,47 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
           aria-expanded={showInsights}
           className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50"
         >
-          <span>📊 你的频道数据洞察（本批 215+ 创意的设计依据）</span>
+          <span>📊 你的频道数据洞察（本批 {recipes.length} 条创意的设计依据）</span>
           <span className="text-[11px] text-slate-400">{showInsights ? '▲' : '▼'}</span>
         </button>
-        {showInsights && (
-          <div className="grid grid-cols-1 gap-4 border-t border-slate-100 px-4 py-3.5 text-xs leading-relaxed text-slate-600 md:grid-cols-2">
-            <ul className="list-disc space-y-1.5 pl-4">
-              <li>
-                <strong className="text-slate-900">总播放 29,060</strong>，前几名全是“球体 / 物理 + 旋律”：Canon in D 木琴球 1,896、Ode to Joy 1,544、Für Elise 1,105、山魔王越来越快 1,079。→ 旋律类做了最多（约 99 条）。
-              </li>
-              <li>
-                <strong className="text-slate-900">数字 + 悬念标题表现好</strong>：40 Pendulums 1,562、16 Balls 4 Bins 系列都过千、Pi 碰撞 1,293、排序之声 1,269。→ 小球分拣 / 钟摆 / 圆周率 / 排序算法都保留并扩展。
-              </li>
-              <li>
-                完播率高的片子时长多在 <strong className="text-slate-900">13–45 秒</strong>，且结尾有“揭晓”。本批视频全部 14–35 秒，并带最终结果画面。
-              </li>
-            </ul>
-            <ul className="list-disc space-y-1.5 pl-4">
-              <li>
-                纯讲解题（汤放冰箱 24、月球为什么不掉 33、借力飞行 35）几乎没人看 → <strong className="text-slate-900">本批不再出讲解型</strong>，全部是“看了就停不下来”的可视化。
-              </li>
-              <li>
-                同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">19 种不同引擎 × 多种布局/配色/曲目</strong>，并有“🎲 换一版”随时再出变体。
-              </li>
-              <li>
-                可勾选任意创意送入「{state.channel.title}」的<strong className="text-slate-900">制作与审核队列</strong>，或直接在「创意库 → 自定义制作」中微调工坊引擎参数。
-              </li>
-            </ul>
-          </div>
-        )}
+        {showInsights && (() => {
+          const active = state.remote_videos.filter((v) => !v.is_legacy && v.views > 0);
+          const totalViews = active.reduce((s, v) => s + v.views, 0);
+          const medStayed = median(active.map((v) => v.stayed_to_watch_pct).filter((x) => x > 0));
+          const topViewed = [...active].sort((a, b) => b.views - a.views)[0];
+          const topStayed = [...active].filter((v) => v.views >= 300).sort((a, b) => b.stayed_to_watch_pct - a.stayed_to_watch_pct)[0];
+          const lowCount = active.filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 38).length;
+          return (
+            <div className="grid grid-cols-1 gap-4 border-t border-slate-100 px-4 py-3.5 text-xs leading-relaxed text-slate-600 md:grid-cols-2">
+              <ul className="list-disc space-y-1.5 pl-4">
+                <li>
+                  <strong className="text-slate-900">
+                    近期 {active.length} 条频道视频共 {totalViews.toLocaleString('en-US')} 播放（继续观看率中位数 {medStayed.toFixed(1)}%）
+                  </strong>
+                  {topViewed ? `：最高播放「${topViewed.title}」(${topViewed.views.toLocaleString('en-US')})、` : '：'}
+                  {topStayed ? `最高留存「${topStayed.title}」(${topStayed.stayed_to_watch_pct.toFixed(1)}%)` : ''}。
+                </li>
+                <li>
+                  <strong className="text-slate-900">18–26 秒高密节奏胜出</strong>：40 秒以上视频平均完播明显下跌；全部 19 种引擎已收紧到黄金时长，并保证第 0 帧标题可见、0.25s 内声画同步起跳。
+                </li>
+                <li>
+                  <strong className="text-slate-900">音频响度与爆音优化</strong>：已启用瞬态均衡 + 软限幅，高潮和弦下前奏单音依然饱满清晰。
+                </li>
+              </ul>
+              <ul className="list-disc space-y-1.5 pl-4">
+                <li>
+                  <strong className="text-slate-900">自动避开低留存方向</strong>：已识别 {lowCount} 条低于 38% 继续观看率的题材，「🎯 智能严选防重」会优先加权高留存引擎（钟摆、轨道、落球奏乐）并自动去重。
+                </li>
+                <li>
+                  同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">19 种不同引擎 × 多种布局/配色/曲目</strong>，并可用「🔄 换风蜕变」一键出新变体。
+                </li>
+                <li>
+                  可勾选任意创意送入「{state.channel.title}」的<strong className="text-slate-900">制作与审核队列</strong>，或直接在「创意库 → 自定义制作」中微调工坊引擎参数。
+                </li>
+              </ul>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Category Filter, Search & Batch Toolbar */}

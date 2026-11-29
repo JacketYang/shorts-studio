@@ -258,11 +258,11 @@ export function ambient(
   const sc = scaleFreqs(scaleIdx, root / 2, 16);
   const ev: AudioEvent[] = [];
   let idx = 7;
-  for (let t = 0.4; t < dur - 1; t += 1 / rate) {
+  for (let t = 0.08; t < dur - 0.8; t += 1 / rate) {
     idx = clamp(idx + Math.floor(rng() * 5) - 2, 0, sc.length - 1);
-    ev.push({ t: t + rng() * 0.05, f: sc[idx], voice, v: 0.48, pan: rng() - 0.5 });
+    ev.push({ t: t + rng() * 0.04, f: sc[idx], voice, v: 0.48, pan: rng() - 0.5 });
   }
-  ev.push({ t: 0.1, f: root / 4, voice: 'pad', d: Math.max(2, dur - 0.5), v: 0.42 });
+  ev.push({ t: 0.06, f: root / 4, voice: 'pad', d: Math.max(2, dur - 0.5), v: 0.42 });
   return ev;
 }
 

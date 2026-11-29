@@ -1,10 +1,23 @@
 import type { RemoteVideo } from './types.ts';
 
-function median(nums: number[]): number {
+export function median(nums: number[]): number {
   if (nums.length === 0) return 0;
   const sorted = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+export function computeRecentStayedMedian(videos: RemoteVideo[], limit = 30): number {
+  const recentStayed = videos
+    .filter((v) => !v.is_legacy && v.views > 0 && v.stayed_to_watch_pct > 0)
+    .sort((a, b) => {
+      const ta = new Date(a.published_at).getTime();
+      const tb = new Date(b.published_at).getTime();
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    })
+    .slice(0, limit)
+    .map((v) => v.stayed_to_watch_pct);
+  return median(recentStayed);
 }
 
 function robustZ(val: number, series: number[]): number {

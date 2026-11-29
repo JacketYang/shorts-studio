@@ -50,10 +50,29 @@ export const buildDPend: Builder = (c, p) => {
     }
   }
   const voice: AudioEvent['voice'] = p.voice ?? 'rhodes';
-  const audio = ambient(c.rng, dur + 1, 2.0, 220, voice, p.scale ?? 3);
+  const audio = ambient(c.rng, dur + 0.8, 2.2, 220, voice, p.scale ?? 3);
+  const spreadPx = new Float32Array(frames.length);
+  let tSplit = -1;
+  for (let fi = 0; fi < frames.length; fi++) {
+    const cur = frames[fi];
+    let minX = cur[2], maxX = cur[2], minY = cur[3], maxY = cur[3];
+    for (let i = 1; i < N; i++) {
+      const tx = cur[i * 4 + 2], ty = cur[i * 4 + 3];
+      if (tx < minX) minX = tx; if (tx > maxX) maxX = tx;
+      if (ty < minY) minY = ty; if (ty > maxY) maxY = ty;
+    }
+    const sp = Math.hypot(maxX - minX, maxY - minY);
+    spreadPx[fi] = sp;
+    if (tSplit < 0 && sp >= 48) tSplit = fi / 60;
+  }
+  if (tSplit > 0) {
+    const sc = scaleFreqs(p.scale ?? 3, 440, 6);
+    audio.push({ t: tSplit, f: sc[0], voice: 'celesta', v: 0.65, pan: -0.25 });
+    audio.push({ t: tSplit + 0.04, f: sc[2], voice: 'celesta', v: 0.62, pan: 0.25 });
+  }
   const deg = (eps * 180) / Math.PI;
   return {
-    duration: dur + 1,
+    duration: dur + 0.8,
     audio,
     draw(ctx, t) {
       const f = clamp(Math.floor(t * 60), 0, frames.length - 1);
@@ -95,8 +114,17 @@ export const buildDPend: Builder = (c, p) => {
       ctx.beginPath();
       ctx.arc(CX, PY, 9, 0, TAU);
       ctx.fill();
-      text(ctx, `${N} double pendulums`, 540, 1520, 62, theme.ink);
-      text(ctx, `start difference: ${deg < 0.001 ? deg.toExponential(1) : deg.toFixed(4)}° each`, 540, 1612, 38, theme.accentInk, { weight: 600 });
+      const splitDone = tSplit > 0 && t >= tSplit;
+      text(ctx, `${N} double pendulums`, 540, 1520, 60, theme.ink);
+      text(
+        ctx,
+        splitDone ? `CHAOS SPLIT AT ${tSplit.toFixed(1)}s!` : `offset ${deg < 0.001 ? deg.toExponential(1) : deg.toFixed(4)}° · watch for split`,
+        540,
+        1612,
+        40,
+        splitDone ? theme.successInk : theme.accentInk,
+        { weight: 700 }
+      );
       text(ctx, `${t.toFixed(1)} s`, 540, 1700, 52, theme.subInk);
     },
   };
@@ -106,15 +134,19 @@ export const buildDPend: Builder = (c, p) => {
 export const buildLorenz: Builder = (c, p) => {
   const theme = c.theme;
   const N: number = p.n ?? 10;
-  const dur: number = p.dur ?? 28;
+  const dur: number = p.dur ?? 23;
   const sps = 240;
-  const total = Math.floor(dur * sps) + 2;
+  const warmup = 220;
+  const total = Math.floor(dur * sps) + 2 + warmup;
   const sig = 10, rho = 28, beta = 8 / 3, dt = 0.005;
   const X: Float32Array[] = [], Y: Float32Array[] = [], Z: Float32Array[] = [];
   const f = (x: number, y: number, z: number): [number, number, number] => [sig * (y - x), x * (rho - z) - y, x * y - beta * z];
-  const audio: AudioEvent[] = [];
   const sc = scaleFreqs(p.scale ?? 1, 220, 15);
   const voice: AudioEvent['voice'] = p.voice ?? 'kalimba';
+  const audio: AudioEvent[] = [
+    { t: 0.08, f: sc[4], voice, v: 0.72, pan: 0 },
+    { t: 0.1, f: 110, voice: 'pad', d: dur, v: 0.42 },
+  ];
   for (let i = 0; i < N; i++) {
     let x = 1 + i * (p.eps ?? 2e-4), y = 1, z = 1;
     const xa = new Float32Array(total), ya = new Float32Array(total), za = new Float32Array(total);
@@ -127,17 +159,16 @@ export const buildLorenz: Builder = (c, p) => {
       x += (dt / 6) * (a[0] + 2 * b[0] + 2 * cc[0] + d[0]);
       y += (dt / 6) * (a[1] + 2 * b[1] + 2 * cc[1] + d[1]);
       z += (dt / 6) * (a[2] + 2 * b[2] + 2 * cc[2] + d[2]);
-      if (i === 0 && s > 0 && Math.sign(xa[s]) !== Math.sign(xa[s - 1]))
-        audio.push({ t: s / sps, f: sc[clamp(Math.floor(za[s] / 4), 0, sc.length - 1)], voice, v: 0.78, pan: xa[s] / 40 });
+      if (i === 0 && s > warmup && Math.sign(xa[s]) !== Math.sign(xa[s - 1]))
+        audio.push({ t: (s - warmup) / sps, f: sc[clamp(Math.floor(za[s] / 4), 0, sc.length - 1)], voice, v: 0.78, pan: xa[s] / 40 });
     }
     X.push(xa); Y.push(ya); Z.push(za);
   }
-  audio.push({ t: 0.1, f: 110, voice: 'pad', d: dur, v: 0.42 });
   return {
     duration: dur,
     audio,
     draw(ctx, t) {
-      const idx = clamp(Math.floor(t * sps), 0, total - 1);
+      const idx = clamp(warmup + Math.floor(t * sps), warmup, total - 1);
       const ph = 0.22 * t;
       const cs = Math.cos(ph), sn = Math.sin(ph);
       const proj = (x: number, y: number, z: number): [number, number] => [CX + (x * cs - y * sn) * 19.5, 1420 - z * 18.5];
@@ -186,7 +217,7 @@ export const buildGalton: Builder = (c, p) => {
   interface Ball { tRel: number; js: number[]; bin: number; tLand: number; ex: number; ey: number; hit0: number }
   const balls: Ball[] = [];
   const audio: AudioEvent[] = [];
-  let tRel = 0.6;
+  let tRel = 0.02;
   for (let i = 0; i < B; i++) {
     const js: number[] = [];
     let j = 0;
@@ -198,23 +229,23 @@ export const buildGalton: Builder = (c, p) => {
     const n = cnt[bin]++;
     const ex = binX(bin) + ((n % 3) - 1) * 17;
     const ey = floorY - rad - Math.floor(n / 3) * 15;
-    const hit0 = tRel + 0.28;
+    const hit0 = tRel + 0.14;
     const lastHit = hit0 + (rows - 1) * ballTau;
     const lastY = pegY(rows - 1) - pr - rad;
     const tLand = lastHit + Math.sqrt((2 * Math.max(10, ey - lastY)) / 3500) + 0.04;
     balls.push({ tRel, js, bin, tLand, ex, ey, hit0 });
-    for (let r = 0; r < rows; r += 2) audio.push({ t: hit0 + r * ballTau, f: sc[(js[r] + r) % sc.length], voice, v: 0.1, pan: (pegX(r, js[r]) - CX) / 500 });
-    audio.push({ t: tLand, f: 520 + bin * 40, voice, v: 0.14 });
-    tRel += Math.max(0.025, 0.35 * Math.pow(0.955, i));
+    for (let r = 0; r < rows; r += 2) audio.push({ t: hit0 + r * ballTau, f: sc[(js[r] + r) % sc.length], voice, v: 0.12, pan: (pegX(r, js[r]) - CX) / 500 });
+    audio.push({ t: tLand, f: 520 + bin * 40, voice, v: 0.16 });
+    tRel += Math.max(0.028, 0.25 * Math.pow(0.955, i));
   }
   const tEnd = Math.max(...balls.map((b) => b.tLand));
-  audio.push({ t: 0.1, f: 98, voice: 'pad', d: tEnd + 3, v: 0.35 });
+  audio.push({ t: 0.08, f: 98, voice: 'pad', d: tEnd + 2.0, v: 0.35 });
   const binom = (n: number, k: number) => { let r = 1; for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i; return r; };
   const landedT = balls.map((b) => b.tLand).sort((a, b) => a - b);
   const pos = (b: Ball, t: number): [number, number] => {
-    const topX = CX, topY = 430;
+    const topX = CX, topY = 450;
     const p0y = pegY(0) - pr - rad;
-    if (t < b.hit0) { const s = clamp((t - b.tRel) / 0.28, 0, 1); return [topX, lerp(topY, p0y, s * s)]; }
+    if (t < b.hit0) { const s = clamp((t - b.tRel) / 0.14, 0, 1); return [topX, lerp(topY, p0y, s * s)]; }
     const r = Math.floor((t - b.hit0) / ballTau);
     if (r < rows - 1) {
       const s = (t - b.hit0 - r * ballTau) / ballTau;
@@ -228,7 +259,7 @@ export const buildGalton: Builder = (c, p) => {
     return [lerp(ax, b.ex, Math.min(1, s * 1.6)), lerp(ay, b.ey, s * s)];
   };
   return {
-    duration: tEnd + 3.6,
+    duration: tEnd + 2.5,
     audio,
     echo: false,
     draw(ctx, t) {
@@ -328,15 +359,19 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
     return { xs, ys, T };
   });
   const cyc = raw[curves.indexOf('cycloid')] ?? raw[0];
-  const scale = (p.tCyc ?? 6.5) / cyc.T[M];
+  const scale = (p.tCyc ?? 8.5) / cyc.T[M];
   raw.forEach((r) => { r.T = r.T.map((v) => v * scale); });
-  const fin = raw.map((r) => r.T[M] + 1.0);
+  const tStart = 0.22;
+  const fin = raw.map((r) => r.T[M] + tStart);
   const rank = fin.map((f, i) => fin.filter((g) => g < f).length + 0 * i);
-  const audio: AudioEvent[] = [{ t: 0.9, f: 130, voice: 'thud', v: 0.8 }];
+  const audio: AudioEvent[] = [
+    { t: 0.12, f: 196, voice: 'thud', v: 0.65 },
+    { t: 0.2, f: 392, voice: 'marimba', v: 0.58 },
+  ];
   const nt = [523.25, 440, 392, 329.63, 293.66, 261.63];
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
   fin.forEach((f, i) => audio.push({ t: f, f: nt[rank[i]] ?? 261.63, voice, v: 0.8 }));
-  const endT = Math.max(...fin) + 3;
+  const endT = Math.max(...fin) + 2.2;
   const colOf = (i: number) => pal(theme, i);
   return {
     duration: endT,
@@ -362,7 +397,7 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
       ctx.stroke();
       text(ctx, 'START', A[0], A[1] - 60, 28, theme.subInk);
       text(ctx, 'FINISH', Bp[0] + 36, Bp[1] - 118, 28, theme.subInk);
-      const ts = t - 1.0;
+      const ts = t - tStart;
       curves.forEach((_nm, i) => {
         const r = raw[i];
         const k = ts <= 0 ? 0 : Math.min(M, lastLE(r.T, ts));
@@ -380,7 +415,7 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
         ctx.arc(190, y, 15, 0, TAU);
         ctx.fill();
         text(ctx, CURVE_NAMES[curves[i]], 225, y, 36, theme.ink, { align: 'left', alpha: done ? 1 : 0.45, weight: 700 });
-        text(ctx, done ? `#${rank[i] + 1}  ${(fin[i] - 1).toFixed(2)} s` : '…', 900, y, 36, done ? theme.accentInk : theme.subInk, { align: 'right', alpha: done ? 1 : 0.4 });
+        text(ctx, done ? `#${rank[i] + 1}  ${(fin[i] - tStart).toFixed(2)} s` : 'racing…', 900, y, 36, done ? theme.accentInk : theme.subInk, { align: 'right', alpha: done ? 1 : 0.55 });
       });
     },
   };
@@ -389,11 +424,11 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
 function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scale?: number; voice?: AudioEvent['voice'] }) {
   const theme = c.theme;
   const N = p.n ?? 8;
-  const Tp = 4.0;
-  const t0 = 1.6;
+  const Tp = 3.6;
+  const t0 = 0.22;
   const rC = 140, topC = 520;
   const Lc = 600, arcCY = 680;
-  const dur = t0 + Tp * 3 + 1.2;
+  const dur = t0 + Tp * 3.5 + 1.0;
   const fr = Array.from({ length: N }, (_, i) => ((i - (N - 1) / 2) / (N / 2)) * 0.9);
   const w0 = TAU / Tp;
   const phi0 = fr.map((f) => f * 0.78);
@@ -414,14 +449,16 @@ function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scal
       om[i] += (dt / 6) * (k1 + 2 * k2 + 2 * k3 + k4);
     }
   }
-  const audio: AudioEvent[] = [];
   const sc = scaleFreqs(p.scale ?? 0, 261.63, 5);
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
-  for (let k = 0; k < 6; k++) {
+  const audio: AudioEvent[] = [
+    { t: 0.14, f: sc[0], voice, v: 0.5, pan: 0 },
+    { t: 0.08, f: 98, voice: 'pad', d: dur, v: 0.35 },
+  ];
+  for (let k = 0; k < 7; k++) {
     const t = t0 + Tp / 4 + k * (Tp / 2);
-    sc.forEach((f, j) => audio.push({ t: t + j * 0.015, f: f * (j < 3 ? 1 : 0.5), voice, v: 0.45, pan: (j - 2) / 4 }));
+    sc.forEach((f, j) => audio.push({ t: t + j * 0.015, f: f * (j < 3 ? 1 : 0.5), voice, v: 0.48, pan: (j - 2) / 4 }));
   }
-  audio.push({ t: 0.1, f: 98, voice: 'pad', d: dur, v: 0.35 });
   const cycPos = (i: number, ts: number): [number, number] => {
     const s0 = fr[i] * 4 * rC * 0.99;
     const s = s0 * Math.cos(w0 * Math.max(0, ts));
@@ -507,27 +544,27 @@ export const buildSieve: Builder = (c, p) => {
   const voice: AudioEvent['voice'] = p.voice ?? 'marimba';
   let ops = 0;
   for (let q = 2; q * q <= N; q++) if (primeList.includes(q)) ops += Math.floor((N - q * q) / q) + 1;
-  const dm = clamp(9 / ops, 0.04, 0.09);
-  let t = 1.4;
-  crossedAt[1] = 0.7;
-  audio.push({ t: 0.7, f: 200, voice: 'thud', v: 0.5 });
+  const dm = clamp(10 / ops, 0.045, 0.095);
+  let t = 0.28;
+  crossedAt[1] = 0.12;
+  audio.push({ t: 0.12, f: 200, voice: 'thud', v: 0.55 });
   let pi = 0;
   for (let q = 2; q * q <= N; q++) {
     if (comp[q]) continue;
     steps.push({ p: q, t, idx: pi });
     audio.push({ t, f: sc[pi * 2 + 5], voice: 'celesta', v: 0.85 });
-    t += 0.55;
+    t += 0.48;
     for (let m = q * q; m <= N; m += q) {
       if (!comp[m]) { comp[m] = true; crossedAt[m] = t; crossBy[m] = pi; }
       audio.push({ t, f: sc[pi * 2 + 7 + ((m / q) % 3)], voice: 'blip', v: 0.35, pan: ((m % cols) / cols - 0.5) });
       t += dm;
     }
-    t += 0.2;
+    t += 0.22;
     pi++;
   }
-  const tReveal = t + 0.4;
-  primeList.forEach((q, i) => audio.push({ t: tReveal + i * 0.075, f: sc[Math.min(39, i + 6)], voice, v: 0.7, pan: ((q % cols) / cols - 0.5) }));
-  const tEnd = tReveal + primeList.length * 0.075 + 2.4;
+  const tReveal = t + 0.35;
+  primeList.forEach((q, i) => audio.push({ t: tReveal + i * 0.07, f: sc[Math.min(39, i + 6)], voice, v: 0.72, pan: ((q % cols) / cols - 0.5) }));
+  const tEnd = tReveal + primeList.length * 0.07 + 2.0;
   const stepT = steps.map((s) => s.t);
   const cellXY = (n: number): [number, number] => [gx + ((n - 1) % cols) * cell, gy + Math.floor((n - 1) / cols) * cell];
   const uncrossedTile = theme.isLight ? 'rgba(18,18,18,0.06)' : 'rgba(255,255,255,0.08)';

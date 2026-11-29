@@ -236,10 +236,9 @@ export function evaluateChannelTrustLevel(
   }
 
   const recent20 = reviews.slice(0, 20);
-  const approvedCount = recent20.filter((r) => r.decision === 'approved').length;
-  const rejectedCount = recent20.filter((r) => r.decision === 'rejected').length;
+  const rejected20Count = recent20.filter((r) => r.decision === 'rejected').length;
 
-  if (recent20.length >= 20 && rejectedCount === 0 && profile.trust_level < 1) {
+  if (recent20.length >= 20 && rejected20Count === 0 && profile.trust_level < 1) {
     return {
       recommendedMode: 'L1',
       recommendedTrustLevel: 1,
@@ -247,7 +246,10 @@ export function evaluateChannelTrustLevel(
     };
   }
 
-  if (recent20.length >= 40 && approvedCount >= 38 && profile.trust_level === 1) {
+  const recent40 = reviews.slice(0, 40);
+  const approved40Count = recent40.filter((r) => r.decision === 'approved').length;
+
+  if (recent40.length >= 40 && approved40Count >= 38 && profile.trust_level === 1) {
     return {
       recommendedMode: 'L2',
       recommendedTrustLevel: 2,

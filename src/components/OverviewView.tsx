@@ -9,6 +9,7 @@ import {
 } from '../lib/audit-format';
 import { formatAuditEntityLabel } from '../lib/studio-display';
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock } from 'lucide-react';
+import { computeRecentStayedMedian } from '../domain/analytics';
 import type { StudioState } from '../types/ui';
 
 interface OverviewViewProps {
@@ -21,8 +22,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
   const totalViews = activeRemote.reduce((s, v) => s + v.views, 0);
   const totalSubs = activeRemote.reduce((s, v) => s + (v.subs_gained - v.subs_lost), 0);
   const subPerK = totalViews > 0 ? (totalSubs / totalViews) * 1000 : 0;
-  const sortedStayed = [...activeRemote].map((v) => v.stayed_to_watch_pct).sort((a, b) => a - b);
-  const medianStayed = sortedStayed.length ? sortedStayed[Math.floor(sortedStayed.length / 2)] : 0;
+  const medianStayed = computeRecentStayedMedian(state.remote_videos, 30);
   const breakouts = activeRemote.filter((v) => v.performance_tier === 'breakout').length;
   const legacyCount = state.remote_videos.filter((v) => v.is_legacy && v.privacy === 'public').length;
 

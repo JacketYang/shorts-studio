@@ -67,7 +67,7 @@ export const buildSpiro: Builder = (c, p) => {
     ];
     for (let i = 0; i <= M; i++) { const [x, y] = pt((i / M) * tEnd); xs.push(x); ys.push(y); }
     const sub = Math.max(1, Math.ceil(30 / lobes));
-    for (let j = 0; j < lobes * sub; j++) evT.push(0.5 + (j / (lobes * sub)) * (dur - 0.5));
+    for (let j = 0; j < lobes * sub; j++) evT.push(0.08 + (j / (lobes * sub)) * (dur - 0.12));
     label = `${lobes} petals`;
     deco = (ctx, u) => {
       const t = u * tEnd;
@@ -102,7 +102,7 @@ export const buildSpiro: Builder = (c, p) => {
     const pt = (th: number): [number, number] => { const rho = Math.cos(k * th); return [CX + 430 * rho * Math.cos(th), CY + 430 * rho * Math.sin(th)]; };
     for (let i = 0; i <= M; i++) { const [x, y] = pt((i / M) * thEnd); xs.push(x); ys.push(y); }
     const sub = Math.max(1, Math.ceil(30 / petals));
-    for (let j = 0; j < petals * sub; j++) evT.push(0.5 + (j / (petals * sub)) * (dur - 0.5));
+    for (let j = 0; j < petals * sub; j++) evT.push(0.08 + (j / (petals * sub)) * (dur - 0.12));
     label = `${petals} petals`;
     deco = (ctx, u) => {
       const [px, py] = pt(u * thEnd);
@@ -119,12 +119,19 @@ export const buildSpiro: Builder = (c, p) => {
     };
   }
   const voice: AudioEvent['voice'] = p.voice ?? 'kalimba';
-  const audio = [...musicEvents(evT, voice, 261.63, p.scale ?? 0), { t: 0.1, f: 98, voice: 'pad', d: dur + 2, v: 0.42 } as AudioEvent];
+  const finSc = scaleFreqs(p.scale ?? 0, 261.63, 8);
+  const audio = [
+    ...musicEvents(evT, voice, 261.63, p.scale ?? 0),
+    { t: 0.08, f: 98, voice: 'pad', d: dur + 1.5, v: 0.42 } as AudioEvent,
+    { t: dur, f: finSc[0] * 2, voice: 'celesta', v: 0.55 } as AudioEvent,
+    { t: dur + 0.04, f: finSc[2] * 2, voice: 'celesta', v: 0.52 } as AudioEvent,
+    { t: dur + 0.08, f: finSc[4] * 2, voice: 'celesta', v: 0.52 } as AudioEvent,
+  ];
   return {
-    duration: dur + 2.8,
+    duration: dur + 1.8,
     audio,
     draw(ctx, t) {
-      const u = clamp(t / dur, 0, 1);
+      const u = clamp(0.025 + 0.975 * (t / dur), 0, 1);
       const M = xs.length - 1;
       const upto = Math.floor(u * M);
       if (!theme.isLight) {
@@ -134,7 +141,7 @@ export const buildSpiro: Builder = (c, p) => {
       }
       strokePath(ctx, theme, xs, ys, upto, t * 14, 320, theme.isLight ? 8 : 10, 36);
       deco(ctx, u);
-      if (u >= 1) text(ctx, label.toUpperCase(), 540, 1560, 86, theme.ink, { alpha: clamp((t - dur) / 0.6, 0, 1) });
+      if (u >= 1) text(ctx, label.toUpperCase(), 540, 1560, 86, theme.ink, { alpha: clamp((t - dur) / 0.5, 0, 1) });
       else text(ctx, mode === 'hypo' ? `R = ${p.R}   r = ${p.r}` : `r = cos(${p.n}/${p.dn} · θ)`, 540, 1560, 52, theme.accentInk);
     },
   };
@@ -240,16 +247,21 @@ export const buildEpicycle: Builder = (c, p) => {
   };
   for (let s = 0; s <= S; s++) { const [x, y] = at(s / S); xs.push(x); ys.push(y); }
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
-  const audio = ambient(c.rng, dur + 2, 2.4, 261.63, voice, p.scale ?? 2);
+  const finSc = scaleFreqs(p.scale ?? 2, 261.63, 6);
+  const audio = [
+    ...ambient(c.rng, dur + 1.5, 2.4, 261.63, voice, p.scale ?? 2),
+    { t: dur, f: finSc[0] * 2, voice: 'celesta', v: 0.52 } as AudioEvent,
+    { t: dur + 0.04, f: finSc[2] * 2, voice: 'celesta', v: 0.48 } as AudioEvent,
+  ];
   return {
-    duration: dur + 3,
+    duration: dur + 2.0,
     audio,
     draw(ctx, t) {
-      const u = clamp(t / dur, 0, 1);
+      const u = clamp(0.02 + 0.98 * (t / dur), 0, 1);
       const upto = Math.floor(u * S);
       const hue = (p.hue ?? 330) as number;
       if (u >= 1) {
-        ctx.globalAlpha = clamp((t - dur) / 1.2, 0, 1) * (theme.isLight ? 0.16 : 0.24);
+        ctx.globalAlpha = clamp((t - dur) / 1.0, 0, 1) * (theme.isLight ? 0.16 : 0.24);
         ctx.fillStyle = theme.accent[0];
         ctx.beginPath();
         xs.forEach((x, i) => (i ? ctx.lineTo(x, ys[i]) : ctx.moveTo(x, ys[i])));
@@ -357,12 +369,12 @@ export const buildPhyllo: Builder = (c, p) => {
   }
   const usePal = theme.style === 'paper' || theme.style === 'bauhaus';
   return {
-    duration: dur + 2.5,
+    duration: dur + 1.6,
     audio,
     draw(ctx, t) {
       const u = clamp(t / dur, 0, 1);
       const alpha = mode === 'grow' ? GOLD : a0 + (a1 - a0) * u;
-      const nVis = mode === 'grow' ? Math.max(1, Math.floor(N * u)) : N;
+      const nVis = mode === 'grow' ? Math.max(28, Math.floor(28 + (N - 28) * u)) : N;
       const ar = (alpha * Math.PI) / 180;
       for (let n = 1; n <= nVis; n++) {
         const r = cr * Math.sqrt(n);

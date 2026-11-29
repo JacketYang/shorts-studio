@@ -9,7 +9,10 @@ import type {
   WorkbenchRecipeMeta,
 } from '../domain/types.ts';
 import type { VideoSpec as WorkbenchSpec } from './engine/types.ts';
+import { SONGS } from './catalog/songs.ts';
+import { clampTempoScale } from './engine/presets.ts';
 import { THEMES } from './engine/util.ts';
+import { buildScene } from './scenes/index.ts';
 
 export interface WorkbenchEnqueueItem {
   id: string;
@@ -133,7 +136,7 @@ function extractRule(item: WorkbenchEnqueueItem): string {
   const p = asObj(item.params);
   switch (item.engine) {
     case 'hop':
-      return p.rounds ? `speedup-${p.rounds}r-t${p.target ?? 32}` : `hop-${String(p.layout ?? 'flat')}`;
+      return p.rounds ? `speedup-${p.rounds}r-t${p.target ?? 23}` : `hop-${String(p.layout ?? 'flat')}`;
     case 'rain':
       return `rain-t${p.transpose ?? 0}`;
     case 'ring':
@@ -147,7 +150,7 @@ function extractRule(item: WorkbenchEnqueueItem): string {
     case 'pendwave':
       return `n${p.n ?? 20}-T${p.T ?? 22}-K${p.K ?? 15}-${String(p.view ?? 'rails')}`;
     case 'orbits':
-      return `n${p.n ?? 14}-T${p.T ?? 30}-K${p.K ?? 3}-${p.connect ? 'link' : 'free'}`;
+      return `n${p.n ?? 14}-T${p.T ?? 22}-K${p.K ?? 3}-${p.connect ? 'link' : 'free'}`;
     case 'pi':
       return `digits-${p.digits ?? 2}`;
     case 'spiro':
@@ -191,7 +194,7 @@ function inferHookStyle(item: WorkbenchEnqueueItem): HookStyle {
   if (item.engine === 'pendwave' || item.engine === 'orbits' || /\bt\s*=|\d+s\b|seconds/.test(text)) {
     return 'countdown';
   }
-  if (item.engine === 'multiply' || /speedup|acceleration|compress|climb|cascade|4×/.test(text)) {
+  if (item.engine === 'multiply' || (item.engine === 'hop' && Boolean(asObj(item.params).rounds)) || /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×/.test(text)) {
     return 'escalation';
   }
   if (item.engine === 'race' || item.engine === 'pi' || /beats|wins|zero|errors|tie/.test(text)) {
@@ -220,10 +223,13 @@ function buildFirstComment(item: WorkbenchEnqueueItem): string {
   switch (item.engine) {
     case 'hop':
       if (p.rounds) {
+        const rounds = Math.max(2, Number(p.rounds) || 3);
+        const prevRound = Math.max(1, rounds - 1);
+        const roundList = Array.from({ length: rounds }, (_, idx) => idx + 1).join(', ');
         return pickBySeed([
-          `Did your brain keep up on Round 4 of ${songName ?? 'this tune'}, or did Round 3 break you?`,
-          `Which round sounded the cleanest on ${voice} — Round 1, 2, 3, or 4?`,
-          `If we add a Round 5 at 2× speed for ${songName ?? 'this melody'}, what piece should go next?`,
+          `Did your brain keep up on Round ${rounds} of ${songName ?? 'this tune'}, or did Round ${prevRound} break you?`,
+          `Which round sounded the cleanest on ${voice} — Round ${roundList}?`,
+          `If we add a Round ${rounds + 1} at 2× speed for ${songName ?? 'this melody'}, what piece should go next?`,
         ]);
       }
       return pickBySeed([
@@ -405,6 +411,11 @@ export function workbenchItemToStudioSpec(
       params: {
         workbench_engine: item.engine,
         workbench_params: item.params,
+        workbench_theme: item.theme,
+        workbench_category: item.category,
+        workbench_cat_label: item.catLabel,
+        workbench_hook: cleanHook,
+        workbench_filename: item.filename,
       },
     },
     timeline: [
@@ -561,17 +572,390 @@ export function extractWorkbenchMetaFromSpec(spec: VideoSpec): WorkbenchRecipeMe
   const params = spec.scene.params as Record<string, unknown> | undefined;
   const engine = typeof params?.workbench_engine === 'string' ? params.workbench_engine : null;
   if (!engine) return null;
+  const rawTheme = typeof params?.workbench_theme === 'number' && Number.isFinite(params.workbench_theme)
+    ? Math.trunc(params.workbench_theme)
+    : 0;
+  const rawCategory = typeof params?.workbench_category === 'string' && params.workbench_category.trim()
+    ? params.workbench_category.trim()
+    : (spec.axes.arena || 'music');
+  const rawCatLabel = typeof params?.workbench_cat_label === 'string' && params.workbench_cat_label.trim()
+    ? params.workbench_cat_label.trim()
+    : (WORKBENCH_ENGINE_LABELS[engine] ?? engine);
+  const rawHook = typeof params?.workbench_hook === 'string' && params.workbench_hook.trim()
+    ? params.workbench_hook.trim()
+    : (spec.concept.hook_line || spec.publish.title);
+  const rawFilename = typeof params?.workbench_filename === 'string' && params.workbench_filename.trim()
+    ? params.workbench_filename.trim()
+    : spec.spec_key;
   return {
     id: spec.spec_key,
     base_id: spec.spec_key,
     engine,
     params: params?.workbench_params ?? {},
     seed: spec.scene.seed,
-    theme: 0,
-    category: spec.axes.arena || 'music',
-    cat_label: WORKBENCH_ENGINE_LABELS[engine] ?? engine,
-    hook: spec.concept.hook_line || spec.publish.title,
-    filename: spec.spec_key,
+    theme: ((rawTheme % THEMES.length) + THEMES.length) % THEMES.length,
+    category: rawCategory,
+    cat_label: rawCatLabel,
+    hook: rawHook,
+    filename: rawFilename,
     duration_sec: spec.format.duration_sec,
+  };
+}
+
+const HIGH_IMPACT_ENGINES = new Set([
+  'hop',
+  'rain',
+  'ring',
+  'multiply',
+  'pendwave',
+  'orbits',
+  'plinko',
+  'sorting',
+  'spiro',
+  'epicycle',
+  'dpend',
+  'lorenz',
+  'pi',
+  'race',
+]);
+
+const HIGH_ENERGY_SONGS = [
+  'mountain',
+  'turkish',
+  'carol',
+  'beethoven5',
+  'canon',
+  'elise',
+  'prelude',
+  'ode',
+  'nachtmusik',
+  'saints',
+] as const;
+
+const PUNCHY_VOICES = ['marimba', 'celesta', 'kalimba', 'bell', 'pizzicato', 'rhodes', 'pluck'] as const;
+// Prioritize vivid dark themes (Warm Obsidian, Blueprint, Phosphor Scope, Velvet) + punchy Bauhaus/Paper
+const HIGH_IMPACT_THEMES = [4, 1, 3, 7, 2, 0] as const;
+
+function resolveWorkbenchSongId(musicPiece: string, songChoice: unknown, seed: number, step: number): string {
+  if (typeof songChoice === 'string' && songChoice.trim()) {
+    const clean = songChoice.trim().toLowerCase();
+    const direct = SONGS.find((s) => s.id === clean || s.name.toLowerCase() === clean);
+    if (direct) return direct.id;
+  }
+  const lower = musicPiece.toLowerCase();
+  const byToken =
+    SONGS.find((s) => lower.includes(s.id)) ??
+    (lower.includes('canon') ? SONGS.find((s) => s.id === 'canon') : undefined) ??
+    (lower.includes('ode') ? SONGS.find((s) => s.id === 'ode') : undefined) ??
+    (lower.includes('elise') ? SONGS.find((s) => s.id === 'elise') : undefined) ??
+    (lower.includes('mountain') ? SONGS.find((s) => s.id === 'mountain') : undefined) ??
+    (lower.includes('turkish') ? SONGS.find((s) => s.id === 'turkish') : undefined) ??
+    (lower.includes('carol') ? SONGS.find((s) => s.id === 'carol') : undefined) ??
+    (lower.includes('beethoven') ? SONGS.find((s) => s.id === 'beethoven5') : undefined);
+  if (byToken) return byToken.id;
+  return HIGH_ENERGY_SONGS[(Math.abs(seed) + step) % HIGH_ENERGY_SONGS.length];
+}
+
+export interface WorkbenchDraftBinding {
+  engine: string;
+  params: Record<string, unknown>;
+  themeIndex: number;
+  category: string;
+  catLabel: string;
+  paletteFamily: 'neon' | 'pastel' | 'mono' | 'warm' | 'cool';
+  paletteColors: string[];
+  bgColors: [string, string];
+  instrument: string;
+  tempoBpm: number;
+  durationSec: number;
+  melodyRefId: string;
+}
+
+export function buildWorkbenchBindingForDraft(opts: {
+  mechanic: string;
+  arena: string;
+  rule: string;
+  musicPiece: string;
+  durationSec: number;
+  seed: number;
+  step: number;
+  hookLine: string;
+  title: string;
+  specKey: string;
+  engineChoice?: unknown;
+  songChoice?: unknown;
+  voiceChoice?: unknown;
+  tempoScaleChoice?: unknown;
+  themeIndexChoice?: unknown;
+}): WorkbenchDraftBinding {
+  const step = Math.max(0, opts.step);
+  const sIdx = Math.abs(opts.seed + step);
+
+  // 1. Engine selection: honor valid AI choice, else vary dynamically by mechanic/arena/rule/step
+  const rawEngine = typeof opts.engineChoice === 'string' ? opts.engineChoice.trim().toLowerCase() : '';
+  let engine = HIGH_IMPACT_ENGINES.has(rawEngine) ? rawEngine : '';
+  if (!engine) {
+    if (opts.mechanic === 'pendulum-wave') {
+      engine = 'pendwave';
+    } else if (opts.mechanic === 'orbit-sync') {
+      engine = 'orbits';
+    } else if (opts.mechanic === 'ball-sort') {
+      engine = step % 2 === 1 ? 'sorting' : 'plinko';
+    } else {
+      const r = `${opts.arena} ${opts.rule}`.toLowerCase();
+      if (/split|multiply|grow|swarm/.test(r)) {
+        engine = step % 3 === 1 ? 'rain' : 'multiply';
+      } else if (/speed|accel|ramp|climb/.test(r)) {
+        engine = 'hop';
+      } else if (/circle|polygon|star|ring/.test(r)) {
+        engine = step % 2 === 0 ? 'ring' : 'multiply';
+      } else {
+        const cycle = ['multiply', 'rain', 'hop', 'ring'] as const;
+        engine = cycle[step % cycle.length];
+      }
+    }
+  }
+
+  // 2. Song, voice, tempo, theme
+  const songId = resolveWorkbenchSongId(opts.musicPiece, opts.songChoice, opts.seed, step);
+  const rawVoice = typeof opts.voiceChoice === 'string' ? opts.voiceChoice.trim().toLowerCase() : '';
+  const voice = (PUNCHY_VOICES as readonly string[]).includes(rawVoice)
+    ? rawVoice
+    : PUNCHY_VOICES[sIdx % PUNCHY_VOICES.length];
+
+  const defaultTempo = ['pendwave', 'orbits', 'dpend', 'lorenz'].includes(engine)
+    ? 1.08 + (step % 3) * 0.06
+    : 1.16 + (step % 3) * 0.08;
+  const tempoScale = clampTempoScale(
+    typeof opts.tempoScaleChoice === 'number' && Number.isFinite(opts.tempoScaleChoice)
+      ? Math.max(0.9, Math.min(1.65, opts.tempoScaleChoice))
+      : defaultTempo
+  );
+
+  const rawThemeIdx =
+    typeof opts.themeIndexChoice === 'number' && Number.isFinite(opts.themeIndexChoice)
+      ? Math.trunc(opts.themeIndexChoice)
+      : HIGH_IMPACT_THEMES[sIdx % HIGH_IMPACT_THEMES.length];
+  const themeIndex = ((rawThemeIdx % THEMES.length) + THEMES.length) % THEMES.length;
+  const th = THEMES[themeIndex];
+  const transpose = step % 3 === 1 ? 2 : step % 3 === 2 ? -2 : 0;
+  const scaleIdx = (sIdx * 3) % 8;
+
+  // 3. Build rich Workbench engine parameters
+  let wbParams: Record<string, unknown>;
+  let category = 'music';
+  switch (engine) {
+    case 'hop':
+      wbParams = {
+        song: songId,
+        rounds: 3,
+        speedup: 0.74,
+        target: 23,
+        layout: (['stairs', 'arc', 'wave'] as const)[step % 3],
+        voice,
+        tempoScale,
+        echo: true,
+        transpose,
+      };
+      break;
+    case 'rain':
+      wbParams = {
+        song: songId,
+        target: 21.5,
+        fall: 0.66,
+        voice,
+        tempoScale,
+        echo: true,
+        transpose,
+      };
+      break;
+    case 'ring':
+      wbParams = {
+        song: songId,
+        target: 21.5,
+        k: [3, 4, 5, 7][step % 4],
+        m: [7, 9, 11, 12][step % 4],
+        drift: 0.015,
+        voice,
+        tempoScale,
+        echo: true,
+        transpose,
+      };
+      break;
+    case 'multiply':
+      wbParams = {
+        song: songId,
+        duration: 22,
+        cap: 72,
+        gravity: step % 2 === 0 ? 480 : 0,
+        speed: 700,
+        ballR: 18,
+        voice,
+        tempoScale,
+        echo: true,
+        transpose,
+      };
+      break;
+    case 'pendwave':
+      category = 'phys';
+      wbParams = {
+        n: 16 + (step % 3) * 4,
+        T: 20,
+        K: 14,
+        view: step % 2 === 0 ? 'wave' : 'rails',
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'orbits':
+      category = 'phys';
+      wbParams = {
+        n: 12 + (step % 3) * 2,
+        T: 20,
+        K: 3,
+        connect: true,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'plinko':
+      category = 'sort';
+      wbParams = {
+        balls: 18 + (step % 3) * 4,
+        bins: 4,
+        gap: 0.42,
+        rows: 7,
+        pegLayout: (['stagger', 'diamond', 'funnel', 'grid'] as const)[step % 4],
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'sorting':
+      category = 'algo';
+      wbParams = {
+        algo: (['quick', 'merge', 'heap', 'radix', 'shell'] as const)[step % 5],
+        view: step % 2 === 0 ? 'bars' : 'dots',
+        n: 64,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'spiro':
+      category = 'math';
+      wbParams = {
+        mode: 'hypo',
+        R: 7 + (step % 4),
+        r: 2 + (step % 3),
+        d: 0.85,
+        dur: 21,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'epicycle':
+      category = 'math';
+      wbParams = {
+        shape: (['heart', 'star', 'butterfly', 'clover'] as const)[step % 4],
+        terms: 70,
+        dur: 21,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'dpend':
+      category = 'phys';
+      wbParams = {
+        n: 40,
+        mode: step % 2 === 0 ? 'lines' : 'tips',
+        dur: 21,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'lorenz':
+      category = 'math';
+      wbParams = {
+        n: 12,
+        dur: 21,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'pi':
+      category = 'math';
+      wbParams = { digits: 2, voice: 'click', tempoScale: 1.05, echo: true };
+      break;
+    case 'race':
+      category = 'phys';
+      wbParams = { mode: 'brachi', n: 5, scale: scaleIdx, voice, tempoScale, echo: true };
+      break;
+    default:
+      wbParams = {
+        song: songId,
+        duration: 22,
+        cap: 72,
+        gravity: 480,
+        speed: 700,
+        ballR: 18,
+        voice,
+        tempoScale,
+        echo: true,
+        transpose,
+      };
+      break;
+  }
+
+  let effectiveDuration = Math.min(34, Math.max(12, Math.round(opts.durationSec) || 21));
+  try {
+    const built = buildScene({
+      id: opts.specKey,
+      engine,
+      params: wbParams,
+      seed: opts.seed,
+      theme: themeIndex,
+      category,
+      catLabel: WORKBENCH_ENGINE_LABELS[engine] ?? engine,
+      title: opts.title,
+      hook: opts.hookLine,
+      description: opts.title,
+      tags: [],
+      filename: opts.specKey,
+    });
+    effectiveDuration = Math.min(34, Math.max(12, Math.round(built.duration)));
+  } catch {
+    // Keep safe duration fallback
+  }
+
+  const melodyRefId = CANONICAL_SONG_ID[songId] ?? opts.musicPiece;
+
+  return {
+    engine,
+    params: wbParams,
+    themeIndex,
+    category,
+    catLabel: WORKBENCH_ENGINE_LABELS[engine] ?? engine,
+    paletteFamily: resolvePaletteFamily(themeIndex),
+    paletteColors: th.accent.slice(0, 4),
+    bgColors: th.bg,
+    instrument: voice,
+    tempoBpm: Math.max(60, Math.min(220, Math.round(112 * tempoScale))),
+    durationSec: effectiveDuration,
+    melodyRefId,
   };
 }

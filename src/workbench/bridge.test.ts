@@ -207,3 +207,24 @@ test('refactored catalog avoids academic jargon in titles/hooks and generates va
 
   assert.ok(comments.size >= 10, `Expected >= 10 distinct first_comment prompts across engines, got ${comments.size}`);
 });
+
+test('accel recipes maintain consistent 3-round counts across detail, hook_style, rule, and first_comment', () => {
+  const recipes = buildCatalog().filter((r) => r.id.startsWith('accel-'));
+  assert.ok(recipes.length > 0, 'Expected accel-* recipes in catalog');
+
+  for (const r of recipes) {
+    const spec = r.spec(0);
+    assert.equal(spec.description.includes('all four accelerating cycles'), false, `${r.id} still says all four`);
+    const scene = buildScene(spec);
+    for (let v = 0; v < 3; v++) {
+      const studio = workbenchItemToStudioSpec(
+        toWorkbenchEnqueueItem({ ...spec, seed: spec.seed + v }, scene.duration),
+        'physics-music'
+      );
+      assert.equal(studio.axes.hook_style, 'escalation', `${r.id} should infer escalation hook_style`);
+      assert.equal(studio.axes.rule, 'speedup-3r-t23', `${r.id} should emit speedup-3r-t23 rule`);
+      const fc = studio.publish.first_comment ?? '';
+      assert.equal(/Round 5|1, 2, 3, or 4/.test(fc), false, `${r.id} leaked outdated round count: ${fc}`);
+    }
+  }
+});

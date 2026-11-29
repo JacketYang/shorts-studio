@@ -314,7 +314,7 @@ function musicRecipes(): Recipe[] {
             'Starts calm and clear, then compresses into a rapid-fire blur by round {n}.',
           ],
           detail:
-            'Geometric time scaling preserves relative rhythmic ratios across all four accelerating cycles.',
+            'Geometric time scaling preserves relative rhythmic ratios across all three accelerating cycles.',
           extra: mel,
           tags: [...tagsM, 'tempo', 'acceleration'],
           hash: '#tempocompression #rhythm #kineticmusic',

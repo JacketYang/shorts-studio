@@ -44,7 +44,7 @@ type NavTab =
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: '总览', icon: LayoutDashboard },
-  { id: 'workbench', label: '视频工坊 (215+)', icon: Film },
+  { id: 'workbench', label: '视频工坊 (215)', icon: Film },
   { id: 'library', label: '创意库与导入', icon: FolderKanban },
   { id: 'studio', label: '制作与渲染', icon: Clapperboard },
   { id: 'review', label: '审核队列', icon: CheckSquare },

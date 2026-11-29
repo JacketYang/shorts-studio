@@ -139,8 +139,73 @@ test('findL1AutoApproveCandidates picks specs waiting >= 8h in L1', () => {
   assert.equal(candidates.length, 1);
 });
 
-import { classifySeriesTag, parseStudioCsv } from './analytics';
+import { classifySeriesTag, computeRecentStayedMedian, median, parseStudioCsv } from './analytics';
 import { sampleNovelCombos } from './novelty';
+
+test('evaluateChannelTrustLevel promotes L1->L2 after 40 reviews with >=38 approvals', () => {
+  const makeReview = (idx: number, decision: 'approved' | 'rejected'): ReviewRecord => ({
+    id: `r-${idx}`,
+    channel_id: 'ch-1',
+    render_id: `rnd-${idx}`,
+    spec_id: `s-${idx}`,
+    mode: 'L1',
+    decision,
+    reason_tags: [],
+    note: '',
+    decided_by: 'op',
+    decided_at: '2026-11-12T00:00:00Z',
+  });
+
+  const l1Profile: ChannelProfile = { ...BASE_PROFILE, review_mode: 'L1', trust_level: 1 };
+  const reviews40Pass = Array.from({ length: 40 }, (_, i) => makeReview(i, i < 38 ? 'approved' : 'rejected'));
+  const promotedL2 = evaluateChannelTrustLevel(l1Profile, reviews40Pass, []);
+  assert.equal(promotedL2.recommendedMode, 'L2');
+  assert.equal(promotedL2.recommendedTrustLevel, 2);
+
+  const reviews40Fail = Array.from({ length: 40 }, (_, i) => makeReview(i, i < 37 ? 'approved' : 'rejected'));
+  const keptL1 = evaluateChannelTrustLevel(l1Profile, reviews40Fail, []);
+  assert.equal(keptL1.recommendedMode, 'L1');
+  assert.equal(keptL1.recommendedTrustLevel, 1);
+});
+
+test('median and computeRecentStayedMedian average even-length middle values and honor recent-30 non-legacy window', () => {
+  assert.equal(median([40, 50]), 45);
+  assert.equal(median([10, 30, 50]), 30);
+
+  const mkVideo = (id: string, day: number, stayed: number, opts?: { legacy?: boolean; views?: number }): RemoteVideo => ({
+    id,
+    channel_id: 'ch-1',
+    yt_video_id: id,
+    title: id,
+    published_at: `2026-11-${String(day).padStart(2, '0')}T00:00:00Z`,
+    privacy: 'public',
+    duration_sec: 22,
+    is_legacy: opts?.legacy ?? false,
+    series_tag: 'melody-bounce',
+    views: opts?.views ?? 1000,
+    engaged_views: 500,
+    avg_view_pct: 85,
+    avg_view_sec: 19,
+    stayed_to_watch_pct: stayed,
+    stayed_is_estimated: false,
+    likes: 20,
+    comments: 2,
+    shares: 1,
+    subs_gained: 3,
+    subs_lost: 0,
+    watch_hours: 5,
+    last_synced: '2026-11-28T00:00:00Z',
+  });
+
+  // 30 recent videos with stayed 50%, plus older outlier at 10% and zero-view/legacy rows
+  const videos: RemoteVideo[] = [
+    mkVideo('old-low', 1, 10),
+    mkVideo('legacy-low', 28, 5, { legacy: true }),
+    mkVideo('zero-views', 29, 0, { views: 0 }),
+    ...Array.from({ length: 30 }, (_, idx) => mkVideo(`r-${idx}`, 2 + (idx % 25), idx % 2 === 0 ? 48 : 52)),
+  ];
+  assert.equal(computeRecentStayedMedian(videos, 30), 50);
+});
 
 test('parseStudioCsv accurately parses Chinese Studio headers, HH:MM:SS duration, and views vs engaged views', () => {
   const csv = [
