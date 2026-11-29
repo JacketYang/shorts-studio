@@ -1,13 +1,13 @@
-import type { Builder, Scene, VideoSpec } from '../engine/types';
-import { clampTempoScale, MELODY_ENGINES } from '../engine/presets';
-import { THEMES, mulberry32 } from '../engine/util';
-import { songById } from '../catalog/songs';
-import { buildHop, buildMultiply, buildRain, buildRing } from './melody';
-import { buildPlinko } from './sort';
-import { buildSorting } from './sorting';
-import { buildOrbits, buildPendWave, buildPi } from './analytic1';
-import { buildEpicycle, buildLissa, buildPhyllo, buildSpiro, buildTimes } from './analytic2';
-import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './sim';
+import type { Builder, Scene, VideoSpec } from '../engine/types.ts';
+import { clampTempoScale, MELODY_ENGINES } from '../engine/presets.ts';
+import { THEMES, mulberry32 } from '../engine/util.ts';
+import { songById } from '../catalog/songs.ts';
+import { buildHop, buildMultiply, buildRain, buildRing } from './melody.ts';
+import { buildPlinko } from './sort.ts';
+import { buildSorting } from './sorting.ts';
+import { buildOrbits, buildPendWave, buildPi } from './analytic1.ts';
+import { buildEpicycle, buildLissa, buildPhyllo, buildSpiro, buildTimes } from './analytic2.ts';
+import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './sim.ts';
 
 export const BUILDERS: Record<string, Builder> = {
   hop: buildHop,

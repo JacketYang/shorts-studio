@@ -1,6 +1,6 @@
-import { FONT, clamp } from './util';
-import type { Ctx, Scene, Theme } from './types';
-import { H, W } from './types';
+import { FONT, clamp } from './util.ts';
+import type { Ctx, Scene, Theme } from './types.ts';
+import { H, W } from './types.ts';
 
 function wrap(ctx: Ctx, s: string, maxW: number): string[] {
   const words = s.split(' ');

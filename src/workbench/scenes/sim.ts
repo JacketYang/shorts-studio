@@ -1,5 +1,5 @@
-import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types';
-import { TAU, ambient, ball, clamp, halo, hsl, lastLE, lerp, pal, rrect, scaleFreqs, seriesColor, text } from '../engine/util';
+import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
+import { TAU, ambient, ball, clamp, halo, hsl, lastLE, lerp, pal, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
 const CX = 540;
 

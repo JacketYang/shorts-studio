@@ -8,10 +8,10 @@ import {
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
 } from 'mediabunny';
-import { drawFrame } from './frame';
-import { makeAudioBuffer, SR } from './audio';
-import type { Scene, Theme } from './types';
-import { H, W } from './types';
+import { drawFrame } from './frame.ts';
+import { makeAudioBuffer, SR } from './audio.ts';
+import type { Scene, Theme } from './types.ts';
+import { H, W } from './types.ts';
 
 export interface RenderOpts {
   width: number;

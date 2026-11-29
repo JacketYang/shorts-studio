@@ -1,5 +1,5 @@
-import type { AudioEvent, Builder } from '../engine/types';
-import { TAU, ball, clamp, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util';
+import type { AudioEvent, Builder } from '../engine/types.ts';
+import { TAU, ball, clamp, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
 /* ---------- Pendulum wave ---------- */
 export const buildPendWave: Builder = (c, p) => {

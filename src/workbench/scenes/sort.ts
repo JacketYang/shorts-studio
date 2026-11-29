@@ -1,5 +1,5 @@
-import type { AudioEvent, BuildCtx, Builder, Scene } from '../engine/types';
-import { TAU, ball, clamp, halo, lastLE, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util';
+import type { AudioEvent, BuildCtx, Builder, Scene } from '../engine/types.ts';
+import { TAU, ball, clamp, halo, lastLE, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
 
 type PegLayout = 'grid' | 'stagger' | 'funnel' | 'diamond';
 

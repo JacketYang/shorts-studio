@@ -1,5 +1,5 @@
-import type { AudioEvent } from './types';
-import { clamp } from './util';
+import type { AudioEvent } from './types.ts';
+import { clamp } from './util.ts';
 
 export const SR = 44100;
 

@@ -1,7 +1,7 @@
-import { drawFrame } from './frame';
-import { makeAudioBuffer } from './audio';
-import type { Scene, Theme } from './types';
-import { H, W } from './types';
+import { drawFrame } from './frame.ts';
+import { makeAudioBuffer } from './audio.ts';
+import type { Scene, Theme } from './types.ts';
+import { H, W } from './types.ts';
 
 export interface PreviewHandle {
   stop: () => void;

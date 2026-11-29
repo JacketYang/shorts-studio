@@ -1,5 +1,5 @@
-import type { AudioEvent, Builder } from '../engine/types';
-import { TAU, clamp, hsl, pal, scaleFreqs, text } from '../engine/util';
+import type { AudioEvent, Builder } from '../engine/types.ts';
+import { TAU, clamp, hsl, pal, scaleFreqs, text } from '../engine/util.ts';
 
 type Op = [number, number, number];
 

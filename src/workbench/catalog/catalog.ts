@@ -1,6 +1,6 @@
-import type { VideoSpec, Voice } from '../engine/types';
-import { SONGS } from './songs';
-import { ALGOS } from '../scenes/sorting';
+import type { VideoSpec, Voice } from '../engine/types.ts';
+import { SONGS } from './songs.ts';
+import { ALGOS } from '../scenes/sorting.ts';
 
 export interface Recipe {
   id: string;

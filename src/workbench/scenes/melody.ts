@@ -1,7 +1,7 @@
-import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types';
-import { planNotes } from '../engine/music';
-import type { Plan } from '../engine/music';
-import { TAU, ball, clamp, easeOut, halo, hash, hsl, lastLE, lerp, pal, rrect, text } from '../engine/util';
+import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
+import { planNotes } from '../engine/music.ts';
+import type { Plan } from '../engine/music.ts';
+import { TAU, ball, clamp, easeOut, halo, hash, hsl, lastLE, lerp, pal, rrect, text } from '../engine/util.ts';
 
 function ranks(plan: Plan) {
   const fs = [...new Set(plan.notes.map((n) => Math.round(n.f * 100)))].sort((a, b) => a - b);

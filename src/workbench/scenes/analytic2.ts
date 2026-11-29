@@ -1,5 +1,5 @@
-import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types';
-import { TAU, ambient, ball, clamp, halo, hsl, pal, scaleFreqs, text } from '../engine/util';
+import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
+import { TAU, ambient, ball, clamp, halo, hsl, pal, scaleFreqs, text } from '../engine/util.ts';
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
 const CX = 540, CY = 880;
