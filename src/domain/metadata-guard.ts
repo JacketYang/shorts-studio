@@ -27,6 +27,7 @@ export interface MetadataInput {
   description: string;
   tags: string[];
   recentTitles?: string[];
+  recentDescriptions?: string[];
   forbiddenTopics?: string[];
 }
 
@@ -60,10 +61,10 @@ Goal: Rewrite the video's title, on-screen hook, description, and tags so each u
 
 Strict Rules:
 1. Title (<= 65 chars ideal, hard max 95 chars): NO #hashtags in the title, max 1 emoji, NEVER copy or share the first 3 words with any title in "recent_openers_to_avoid". Include a concrete number, contrast, or musical/physics payoff when accurate.
-2. Hook (<= 6 words, <= 45 chars): Short, punchy on-screen text for the top safe zone. Grounded in real mechanics or timing — zero generic bait.
-3. Description: 2-3 crisp lines (governing equation/mechanism + acoustic note + one thoughtful viewer question), a short synthesis note, and ONLY 3-4 relevant #hashtags at the very bottom (never #shorts/#oddlysatisfying spam).
+2. Hook (<= 6 words, <= 45 chars): Short, punchy on-screen text for the top safe zone. Grounded in real mechanics or timing — zero generic bait. Target pacing 22-30s.
+3. Description: 2-3 crisp lines (governing mechanism/numbers + stereo acoustic note + one thoughtful viewer question + "Simulated with custom code, no real footage."), and ONLY 3-4 relevant #hashtags at the very bottom (never #shorts/#oddlysatisfying spam).
 4. Tags: 8-14 focused lowercase search tags, combined length <= 400 chars.
-5. Policy & Safety: Zero AI-slop cliches ("Wait for it", "Watch until the end", "Like & subscribe", "90% pick wrong", "oddly satisfying", "mind blown"), zero fake promises ("100% impossible", "free money", "sub4sub", "watch before deleted"), zero copyrighted pop-song claims, zero forbidden channel topics.
+5. Policy & Safety: Zero AI-slop cliches ("Wait for it", "Watch until the end", "Like & subscribe", "90% pick wrong", unverified "X% fail/wrong" claims, "oddly satisfying", "mind blown"), zero fake promises ("100% impossible", "free money", "sub4sub", "watch before deleted"), zero copyrighted pop-song claims, zero forbidden channel topics.
 6. Output strictly valid JSON matching the schema.`;
 
 const SPAM_PATTERNS: Array<{ re: RegExp; label: string }> = [
@@ -83,6 +84,7 @@ const SLOP_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\bwait\s+for\s+(?:it|the\s+end|the\s+last\s+note)\b/gi, label: 'Wait for it' },
   { re: /\blike\s*(?:&|and)?\s*subscribe\s+for\s+more\b/gi, label: 'Like & subscribe 模板结尾' },
   { re: /\b90%\s+(?:pick|get|fail|miss)\b/gi, label: '90% pick wrong 模板' },
+  { re: /\b\d{1,3}%\s+(?:of\s+(?:people|viewers)\s+)?(?:pick|get|fail|miss|can'?t|cannot|wrong)\b/gi, label: '无依据百分比诱导声称' },
   { re: /\bevery\s+frame\s+is\s+generated\s+by\s+code\b/gi, label: '千篇一律免责句式' },
   { re: /\boddly\s+satisfying\b/gi, label: 'oddly satisfying 模板词' },
   { re: /\bmind\s*blown\b/gi, label: 'mind blown 模板词' },
@@ -199,6 +201,15 @@ export function auditPublishMetadata(input: MetadataInput): MetadataAuditReport 
       message: `含模板套话「${slopHits[0]}」，建议改写为具体机制或音色描述`,
     });
   }
+  const UNVERIFIED_PCT_RE = /\b\d{1,3}%\s+(?:of\s+(?:people|viewers)\s+)?(?:pick|get|fail|miss|can'?t|cannot|think|guess|wrong)\b/i;
+  if (UNVERIFIED_PCT_RE.test(copyTextForSlop)) {
+    issues.push({
+      code: 'UNVERIFIED_PERCENT_CLAIM',
+      level: 'error',
+      field: 'title',
+      message: '含无数据依据的百分比诱导宣称（如 85% pick wrong），违反虚假信息与模板诱饵规范',
+    });
+  }
   const lowerCombined = combinedText.toLowerCase();
   for (const topic of forbidden) {
     if (topic.length >= 2 && lowerCombined.includes(topic)) {
@@ -235,6 +246,23 @@ export function auditPublishMetadata(input: MetadataInput): MetadataAuditReport 
     issues.push({ code: 'DUP_FIRST_THREE_WORDS', level: 'warn', field: 'title', message: `开头前 3 词 "${candFirst3}" 与近期视频撞车，建议更换开头句式` });
   } else if (maxTitleSim >= 0.52) {
     issues.push({ code: 'DUP_MODERATE_SIMILARITY', level: 'warn', field: 'title', message: `与近期标题相似度 ${Math.round(maxTitleSim * 100)}%，建议换用不同视角` });
+  }
+
+  const recentDescs = (input.recentDescriptions ?? []).map((d) => d.trim()).filter(Boolean);
+  if (desc && recentDescs.length > 0) {
+    let maxDescSim = 0;
+    for (const prevDesc of recentDescs) {
+      const sim = jaccard3Gram(desc, prevDesc);
+      if (sim > maxDescSim) maxDescSim = sim;
+    }
+    if (maxDescSim >= 0.72) {
+      issues.push({
+        code: 'DESC_TEMPLATE_OVERLAP',
+        level: 'warn',
+        field: 'description',
+        message: `描述与近期视频 3-gram 相似度达 ${Math.round(maxDescSim * 100)}%，建议改写正文以防模板化判重`,
+      });
+    }
   }
 
   let score = 100;
@@ -447,9 +475,9 @@ const QUESTION_PROMPTS = [
 ];
 
 const DISCLOSURES = [
-  'Numerical integration at 60 steps/s paired with real-time WebAudio synthesis.',
-  'Deterministic kinematics and frequency-locked synthesis — zero external samples.',
-  'Computed live from the governing equations with tuned acoustic envelopes.',
+  'Simulated with custom code, no real footage — stereo chimes synthesized in real time.',
+  'Deterministic simulation (no real footage); frequency-locked synthesis.',
+  'Simulated with custom code (no real footage) from exact governing equations.',
 ];
 
 const HASHTAG_POOLS: Record<string, string[][]> = {

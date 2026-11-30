@@ -80,10 +80,10 @@ const SCALE_LABELS = [
 const BASE_TAGS = ['simulation', 'physics engine', 'synthesized audio', 'procedural art'];
 
 const FOOTERS = [
-  'Motion is integrated in real time at 60 steps/s using deterministic kinematics and synthesized WebAudio voices.',
-  'Built from differential physics and exact frequency tuning — headphones highlight the stereo panning.',
-  'Every collision, curve, and harmonic overtone is computed directly from the governing equations.',
-  'Acoustic timbres are synthesized per contact event with zero external audio samples.',
+  'Simulated with custom code (no real footage) — 60 fps deterministic physics and real-time stereo audio.',
+  'Simulated with custom code, no real footage. Headphones reveal the stereo left-to-right soundstage.',
+  'Procedural simulation written in custom TypeScript & WebAudio synthesis (no real-world footage).',
+  'Computed directly from governing math with synthesized chimes — simulated with custom code, no real footage.',
 ];
 
 function def(d: Def): Recipe {
@@ -364,6 +364,81 @@ function musicRecipes(): Recipe[] {
       );
     }
   });
+
+  // Polyphonic Canon Explainers (D3)
+  const canonConfigs: Array<{ id: string; preset: 'pachelbel' | 'frere'; voices: number; label: string; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'canon-pachelbel-3v',
+      preset: 'pachelbel',
+      voices: 3,
+      label: 'Canon in D (3-Voice)',
+      titles: [
+        'How 1 Melody Becomes 3 Voices (Canon in D Explained)',
+        'Same 8 Notes, Delayed by 8 Beats: Watch Canon in D Lock',
+        'Why Canon in D Works With Only One Repeating Melody',
+      ],
+      hooks: [
+        '1 melody · 3 voices',
+        'Same notes, 8 beats apart',
+        'Watch voice 3 lock in',
+      ],
+    },
+    {
+      id: 'canon-pachelbel-4v',
+      preset: 'pachelbel',
+      voices: 4,
+      label: 'Canon in D (4-Voice)',
+      titles: [
+        '4 Voices Stack From 1 Single Line in Canon in D',
+        'Every 8 Beats Adds Another Layer to Canon in D',
+      ],
+      hooks: [
+        '4-layer canon stack',
+        'One line plays 4 parts',
+      ],
+    },
+    {
+      id: 'canon-frere-jacques-3v',
+      preset: 'frere',
+      voices: 3,
+      label: '3-Part Round Canon',
+      titles: [
+        'Why a 3-Voice Musical Round Never Clashes on Beat',
+        'Watch 3 Delayed Voices Interlock Over One Ground Bass',
+      ],
+      hooks: [
+        '3 voices from 1 tune',
+        'Watch harmony stack live',
+      ],
+    },
+  ];
+  canonConfigs.forEach((cc, ci) => {
+    out.push(
+      def({
+        id: cc.id,
+        engine: 'canon',
+        cat: 'music',
+        vars: { s: cc.label, voices: cc.voices },
+        theme: [4, 7, 1][ci % 3],
+        params: () => ({
+          preset: cc.preset,
+          voices: cc.voices,
+          beatSec: 0.58,
+          voice: 'marimba',
+        }),
+        titles: cc.titles,
+        hooks: cc.hooks,
+        intro: [
+          `One repeating ground bass anchors ${cc.voices} delayed entries of the exact same melody in ${cc.label}.`,
+          `Notice how voices pan across left, center, and right as harmonies stack cleanly.`,
+        ],
+        detail: `Each voice enters 8 beats after the previous one over an 8-beat ostinato bassline.`,
+        tags: ['canon', 'music theory', 'counterpoint', 'polyphony', cc.label.toLowerCase()],
+        hash: '#musictheory #canonind #counterpoint #acoustics',
+      })
+    );
+  });
+
   return out;
 }
 
@@ -479,6 +554,113 @@ function algoRecipes(): Recipe[] {
       );
     });
   });
+
+  // Dual-Column Sorting Races (D2)
+  const racePairs: Array<{ id: string; left: string; right: string; n: number; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'sortrace-bubble-quick',
+      left: 'bubble',
+      right: 'quick',
+      n: 36,
+      titles: [
+        'Bubble Sort vs Quick Sort: Exact Same 36 Numbers',
+        'Same Shuffled List — Why Quick Sort Finishes 3.6× Faster',
+        '36 Numbers Side by Side: Bubble Sort vs Quick Sort Race',
+      ],
+      hooks: [
+        'Bubble vs Quick: Same 36',
+        'Same list, huge speed gap',
+        'O(n²) vs O(n log n)',
+      ],
+    },
+    {
+      id: 'sortrace-insertion-merge',
+      left: 'insertion',
+      right: 'merge',
+      n: 40,
+      titles: [
+        'Insertion Sort vs Merge Sort on 40 Shuffled Numbers',
+        'Side-by-Side Race: Insertion Shift vs Divide & Merge',
+      ],
+      hooks: [
+        'Insertion vs Merge Race',
+        'Same 40 keys side by side',
+      ],
+    },
+    {
+      id: 'sortrace-selection-heap',
+      left: 'selection',
+      right: 'heap',
+      n: 40,
+      titles: [
+        'Selection Sort vs Heap Sort: Why Tree Structure Wins',
+        '40 Numbers Race: Naive Scan vs Binary Heap Sort',
+      ],
+      hooks: [
+        'Selection vs Heap Race',
+        'Scan vs binary tree heap',
+      ],
+    },
+    {
+      id: 'sortrace-comb-cocktail',
+      left: 'cocktail',
+      right: 'comb',
+      n: 36,
+      titles: [
+        'Cocktail Shaker vs Comb Sort: Same 36 Numbers',
+        'Bidirectional Swaps vs 1.3 Gap Shrink — Who Wins?',
+      ],
+      hooks: [
+        'Cocktail vs Comb Sort',
+        'Bidirectional vs gap-shrink',
+      ],
+    },
+    {
+      id: 'sortrace-shell-radix',
+      left: 'shell',
+      right: 'radix',
+      n: 48,
+      titles: [
+        'Shell Sort vs Radix Sort (LSD): Same 48 Numbers',
+        'Comparing Elements vs Bucket Digits — Live 48-Key Race',
+      ],
+      hooks: [
+        'Shell vs Radix: 48 Keys',
+        'Swaps vs digit buckets',
+      ],
+    },
+  ];
+  racePairs.forEach((rp, ri) => {
+    const lInfo = ALGOS[rp.left];
+    const rInfo = ALGOS[rp.right];
+    out.push(
+      def({
+        id: rp.id,
+        engine: 'sortrace',
+        cat: 'algo',
+        vars: { l: lInfo.label, r: rInfo.label, n: rp.n },
+        theme: [4, 1, 3, 2, 7][ri % 5],
+        params: (v) => ({
+          leftAlgo: rp.left,
+          rightAlgo: rp.right,
+          n: rp.n,
+          dur: 28,
+          scale: (ri + v) % 8,
+          voice: 'blip',
+        }),
+        titles: rp.titles,
+        hooks: rp.hooks,
+        intro: [
+          `Both panels start on the exact same ${rp.n} shuffled integers and step at identical comparison speed.`,
+          `Left/top audio belongs to ${lInfo.label} (${lInfo.big}); right/bottom belongs to ${rInfo.label} (${rInfo.big}).`,
+        ],
+        detail: `${lInfo.label} performs ${lInfo.big} steps against ${rInfo.label}'s ${rInfo.big} scaling on an identical seed.`,
+        tags: ['sorting race', 'algorithm comparison', lInfo.label.toLowerCase(), rInfo.label.toLowerCase()],
+        hash: '#sortingalgorithms #computerscience #visualization',
+      })
+    );
+  });
+
   return out;
 }
 
@@ -534,6 +716,83 @@ function physRecipes(): Recipe[] {
       })
     )
   );
+
+  // D1 Flagship Pendulum Wave Mk2 (28s seamless loop, cold start chord + countdown cue)
+  const pwMk2: Array<{ id: string; n: number; T: number; K: number; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'pendwave-mk2-16-28',
+      n: 16,
+      T: 28,
+      K: 18,
+      titles: [
+        '16 Pendulums. One Secret Moment at 28.0s 🌊',
+        'Watch Closely: 16 Pendulums Realign at Exact 28s',
+        'Nothing Connects Them — Yet All 16 Lock Back at 28.0s',
+      ],
+      hooks: [
+        '16 pendulums · sync @ 28s',
+        'Watch the line realign',
+        'Realigns at exact 28.0s',
+      ],
+    },
+    {
+      id: 'pendwave-mk2-20-26',
+      n: 20,
+      T: 26,
+      K: 16,
+      titles: [
+        '20 Pendulums Split Into Twin Waves Before 26.0s Sync',
+        'Follow Just 1 Ball Across 20 Swinging Pendulums (26s)',
+      ],
+      hooks: [
+        '20 pendulums · sync @ 26s',
+        'Follow 1 swing to 26.0s',
+      ],
+    },
+    {
+      id: 'pendwave-mk2-24-28',
+      n: 24,
+      T: 28,
+      K: 18,
+      titles: [
+        '24 Pendulums Drifting From Order to Spiral & Back (28s)',
+        'Why 24 Unlinked Swings Snap Together Every 28.0 Seconds',
+      ],
+      hooks: [
+        '24 swings lock @ 28.0s',
+        'Chaos returns at 28.0s',
+      ],
+    },
+  ];
+  pwMk2.forEach((m, mi) => {
+    out.push(
+      def({
+        id: m.id,
+        engine: 'pendwave',
+        cat: 'phys',
+        vars: { n: m.n, T: m.T, K: m.K },
+        theme: [4, 1, 7][mi % 3],
+        params: (v) => ({
+          n: m.n,
+          T: m.T,
+          K: m.K,
+          loopFade: true,
+          view: v % 2 ? 'rails' : 'wave',
+          scale: mi % 8,
+          voice: 'marimba',
+        }),
+        titles: m.titles,
+        hooks: m.hooks,
+        intro: [
+          `Starting aligned in a single line, ${m.n} uncoupled pendulums weave through twin spirals before snapping straight back at ${m.T}.0s.`,
+          `Each center crossing rings a pentatonic chime across the ${m.T}-second loop.`,
+        ],
+        detail: `Pendulum i executes (${m.K}+i) full swings per ${m.T}s period, guaranteeing a seamless frame-0 reunion.`,
+        tags: ['pendulum wave', 'seamless loop', 'harmonic motion', 'physics'],
+        hash: '#pendulumwave #physics #harmonicmotion',
+      })
+    );
+  });
 
   [0, 1, 2, 3].forEach((d) => {
     const N = ['3', '31', '314', '3,141'][d];
@@ -798,6 +1057,74 @@ function physRecipes(): Recipe[] {
       })
     )
   );
+
+  // D4 Rock-Paper-Scissors Physics Arena (Experimental <=10%)
+  const rpsConfigs: Array<{ id: string; perFaction: number; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'rps-arena-75',
+      perFaction: 25,
+      titles: [
+        '75 Bouncing Rock-Paper-Scissors: Who Survives? ⚔️',
+        '25 Rock vs 25 Paper vs 25 Scissors in One Box — Last Standing Wins',
+      ],
+      hooks: [
+        '75 agents · who survives?',
+        'Pick your side at 0:01',
+      ],
+    },
+    {
+      id: 'rps-arena-60',
+      perFaction: 20,
+      titles: [
+        '60 Rock-Paper-Scissors Particles Collide Until Only 1 Faction Remains',
+        'Can Scissors Survive an Early Paper Sweep? (60-Agent Box)',
+      ],
+      hooks: [
+        '60 agents · 1 survivor',
+        'Who takes the whole box?',
+      ],
+    },
+    {
+      id: 'rps-arena-90',
+      perFaction: 30,
+      titles: [
+        '90 Rock-Paper-Scissors Tokens Battle Inside One Sealed Box',
+        'Why One Tiny 3-Token Lead Sweeps All 90 Agents',
+      ],
+      hooks: [
+        '90 agents battle live',
+        'Watch the tipping point',
+      ],
+    },
+  ];
+  rpsConfigs.forEach((rcItem, ri) => {
+    const total = rcItem.perFaction * 3;
+    out.push(
+      def({
+        id: rcItem.id,
+        engine: 'rps',
+        cat: 'phys',
+        vars: { n: total },
+        theme: [4, 2, 1][ri % 3],
+        params: (v) => ({
+          perFaction: rcItem.perFaction,
+          dur: 28,
+          scale: (ri + v) % 8,
+          voice: 'marimba',
+        }),
+        titles: rcItem.titles,
+        hooks: rcItem.hooks,
+        intro: [
+          `${total} elastic particles (${rcItem.perFaction} Rock, ${rcItem.perFaction} Paper, ${rcItem.perFaction} Scissors) bounce and convert on impact.`,
+          `Cyclic dominance creates dramatic swings before one faction flips the entire arena.`,
+        ],
+        detail: `Predator-prey cyclic encounters (R>S, S>P, P>R) simulated in 2D elastic collision space.`,
+        tags: ['rock paper scissors', 'emergence', 'particle battle', 'simulation'],
+        hash: '#emergence #rockpaperscissors #simulation',
+      })
+    );
+  });
+
   return out;
 }
 
@@ -1038,6 +1365,59 @@ function mathRecipes(): Recipe[] {
         detail: 'At multiplier k, the envelope of chords is an epicycloid with (k−1) cusps.',
         tags: ['modular arithmetic', 'cardioid', 'caustics', 'times table'],
         hash: '#modularmath #cardioid #geometry',
+      })
+    )
+  );
+
+  const tmLoop: { id: string; n: number; k1: number; dur: number; titles: string[]; hooks: string[] }[] = [
+    {
+      id: 'times-morph-2-8',
+      n: 200,
+      k1: 8,
+      dur: 28,
+      titles: [
+        'Times Table 2 → 8 Smooth Loop Around 200 Points',
+        'One Circle Morphs From Cardioid Heart to 7-Petal Flower',
+      ],
+      hooks: ['Times table 2 → 8 loop', 'Watch the heart multiply'],
+    },
+    {
+      id: 'times-morph-2-6',
+      n: 240,
+      k1: 6,
+      dur: 26,
+      titles: [
+        'Times Table 2 → 6 Breathing Loop on 240 Chords',
+        'From Heart to Five-Cusped Lotus and Back in 26s',
+      ],
+      hooks: ['240 chords morph cleanly', 'Count every new cusp'],
+    },
+  ];
+  tmLoop.forEach((m, i) =>
+    out.push(
+      def({
+        id: m.id,
+        engine: 'times',
+        cat: 'math',
+        vars: { n: m.n, k1: m.k1, dur: m.dur },
+        theme: i + 6,
+        params: (v) => ({
+          n: m.n,
+          k1: m.k1,
+          dur: m.dur,
+          loop: true,
+          scale: (i + 1 + v) % 8,
+          voice: 'celesta',
+        }),
+        titles: m.titles,
+        hooks: m.hooks,
+        intro: [
+          `Connecting point i to k·i on ${m.n} circle nodes sweeps smoothly from k=2 up to k=${m.k1} and cleanly back to frame zero in ${m.dur}s.`,
+          `Each integer cusp milestone rings a celesta harmonic chime across the seamless ${m.dur}-second cycle.`,
+        ],
+        detail: `Cosine interpolation k(u) guarantees zero jump discontinuity between frame N and frame 0.`,
+        tags: ['modular math', 'cardioid', 'seamless loop', 'times table'],
+        hash: '#modularmath #cardioid #seamlessloop',
       })
     )
   );

@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import type { WorkbenchChannelStatus } from '../workbench/bridge';
 import { copyText } from '../workbench/engine/download';
+import { LAYOUT_ENGINES } from '../workbench/engine/presets';
 import { startPreview } from '../workbench/engine/preview';
-import type { VideoSpec as WorkbenchSpec } from '../workbench/engine/types';
+import {
+  LANDSCAPE_LAYOUT,
+  PORTRAIT_LAYOUT,
+  type VideoSpec as WorkbenchSpec,
+} from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
 import { CreativeAudioTuner } from './CreativeAudioTuner';
 
@@ -22,8 +27,8 @@ interface WorkbenchPreviewModalProps {
   busy: boolean;
   onClose: () => void;
   onSaveSpec?: (updatedSpec: WorkbenchSpec) => void;
-  onGenerateDownload: (specToUse: WorkbenchSpec) => void;
-  onRenderAndUpload: (specToUse: WorkbenchSpec) => void;
+  onGenerateDownload: (specToUse: WorkbenchSpec, aspect?: 'portrait' | 'landscape') => void;
+  onRenderAndUpload: (specToUse: WorkbenchSpec, aspect?: 'portrait' | 'landscape') => void;
   onEnqueueReview: (specToUse: WorkbenchSpec) => void;
   onEnqueueSchedule: (specToUse: WorkbenchSpec) => void;
 }
@@ -44,15 +49,22 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const [draftSpec, setDraftSpec] = useState<WorkbenchSpec>(spec);
   const [dirty, setDirty] = useState(false);
+  const [aspectMode, setAspectMode] = useState<'portrait' | 'landscape'>('portrait');
   const [showTuner, setShowTuner] = useState(true);
   const [sound, setSound] = useState(true);
   const [loading, setLoading] = useState(true);
   const [duration, setDuration] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const supportsLandscape = LAYOUT_ENGINES.has(draftSpec.engine);
+  const activeAspect: 'portrait' | 'landscape' =
+    supportsLandscape && aspectMode === 'landscape' ? 'landscape' : 'portrait';
+  const activeLayout = activeAspect === 'landscape' ? LANDSCAPE_LAYOUT : PORTRAIT_LAYOUT;
+
   useEffect(() => {
     setDraftSpec(spec);
     setDirty(false);
+    setAspectMode('portrait');
   }, [spec]);
 
   useEffect(() => {
@@ -62,9 +74,16 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
     const timer = setTimeout(() => {
       if (dead || !canvasRef.current) return;
       try {
-        const scene = buildScene(draftSpec);
+        const scene = buildScene(draftSpec, activeLayout);
         setDuration(scene.duration);
-        handle = startPreview(canvasRef.current, scene, themeOf(draftSpec), draftSpec.hook, sound);
+        handle = startPreview(
+          canvasRef.current,
+          scene,
+          themeOf(draftSpec),
+          draftSpec.hook,
+          sound,
+          activeLayout
+        );
       } catch (err) {
         console.error('Workbench preview error:', err);
       }
@@ -76,7 +95,7 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
       clearTimeout(timer);
       handle?.stop();
     };
-  }, [draftSpec, sound]);
+  }, [draftSpec, sound, activeLayout]);
 
   const handleCopy = async (key: string, value: string) => {
     const ok = await copyText(value);
@@ -109,12 +128,19 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
         className="flex max-h-[94vh] w-full max-w-5xl flex-col gap-5 overflow-auto rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl md:flex-row"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="relative mx-auto aspect-[9/16] h-[68vh] max-h-[720px] shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
+        <div
+          className={
+            activeAspect === 'landscape'
+              ? 'relative mx-auto my-auto aspect-[16/9] w-full max-w-[540px] shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-950'
+              : 'relative mx-auto aspect-[9/16] h-[68vh] max-h-[720px] shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-950'
+          }
+        >
           <canvas
             ref={canvasRef}
-            width={540}
-            height={960}
+            width={activeAspect === 'landscape' ? 640 : 540}
+            height={activeAspect === 'landscape' ? 360 : 960}
             data-testid="workbench-preview-canvas"
+            data-aspect={activeAspect}
             className="h-full w-full"
           />
           {loading && (
@@ -144,6 +170,32 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {supportsLandscape && (
+              <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAspectMode('portrait')}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                    activeAspect === 'portrait'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  9:16 竖屏
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAspectMode('landscape')}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                    activeAspect === 'landscape'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  16:9 横版
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setShowTuner((v) => !v)}
@@ -266,12 +318,12 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onGenerateDownload(draftSpec);
+                onGenerateDownload(draftSpec, activeAspect);
                 onClose();
               }}
               className="w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
             >
-              ⬇ 生成并下载到本地 MP4
+              ⬇ 生成并下载 {activeAspect === 'landscape' ? '16:9 横版' : '9:16 竖屏'} MP4
             </button>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <button
@@ -302,7 +354,7 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  onRenderAndUpload(draftSpec);
+                  onRenderAndUpload(draftSpec, activeAspect);
                   onClose();
                 }}
                 className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 whitespace-nowrap hover:bg-sky-100 disabled:opacity-40"

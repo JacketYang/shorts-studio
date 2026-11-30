@@ -74,10 +74,10 @@ import { drawFrame } from '../engine/frame';
 import { THEMES } from '../engine/util';
 import { ALGOS } from './sorting';
 
-test('all 215 catalog recipes across 19 engines and 11 sorting algos deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
+test('all 231 catalog recipes across 22 engines and 11 sorting algos deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
   const recipes = buildCatalog();
   const checkedEngines = new Set<string>();
-  assert.equal(recipes.length, 215);
+  assert.equal(recipes.length, 231);
   assert.equal(Object.keys(ALGOS).length, 11);
 
   for (const r of recipes) {
@@ -92,11 +92,11 @@ test('all 215 catalog recipes across 19 engines and 11 sorting algos deliver imm
     );
     const minDur = r.engine === 'pi' ? 6 : 9.0;
     assert.ok(
-      scene.duration >= minDur && scene.duration <= 27.5,
+      scene.duration >= minDur && scene.duration <= 30.5,
       `Engine ${r.engine} (${r.id}) duration out of Shorts sweet spot: ${scene.duration.toFixed(1)}s`
     );
   }
-  assert.equal(checkedEngines.size, 19);
+  assert.equal(checkedEngines.size, 22);
 });
 
 test('audio synth soft-limiter maintains headroom (<=0.92) while keeping solo intro loud beside chord bursts', () => {

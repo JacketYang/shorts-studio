@@ -1,7 +1,8 @@
 import type { AudioEvent, Builder } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { TAU, clamp, hsl, pal, scaleFreqs, text } from '../engine/util.ts';
 
-type Op = [number, number, number];
+export type Op = [number, number, number];
 
 export const ALGOS: Record<string, { label: string; big: string }> = {
   bubble: { label: 'Bubble Sort', big: 'O(n²)' },
@@ -17,7 +18,7 @@ export const ALGOS: Record<string, { label: string; big: string }> = {
   oddeven: { label: 'Odd-Even Sort', big: 'O(n²)' },
 };
 
-function runAlgo(name: string, init: number[]): Op[] {
+export function runAlgo(name: string, init: number[]): Op[] {
   const a = init.slice();
   const n = a.length;
   const ops: Op[] = [];
@@ -149,6 +150,8 @@ function runAlgo(name: string, init: number[]): Op[] {
 
 export const buildSorting: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const algo: string = p.algo;
   const n: number = p.n;
   const view: 'bars' | 'circle' | 'dots' | 'pyramid' = p.view;
@@ -209,8 +212,13 @@ export const buildSorting: Builder = (c, p) => {
         if (usePalette) return pal(theme, Math.floor(((v - 1) / Math.max(1, n)) * theme.accent.length));
         return hsl((v / n) * 290 + (theme.style === 'blueprint' ? 165 : theme.style === 'oscilloscope' ? 115 : 0), theme.isLight ? 72 : 84, theme.isLight ? 44 : 58);
       };
+      const xStart = isLand ? 160 : 60;
+      const plotW = isLand ? 1600 : 960;
+      const base = isLand ? 840 : 1440;
+      const mh = isLand ? 620 : 930;
+
       if (view === 'bars') {
-        const bw = 960 / n, base = 1440, mh = 930;
+        const bw = plotW / n;
         for (let i = 0; i < n; i++) {
           const v = arr[i];
           const isHot = hot(i);
@@ -218,33 +226,35 @@ export const buildSorting: Builder = (c, p) => {
             ctx.save();
             ctx.globalAlpha = 0.16;
             ctx.fillStyle = sweeping ? theme.successInk : theme.accentInk;
-            ctx.fillRect(60 + i * bw - 2, base - mh, Math.max(4, bw + 4), mh);
+            ctx.fillRect(xStart + i * bw - 2, base - mh, Math.max(4, bw + 4), mh);
             ctx.restore();
           }
           ctx.fillStyle = col(i, v);
           const ht = (v / n) * mh;
-          ctx.fillRect(60 + i * bw, base - ht, Math.max(1, bw - (bw > 5 ? 1.5 : 0.3)), ht);
+          ctx.fillRect(xStart + i * bw, base - ht, Math.max(1, bw - (bw > 5 ? 1.5 : 0.3)), ht);
         }
       } else if (view === 'dots') {
-        const bw = 960 / n, base = 1440, mh = 930;
+        const bw = plotW / n;
         const r = Math.min(11, bw * 0.45);
         for (let i = 0; i < n; i++) {
           const v = arr[i];
           ctx.fillStyle = col(i, v);
           ctx.beginPath();
-          ctx.arc(60 + (i + 0.5) * bw, base - (v / n) * mh, hot(i) ? r * 1.75 : r, 0, TAU);
+          ctx.arc(xStart + (i + 0.5) * bw, base - (v / n) * mh, hot(i) ? r * 1.75 : r, 0, TAU);
           ctx.fill();
         }
       } else if (view === 'pyramid') {
-        const rh = 1020 / n;
+        const rh = (isLand ? 640 : 1020) / n;
+        const topY = isLand ? 190 : 390;
+        const maxWd = isLand ? 1400 : 940;
         for (let i = 0; i < n; i++) {
           const v = arr[i];
-          const wd = (v / n) * 940;
+          const wd = (v / n) * maxWd;
           ctx.fillStyle = col(i, v);
-          ctx.fillRect(540 - wd / 2, 390 + i * rh, wd, Math.max(1, rh - 1));
+          ctx.fillRect(layout.w / 2 - wd / 2, topY + i * rh, wd, Math.max(1, rh - 1));
         }
       } else {
-        const cx = 540, cy = 900, r = 450;
+        const cx = layout.w / 2, cy = isLand ? 520 : 900, r = isLand ? 330 : 450;
         for (let i = 0; i < n; i++) {
           const a0 = -Math.PI / 2 + (i / n) * TAU;
           ctx.fillStyle = col(i, arr[i]);
@@ -255,9 +265,9 @@ export const buildSorting: Builder = (c, p) => {
           ctx.fill();
         }
       }
-      text(ctx, info.label, 540, 1560, 68, theme.ink);
-      text(ctx, sweeping && sw >= n ? '✓ SORTED · ' + info.label.toUpperCase() : info.big + '  ·  ' + n + ' elements', 540, 1637, 40, sweeping ? theme.successInk : theme.accentInk);
-      text(ctx, `${cmpC[s].toLocaleString('en-US')} comparisons · ${wrC[s].toLocaleString('en-US')} writes`, 540, 1705, 34, theme.subInk, { weight: 600 });
+      text(ctx, info.label, layout.w / 2, isLand ? 905 : 1560, isLand ? 48 : 68, theme.ink);
+      text(ctx, sweeping && sw >= n ? '✓ SORTED · ' + info.label.toUpperCase() : info.big + '  ·  ' + n + ' elements', layout.w / 2, isLand ? 960 : 1637, isLand ? 30 : 40, sweeping ? theme.successInk : theme.accentInk);
+      text(ctx, `${cmpC[s].toLocaleString('en-US')} comparisons · ${wrC[s].toLocaleString('en-US')} writes`, layout.w / 2, isLand ? 1010 : 1705, isLand ? 26 : 34, theme.subInk, { weight: 600 });
     },
   };
 };

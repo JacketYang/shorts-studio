@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   auditActionLabel,
   auditPayloadSummary,
@@ -8,8 +8,13 @@ import {
   localTimeZoneLabel,
 } from '../lib/audit-format';
 import { formatAuditEntityLabel } from '../lib/studio-display';
-import { AlertTriangle, ArrowRight, CheckCircle2, Clock } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Target, TrendingUp } from 'lucide-react';
 import { computeRecentStayedMedian } from '../domain/analytics';
+import {
+  computeChannelDiagnostics,
+  computeYppProjection,
+  evaluateGates,
+} from '../domain/strategy';
 import type { StudioState } from '../types/ui';
 
 interface OverviewViewProps {
@@ -38,6 +43,71 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
     state.channel.status === 'reauth_required' ||
     (state.channel.oauth_connected && oauthDaysElapsed >= 6);
 
+  const diagnostics = useMemo(
+    () => computeChannelDiagnostics(state.remote_videos),
+    [state.remote_videos]
+  );
+
+  // Interactive Dual-Track YPP & Gate Inputs
+  const detectedLong = activeRemote.filter((v) => v.duration_sec > 65);
+  const detectedLongHours = Number(
+    detectedLong.reduce((s, v) => s + (v.watch_hours || 0), 0).toFixed(1)
+  );
+
+  const [weeklyShortsCount, setWeeklyShortsCount] = useState(7);
+  const [avgViewsPerShort, setAvgViewsPerShort] = useState(() =>
+    Math.max(1000, diagnostics.medianViews || 1500)
+  );
+  const [subsPer1kInput, setSubsPer1kInput] = useState(() =>
+    Math.max(0.5, Number((diagnostics.subsPer1k || 1.2).toFixed(2)))
+  );
+  const [longVideosCount, setLongVideosCount] = useState(() => detectedLong.length);
+  const [longAvgMin, setLongAvgMin] = useState(3.0);
+  const [publicWatchHours, setPublicWatchHours] = useState(() => detectedLongHours);
+  const [weeklyLongCount, setWeeklyLongCount] = useState(2);
+  const [avgLongHoursPerVideo, setAvgLongHoursPerVideo] = useState(110);
+
+  useEffect(() => {
+    setAvgViewsPerShort(Math.max(1000, diagnostics.medianViews || 1500));
+    setSubsPer1kInput(Math.max(0.5, Number((diagnostics.subsPer1k || 1.2).toFixed(2))));
+    setLongVideosCount(detectedLong.length);
+    setPublicWatchHours(detectedLongHours);
+  }, [state.channel.id, diagnostics.medianViews, diagnostics.subsPer1k, detectedLong.length, detectedLongHours]);
+
+  const gates = useMemo(
+    () =>
+      evaluateGates(state.remote_videos, {
+        longVideosCount,
+        longAvgWatchMin: longAvgMin,
+        publicWatchHours,
+      }),
+    [state.remote_videos, longVideosCount, longAvgMin, publicWatchHours]
+  );
+
+  const yppProjection = useMemo(
+    () =>
+      computeYppProjection({
+        currentSubs: Math.max(0, totalSubs),
+        currentShorts90dViews: totalViews,
+        weeklyShortsCount,
+        avgViewsPerShort,
+        subsPer1kViews: subsPer1kInput,
+        currentLongWatchHours: publicWatchHours,
+        weeklyLongVideosCount: weeklyLongCount,
+        avgLongWatchHoursPerVideo: avgLongHoursPerVideo,
+      }),
+    [
+      totalSubs,
+      totalViews,
+      weeklyShortsCount,
+      avgViewsPerShort,
+      subsPer1kInput,
+      publicWatchHours,
+      weeklyLongCount,
+      avgLongHoursPerVideo,
+    ]
+  );
+
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
@@ -48,7 +118,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
             <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
               {medianStayed.toFixed(1)}%
             </span>
-            <span className="text-xs text-slate-500">4 周目标 ≥ 52%</span>
+            <span className="text-xs text-slate-500">Gate A 目标 ≥ 52%</span>
           </div>
         </div>
 
@@ -140,6 +210,313 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
           )}
         </div>
       )}
+
+      {/* Gate A / B / C Milestones */}
+      <div className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Target className="h-4 w-4 text-slate-700" />
+            <h2 className="text-base font-semibold text-slate-900">12 周三阶段验收门限 (Gate A / B / C)</h2>
+          </div>
+          <span className="text-xs text-slate-500">
+            Shorts 负责扩盘引流，16:9 横版合集长视频冲刺公开观看时长
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {gates.map((gate) => (
+            <div
+              key={gate.id}
+              data-testid={`gate-card-${gate.id}`}
+              className={`rounded-lg border p-4 ${
+                gate.passed
+                  ? 'border-emerald-200 bg-emerald-50/40'
+                  : 'border-slate-200 bg-slate-50/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">{gate.title}</div>
+                  <div className="text-[11px] text-slate-500">{gate.windowLabel}</div>
+                </div>
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-xs font-semibold ${
+                    gate.passed
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200/80 text-slate-700'
+                  }`}
+                >
+                  {gate.passedCount}/{gate.totalMetrics}
+                </span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {gate.metrics.map((m) => (
+                  <div key={m.key} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600">{m.labelZh}</span>
+                      <span className="font-mono tabular-nums text-slate-900">
+                        <span className={m.passed ? 'font-semibold text-emerald-700' : 'text-slate-800'}>
+                          {m.actual}
+                          {m.unit}
+                        </span>{' '}
+                        <span className="text-slate-400">
+                          / ≥{m.target}
+                          {m.unit}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className={`h-full transition-all ${
+                          m.passed ? 'bg-emerald-600' : 'bg-slate-700'
+                        }`}
+                        style={{ width: `${m.progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Series & Duration Diagnostics + 2027 Dual-Track YPP Calculator */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-5 xl:col-span-6">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">系列 × 时长留存诊断</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              基于已同步 {diagnostics.activeCount} 条有效视频（近 14 天 {diagnostics.recent14Count} 条中位继续观看{' '}
+              <span className="font-mono font-semibold text-slate-800">
+                {diagnostics.recent14MedianStayed.toFixed(1)}%
+              </span>
+              ）
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="pb-2 pr-3 font-medium">内容系列</th>
+                  <th className="pb-2 pr-3 font-medium text-right">条数</th>
+                  <th className="pb-2 pr-3 font-medium text-right">总播放</th>
+                  <th className="pb-2 pr-3 font-medium text-right">中位留存</th>
+                  <th className="pb-2 font-medium text-right">千播净订</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {diagnostics.bySeries.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-center text-slate-400">
+                      暂无已同步频道视频数据
+                    </td>
+                  </tr>
+                ) : (
+                  diagnostics.bySeries.map((row) => (
+                    <tr key={row.series} className="hover:bg-slate-50">
+                      <td className="py-2 pr-3 font-medium text-slate-800">{row.labelZh}</td>
+                      <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-600">{row.count}</td>
+                      <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-700">
+                        {row.totalViews.toLocaleString()}
+                      </td>
+                      <td
+                        className={`py-2 pr-3 text-right font-mono font-semibold tabular-nums ${
+                          row.medianStayed >= 52
+                            ? 'text-emerald-700'
+                            : row.medianStayed < 42
+                              ? 'text-rose-700'
+                              : 'text-slate-800'
+                        }`}
+                      >
+                        {row.medianStayed.toFixed(1)}%
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums text-slate-700">
+                        {row.subsPer1k.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="border-t border-slate-100 pt-4">
+            <div className="mb-2 text-xs font-semibold text-slate-700">时长区间留存分布（目标锁定 22–30s 黄金区）</div>
+            <div className="space-y-2">
+              {diagnostics.byDuration.map((b) => (
+                <div
+                  key={b.bucket}
+                  className={`flex items-center justify-between rounded-md px-3 py-1.5 text-xs ${
+                    b.isSweetSpot ? 'border border-emerald-200 bg-emerald-50/70' : 'bg-slate-50'
+                  }`}
+                >
+                  <span className={b.isSweetSpot ? 'font-semibold text-emerald-900' : 'text-slate-700'}>
+                    {b.labelZh}
+                  </span>
+                  <div className="flex items-center gap-4 font-mono tabular-nums">
+                    <span className="text-slate-500">{b.count} 条</span>
+                    <span
+                      className={`w-14 text-right font-semibold ${
+                        b.count === 0
+                          ? 'text-slate-400'
+                          : b.medianStayed >= 52
+                            ? 'text-emerald-700'
+                            : b.medianStayed < 42
+                              ? 'text-rose-700'
+                              : 'text-slate-800'
+                      }`}
+                    >
+                      {b.count > 0 ? `${b.medianStayed.toFixed(1)}%` : '—'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 xl:col-span-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-slate-700" />
+              <h2 className="text-base font-semibold text-slate-900">2027-02-01 YPP 双轨达标测算器</h2>
+            </div>
+            <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
+              推荐主轨：
+              {yppProjection.fullTier2027.recommendedTrack === 'shorts_views'
+                ? 'Shorts 90天 2,000万冲线'
+                : yppProjection.fullTier2027.recommendedTrack === 'dual'
+                  ? '长短双轨齐进'
+                  : '16:9 长视频 8,000h 破局'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-xs">
+            <label className="block">
+              <span className="text-slate-600">每周 Shorts 条数</span>
+              <input
+                type="number"
+                min={1}
+                max={21}
+                value={weeklyShortsCount}
+                onChange={(e) => setWeeklyShortsCount(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-600">Shorts 均播</span>
+              <input
+                type="number"
+                min={100}
+                step={500}
+                value={avgViewsPerShort}
+                onChange={(e) => setAvgViewsPerShort(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-600">千播净增订阅</span>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                value={subsPer1kInput}
+                onChange={(e) => setSubsPer1kInput(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-600">每周 16:9 合集条数</span>
+              <input
+                type="number"
+                min={0}
+                max={14}
+                value={weeklyLongCount}
+                onChange={(e) => setWeeklyLongCount(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-600">单条长视频贡献时长 (h)</span>
+              <input
+                type="number"
+                min={0}
+                step={10}
+                value={avgLongHoursPerVideo}
+                onChange={(e) => setAvgLongHoursPerVideo(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+            <label className="block">
+              <span className="text-slate-600">已累计长视频时长 (h)</span>
+              <input
+                type="number"
+                min={0}
+                step={5}
+                value={publicWatchHours}
+                onChange={(e) => setPublicWatchHours(Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-200 px-2.5 py-1.5 font-mono text-slate-900"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="font-semibold text-slate-800">早期会员/打赏档 (500 订 + 300万 / 3,000h)</div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">500 订阅预计</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  {yppProjection.earlyTier.weeksToSubs !== null
+                    ? `${yppProjection.earlyTier.weeksToSubs} 周`
+                    : '需提升播放'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">90d Shorts 稳态</span>
+                <span className="font-mono text-slate-800">
+                  {yppProjection.steady90dShortsViews.toLocaleString()} ({yppProjection.earlyTier.shortsRatioPct}%)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">365d 长视频稳态</span>
+                <span className="font-mono text-slate-800">
+                  {yppProjection.steady365dLongHours.toLocaleString()}h ({yppProjection.earlyTier.hoursRatioPct}%)
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-900/15 bg-slate-900/[0.03] p-3 space-y-1.5">
+              <div className="font-semibold text-slate-900">2027 全量广告分润 (1,000 订 + 2,000万 / 8,000h)</div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">1,000 订阅预计</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  {yppProjection.fullTier2027.weeksToSubs !== null
+                    ? `${yppProjection.fullTier2027.weeksToSubs} 周 (+${yppProjection.weeklySubsGain}/周)`
+                    : '需提升转化'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">8,000h 长视频轨道</span>
+                <span className="font-mono font-semibold text-emerald-700">
+                  {yppProjection.fullTier2027.weeksToWatchHours !== null
+                    ? `${yppProjection.fullTier2027.weeksToWatchHours} 周 (${yppProjection.fullTier2027.hoursRatioPct}%)`
+                    : '未开启长视频'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">2,000万 Shorts 轨道</span>
+                <span className="font-mono text-slate-800">
+                  {yppProjection.fullTier2027.weeksToShorts20m !== null
+                    ? `${yppProjection.fullTier2027.weeksToShorts20m} 周`
+                    : `${yppProjection.fullTier2027.shortsRatioPct}% 稳态`}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Pipeline Overview + Recent Audit Log */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">

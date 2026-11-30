@@ -1,14 +1,21 @@
 import { drawFrame } from './frame.ts';
 import { makeAudioBuffer } from './audio.ts';
-import type { Scene, Theme } from './types.ts';
-import { H, W } from './types.ts';
+import type { LayoutSpec, Scene, Theme } from './types.ts';
+import { PORTRAIT_LAYOUT } from './types.ts';
 
 export interface PreviewHandle {
   stop: () => void;
 }
 
 /** 在 canvas 上循环预览（带声音） */
-export function startPreview(canvas: HTMLCanvasElement, scene: Scene, theme: Theme, hook: string, withSound: boolean): PreviewHandle {
+export function startPreview(
+  canvas: HTMLCanvasElement,
+  scene: Scene,
+  theme: Theme,
+  hook: string,
+  withSound: boolean,
+  layout: LayoutSpec = PORTRAIT_LAYOUT
+): PreviewHandle {
   const ctx = canvas.getContext('2d')!;
   let stopped = false;
   let ac: AudioContext | null = null;
@@ -40,9 +47,9 @@ export function startPreview(canvas: HTMLCanvasElement, scene: Scene, theme: The
       t = 0;
       startAudio();
     }
-    ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+    ctx.setTransform(canvas.width / layout.w, 0, 0, canvas.height / layout.h, 0, 0);
     ctx.save();
-    drawFrame(ctx, scene, theme, hook, Math.min(t, scene.duration));
+    drawFrame(ctx, scene, theme, hook, Math.min(t, scene.duration), layout);
     ctx.restore();
     requestAnimationFrame(loop);
   };
@@ -58,10 +65,17 @@ export function startPreview(canvas: HTMLCanvasElement, scene: Scene, theme: The
   };
 }
 
-export function drawStill(canvas: HTMLCanvasElement, scene: Scene, theme: Theme, hook: string, t: number) {
+export function drawStill(
+  canvas: HTMLCanvasElement,
+  scene: Scene,
+  theme: Theme,
+  hook: string,
+  t: number,
+  layout: LayoutSpec = PORTRAIT_LAYOUT
+) {
   const ctx = canvas.getContext('2d')!;
-  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+  ctx.setTransform(canvas.width / layout.w, 0, 0, canvas.height / layout.h, 0, 0);
   ctx.save();
-  drawFrame(ctx, scene, theme, hook, t);
+  drawFrame(ctx, scene, theme, hook, t, layout);
   ctx.restore();
 }

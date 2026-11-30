@@ -11,9 +11,10 @@ import {
 } from './bridge';
 import type { RenderRecord, SpecRecord, VideoRecord } from '../domain/types';
 
-test('video-workbench catalog builds 215 recipes and every engine exists in BUILDERS', () => {
+test('video-workbench catalog builds 231 recipes and every engine exists in BUILDERS', () => {
   const recipes = buildCatalog();
-  assert.equal(recipes.length, 215);
+  assert.equal(recipes.length, 231);
+  assert.ok(BUILDERS.canon && BUILDERS.sortrace && BUILDERS.rps);
   for (const r of recipes) {
     assert.ok(BUILDERS[r.engine], `Missing builder for engine ${r.engine}`);
     const spec = r.spec(0);

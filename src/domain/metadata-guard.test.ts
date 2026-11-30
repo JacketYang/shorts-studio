@@ -113,3 +113,29 @@ test('auditPublishMetadata flags AI slop cliches while allowing domain-grounded 
   }
 });
 
+test('auditPublishMetadata detects unverified % claims and repeated description templates', () => {
+  const claimReport = auditPublishMetadata({
+    title: '85% of people pick the wrong sorting algorithm here',
+    hookLine: 'Bubble vs Quick Sort',
+    description: 'Bubble sort faces quick sort in a deterministic 400-element race. Simulated with custom code, no real footage.\n\n#sorting #algorithms #computerscience',
+    tags: ['sorting', 'quicksort', 'algorithms'],
+  });
+  const codes = new Set(claimReport.issues.map((i) => i.code));
+  assert.ok(codes.has('UNVERIFIED_PERCENT_CLAIM'));
+
+  const sharedDesc =
+    'A clean three-voice bouncing ball canon harmonizes over Pachelbel chords across twenty-six seconds of deterministic motion and celesta timbre. Simulated with custom code, no real footage.\n\n#canonind #bouncingball #musicvisuals';
+  const overlapReport = auditPublishMetadata({
+    title: 'Three Voices Play Canon in D Using Gravity',
+    hookLine: '3-voice canon in D',
+    description: sharedDesc,
+    tags: ['canon', 'music', 'physics'],
+    recentDescriptions: [sharedDesc],
+  });
+  assert.ok(
+    overlapReport.issues.some((i) => i.code === 'DESC_TEMPLATE_OVERLAP'),
+    `Expected DESC_TEMPLATE_OVERLAP warning, got ${JSON.stringify(overlapReport.issues)}`
+  );
+});
+
+

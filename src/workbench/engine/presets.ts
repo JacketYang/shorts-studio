@@ -1,6 +1,7 @@
 import type { Voice } from './types.ts';
 
 export const MELODY_ENGINES = new Set(['hop', 'rain', 'ring', 'multiply']);
+export const LAYOUT_ENGINES = new Set(['pendwave', 'sortrace', 'canon', 'rps', 'times', 'sorting']);
 
 export const TEMPO_SCALE_PRESETS: readonly number[] = [0.75, 1, 1.25, 1.5, 1.75];
 

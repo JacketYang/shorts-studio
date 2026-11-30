@@ -1,4 +1,5 @@
-import type { Builder, Scene, VideoSpec } from '../engine/types.ts';
+import type { Builder, LayoutSpec, Scene, VideoSpec } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { clampTempoScale, MELODY_ENGINES } from '../engine/presets.ts';
 import { THEMES, mulberry32 } from '../engine/util.ts';
 import { songById } from '../catalog/songs.ts';
@@ -8,17 +9,21 @@ import { buildSorting } from './sorting.ts';
 import { buildOrbits, buildPendWave, buildPi } from './analytic1.ts';
 import { buildEpicycle, buildLissa, buildPhyllo, buildSpiro, buildTimes } from './analytic2.ts';
 import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './sim.ts';
+import { buildCanon, buildRps, buildSortRace } from './arena_demos.ts';
 
 export const BUILDERS: Record<string, Builder> = {
   hop: buildHop,
   rain: buildRain,
   ring: buildRing,
   multiply: buildMultiply,
+  canon: buildCanon,
   plinko: buildPlinko,
   sorting: buildSorting,
+  sortrace: buildSortRace,
   pendwave: buildPendWave,
   orbits: buildOrbits,
   pi: buildPi,
+  rps: buildRps,
   spiro: buildSpiro,
   lissa: buildLissa,
   epicycle: buildEpicycle,
@@ -50,11 +55,11 @@ function normalizeParams(engine: string, rawParams: unknown): Record<string, unk
   return p;
 }
 
-export function buildScene(spec: VideoSpec): Scene {
+export function buildScene(spec: VideoSpec, layout: LayoutSpec = PORTRAIT_LAYOUT): Scene {
   const b = BUILDERS[spec.engine];
   if (!b) throw new Error('unknown engine ' + spec.engine);
   const p = normalizeParams(spec.engine, spec.params);
-  const raw = b({ rng: mulberry32(spec.seed), theme: themeOf(spec), seed: spec.seed }, p);
+  const raw = b({ rng: mulberry32(spec.seed), theme: themeOf(spec), seed: spec.seed, layout }, p);
 
   const tempoScale = clampTempoScale(p.tempoScale);
   const echo = typeof p.echo === 'boolean' ? p.echo : raw.echo;

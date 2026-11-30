@@ -253,13 +253,24 @@ export function computeEngineBoostsFromRemote(
     // Cap loop-inflated avg_view_pct at 100% (same rule as domain/analytics.ts)
     const avgView = Math.min(100, v.avg_view_pct ?? 60);
     const subs = v.subs_gained ?? 0;
-    // Performance score centered around 0: >0 means outperforms channel baseline (~49% stayed)
+    const subsPer1k = v.views > 0 ? (subs / v.views) * 1000 : 0;
+    // Performance score centered around 0: >0 means outperforms channel baseline (~48% stayed, ~0.5 subs/1K)
     const lowStayPenalty = stayed > 0 && stayed < 38 ? -1.4 : 0;
-    const perf = (stayed - 47) * 0.09 + (avgView - 70) * 0.03 + subs * 0.28 + lowStayPenalty;
+    const zeroSubPenalty = v.views >= 300 && subs === 0 && stayed < 55 ? -0.35 : 0;
+    const perf =
+      (stayed - 48) * 0.1 +
+      (avgView - 65) * 0.02 +
+      (subsPer1k - 0.5) * 0.35 +
+      subs * 0.12 +
+      lowStayPenalty +
+      zeroSubPenalty;
     const w = Math.min(3, Math.log10(Math.max(10, v.views)) / 2);
 
     if (/\bpendulum\b|\bpendulums\b|\bswing/.test(t)) add('pendwave', perf, w);
     else if (/\borbit|\bplanet|\balign/.test(t)) add('orbits', perf, w);
+    else if (/\bcanon\b.*\bvoice|voice.*\bcanon/.test(t)) add('canon', perf, w);
+    else if (/\brok\b|\brock-paper-scissors|\brock paper scissors/.test(t)) add('rps', perf, w);
+    else if (/\bvs\b.*sort|sort.*\bvs\b/.test(t)) add('sortrace', perf, w);
     else if (/\bplinko\b|\bcolor bins?\b|\bhopper\b|(?:ball|marble)s?.*\bbins?\b/.test(t)) add('plinko', perf, w);
     else if (/\b(?:bubble|insertion|selection|quick|merge|heap|shell|comb|cocktail|radix|odd-even)\b|\bsorting\b|\barray inversions?\b/.test(t)) add('sorting', perf, w);
     else if (/\bfalling\b.*\b(?:sphere|spheres|note|notes|chord|chords)\b|\bdrop height\b|\brain\b/.test(t)) add('rain', perf, w);
@@ -273,6 +284,22 @@ export function computeEngineBoostsFromRemote(
   for (const [key, agg] of acc.entries()) {
     boosts[key] = Number((agg.scoreSum / Math.max(0.5, agg.weight)).toFixed(3));
   }
+
+  // Structural channel priors aligned with Arena audit:
+  // Freeze repeated low-stay solo/legacy engines & boost proven dual/sync mechanics
+  if (remoteVideos.some((v) => !v.is_legacy && v.views > 0)) {
+    boosts.galton = Math.min(boosts.galton ?? -1.5, -1.5);
+    boosts.sieve = Math.min(boosts.sieve ?? -1.3, -1.3);
+    boosts.race = Math.min(boosts.race ?? -1.0, -1.0);
+    boosts.sorting = Math.min(boosts.sorting ?? -0.8, -0.7);
+    boosts.plinko = Math.min(boosts.plinko ?? -0.5, -0.5);
+    boosts.sortrace = Math.max(boosts.sortrace ?? 0, 0.85);
+    boosts.canon = Math.max(boosts.canon ?? 0, 0.9);
+    boosts.pendwave = Math.max(boosts.pendwave ?? 0, 0.75);
+    boosts.times = Math.max(boosts.times ?? 0, 0.45);
+    boosts.rps = boosts.rps ?? 0.25;
+  }
+
   return boosts;
 }
 
@@ -313,12 +340,12 @@ export function pickDiversePassBatch(
     byCategory.set(r.category, list);
   }
 
-  // When live analytics exist, bias slot cadence toward proven high-stay categories (music/phys)
-  // while preserving 1 slot for math/sort and keeping low-performing algo in optional explore slot.
+  // Bias slot cadence toward winning dual-track cadence:
+  // S2 Sync & Wonders (~40% phys/math) · S1 Music/Canon (~30% music) · S3 Algorithm Races (~20% algo sortrace) · Experimental (~10% rps/sort)
   const hasAnalytics = Object.keys(boost).length > 0;
   const categorySchedule = hasAnalytics
-    ? ['phys', 'music', 'music', 'sort', 'phys', 'math', 'music', 'algo']
-    : categories;
+    ? ['phys', 'music', 'algo', 'phys', 'music', 'math', 'phys', 'music', 'algo', 'sort']
+    : ['phys', 'music', 'math', 'algo', 'phys', 'music', 'sort'];
 
   const picks: DiverseBatchSelection['picks'] = [];
   const variantsUpdate: Record<string, number> = {};

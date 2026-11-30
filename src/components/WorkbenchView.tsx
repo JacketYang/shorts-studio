@@ -18,7 +18,11 @@ import {
 } from '../workbench/diversity';
 import { buildZip, saveUrl } from '../workbench/engine/download';
 import { renderVideo } from '../workbench/engine/render';
-import type { VideoSpec as WorkbenchSpec } from '../workbench/engine/types';
+import {
+  LANDSCAPE_LAYOUT,
+  PORTRAIT_LAYOUT,
+  type VideoSpec as WorkbenchSpec,
+} from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
 import { WorkbenchCard, type WorkbenchRenderResult } from './WorkbenchCard';
 import { WorkbenchPreviewModal } from './WorkbenchPreviewModal';
@@ -117,7 +121,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   const [zip, setZip] = useState<{ url: string; name: string; n: number; mb: string } | null>(null);
   const [zipping, setZipping] = useState(false);
 
-  const queueRef = useRef<{ spec: WorkbenchSpec; autoDownload: boolean; uploadToChannel: boolean }[]>([]);
+  const queueRef = useRef<
+    { spec: WorkbenchSpec; autoDownload: boolean; uploadToChannel: boolean; aspect: 'portrait' | 'landscape' }[]
+  >([]);
   const runningRef = useRef(false);
   const cancelTokenRef = useRef({ cancelled: false });
   const optsRef = useRef({ resolution, fps, channelId: state.channel.id });
@@ -460,10 +466,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   };
 
   const generateOne = useCallback(
-    async (spec: WorkbenchSpec, autoDownload: boolean, uploadToChannel: boolean) => {
+    async (
+      spec: WorkbenchSpec,
+      autoDownload: boolean,
+      uploadToChannel: boolean,
+      aspect: 'portrait' | 'landscape' = 'portrait'
+    ) => {
       const { resolution: rs, fps: f } = optsRef.current;
-      const width = rs === '1080' ? 1080 : 720;
-      const height = rs === '1080' ? 1920 : 1280;
+      const isLand = aspect === 'landscape';
+      const width = isLand ? (rs === '1080' ? 1920 : 1280) : rs === '1080' ? 1080 : 720;
+      const height = isLand ? (rs === '1080' ? 1080 : 720) : rs === '1080' ? 1920 : 1280;
+      const layout = isLand ? LANDSCAPE_LAYOUT : PORTRAIT_LAYOUT;
       setErrors((e) => {
         const next = { ...e };
         delete next[spec.id];
@@ -472,7 +485,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       setJobs((j) => ({ ...j, [spec.id]: { stage: '构建音画场景', p: 0 } }));
       try {
         await new Promise((r) => setTimeout(r, 20));
-        const scene = buildScene(spec);
+        const scene = buildScene(spec, layout);
         const out = await renderVideo(scene, themeOf(spec), spec.hook, {
           width,
           height,
@@ -539,7 +552,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     while (queueRef.current.length > 0) {
       const job = queueRef.current.shift()!;
       cancelTokenRef.current = { cancelled: false };
-      await generateOne(job.spec, job.autoDownload, job.uploadToChannel);
+      await generateOne(job.spec, job.autoDownload, job.uploadToChannel, job.aspect);
       setQueued((qs) => {
         const next = new Set(qs);
         next.delete(job.spec.id);
@@ -551,9 +564,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   }, [generateOne]);
 
   const enqueueRender = useCallback(
-    (spec: WorkbenchSpec, autoDownload: boolean, uploadToChannel: boolean) => {
+    (
+      spec: WorkbenchSpec,
+      autoDownload: boolean,
+      uploadToChannel: boolean,
+      aspect: 'portrait' | 'landscape' = 'portrait'
+    ) => {
       if (queueRef.current.some((j) => j.spec.id === spec.id)) return;
-      queueRef.current.push({ spec, autoDownload, uploadToChannel });
+      queueRef.current.push({ spec, autoDownload, uploadToChannel, aspect });
       setQueued((qs) => new Set(qs).add(spec.id));
       void pumpQueue();
     },
@@ -611,8 +629,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     setPreviewSpec(s);
   }, []);
 
-  const handleGenerateDownload = useCallback((s: WorkbenchSpec) => {
-    enqueueRender(s, true, false);
+  const handleGenerateDownload = useCallback((s: WorkbenchSpec, aspect: 'portrait' | 'landscape' = 'portrait') => {
+    enqueueRender(s, true, false, aspect);
   }, [enqueueRender]);
 
   const handleEnqueueReview = useCallback((s: WorkbenchSpec) => {
@@ -623,8 +641,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     void handleBatchEnqueue([s], true);
   }, [handleBatchEnqueue]);
 
-  const handleRenderAndSync = useCallback((s: WorkbenchSpec) => {
-    enqueueRender(s, false, true);
+  const handleRenderAndSync = useCallback((s: WorkbenchSpec, aspect: 'portrait' | 'landscape' = 'portrait') => {
+    enqueueRender(s, false, true, aspect);
   }, [enqueueRender]);
 
   const selectedSpecs = specs.filter((s) => selected.has(s.id));
@@ -673,10 +691,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
         <div className="min-w-0 space-y-1">
           <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-slate-900">
             <span aria-hidden="true">🎬</span>
-            <span>Shorts 爆款创意视频工坊（19 种音画引擎）</span>
+            <span>Shorts 爆款创意视频工坊（22 种音画引擎）</span>
           </h2>
           <p className="text-xs text-slate-600">
-            共 <span className="font-mono font-semibold text-slate-900">{specs.length}</span> 条竖屏创意（1080×1920 · MP4 · 带音乐）· 成片统一存入{' '}
+            共 <span className="font-mono font-semibold text-slate-900">{specs.length}</span> 条音画创意（支持 9:16 竖屏与 16:9 横版双布局 · MP4）· 成片统一存入{' '}
             <span className="font-mono font-medium text-slate-800">{storageHint}</span>
           </p>
         </div>

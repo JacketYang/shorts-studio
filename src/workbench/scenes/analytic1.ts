@@ -1,35 +1,59 @@
 import type { AudioEvent, Builder } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { TAU, ball, clamp, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
 /* ---------- Pendulum wave ---------- */
 export const buildPendWave: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 20;
   const T: number = p.T ?? 22;
   const K: number = p.K ?? 15;
+  const loopFade = Boolean(p.loopFade);
   const view: 'rails' | 'wave' = p.view ?? 'rails';
   const f = Array.from({ length: N }, (_, i) => (K + i) / T);
   const sc = scaleFreqs(p.scale ?? 0, 392, N);
   const voice: AudioEvent['voice'] = p.voice ?? 'kalimba';
   const audio: AudioEvent[] = [];
-  const dur = T + 1.4;
+  const dur = loopFade ? T : T + 1.4;
+
+  if (loopFade) {
+    // Cold-start alignment bell chord so t=0 starts bright and matches loop seam
+    audio.push({ t: 0.04, f: 261.63, voice: 'bell', v: 0.36, pan: -0.25 });
+    audio.push({ t: 0.05, f: 329.63, voice: 'bell', v: 0.34, pan: 0 });
+    audio.push({ t: 0.06, f: 392.0, voice: 'bell', v: 0.34, pan: 0.25 });
+  }
+
   for (let i = 0; i < N; i++) {
     for (let k = 0; ; k++) {
       const t = (0.25 + 0.5 * k) / f[i];
-      if (t > dur - 0.5) break;
+      if (t > dur - (loopFade ? 0.25 : 0.5)) break;
       audio.push({ t: t + 0.05, f: sc[i], voice, v: 0.24, pan: (i / (N - 1) - 0.5) * 1.2 });
     }
   }
-  audio.push({ t: T, f: sc[0], voice: 'celesta', v: 0.45, pan: 0 });
-  audio.push({ t: T + 0.03, f: sc[Math.min(N - 1, 4)], voice: 'celesta', v: 0.42, pan: -0.25 });
-  audio.push({ t: T + 0.06, f: sc[Math.min(N - 1, 7)], voice: 'celesta', v: 0.42, pan: 0.25 });
+  const chordT = loopFade ? Math.max(0.5, T - 0.14) : T;
+  audio.push({ t: chordT, f: sc[0], voice: 'celesta', v: 0.45, pan: 0 });
+  audio.push({ t: chordT + 0.03, f: sc[Math.min(N - 1, 4)], voice: 'celesta', v: 0.42, pan: -0.25 });
+  audio.push({ t: chordT + 0.06, f: sc[Math.min(N - 1, 7)], voice: 'celesta', v: 0.42, pan: 0.25 });
+
   const pos = (i: number, t: number) => Math.sin(TAU * f[i] * t);
-  const sp = (view === 'rails' ? 1050 : 880) / (N - 1);
-  const r = clamp(sp * 0.38, 6, 20);
+  const span = view === 'rails' ? (isLand ? 620 : 1050) : (isLand ? 1420 : 880);
+  const sp = span / Math.max(1, N - 1);
+  const r = clamp(sp * 0.38, 6, 22);
+  const centerX = layout.w / 2;
   const xy = (i: number, t: number): [number, number] => {
     const s = pos(i, t);
-    return view === 'rails' ? [540 + 420 * s, 420 + i * sp] : [100 + i * sp, 900 + 470 * s];
+    if (view === 'rails') {
+      return isLand
+        ? [centerX + 580 * s, 210 + i * sp]
+        : [centerX + 420 * s, 420 + i * sp];
+    }
+    return isLand
+      ? [250 + i * sp, 530 + 270 * s]
+      : [100 + i * sp, 900 + 470 * s];
   };
+
   return {
     duration: dur,
     audio,
@@ -40,8 +64,18 @@ export const buildPendWave: Builder = (c, p) => {
         ctx.strokeStyle = theme.muted;
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        if (view === 'rails') { ctx.moveTo(120, 420 + i * sp); ctx.lineTo(960, 420 + i * sp); }
-        else { ctx.moveTo(100 + i * sp, 430); ctx.lineTo(100 + i * sp, 1370); }
+        if (view === 'rails') {
+          const yLine = (isLand ? 210 : 420) + i * sp;
+          const xHalf = isLand ? 580 : 420;
+          ctx.moveTo(centerX - xHalf, yLine);
+          ctx.lineTo(centerX + xHalf, yLine);
+        } else {
+          const xLine = (isLand ? 250 : 100) + i * sp;
+          const yMid = isLand ? 530 : 900;
+          const yAmp = isLand ? 270 : 470;
+          ctx.moveTo(xLine, yMid - yAmp);
+          ctx.lineTo(xLine, yMid + yAmp);
+        }
         ctx.stroke();
       }
       if (view === 'wave') {
@@ -50,7 +84,11 @@ export const buildPendWave: Builder = (c, p) => {
         ctx.strokeStyle = theme.subInk;
         ctx.lineWidth = 4;
         ctx.beginPath();
-        for (let i = 0; i < N; i++) { const [x, y] = xy(i, t); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+        for (let i = 0; i < N; i++) {
+          const [x, y] = xy(i, t);
+          if (i) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
+        }
         ctx.stroke();
         ctx.restore();
       }
@@ -72,11 +110,36 @@ export const buildPendWave: Builder = (c, p) => {
         if (!theme.isLight && fl > 0) halo(ctx, x, y, r * 2.4, col, fl * 0.65);
         ball(ctx, x, y, r * (1 + 0.22 * fl), col, 1.5, theme.isLight);
       }
-      const a = clamp(1 - Math.abs(t - T) / 0.7, 0, 1);
-      if (a > 0) text(ctx, 'ALIGNED!', 540, view === 'rails' ? 1520 : 1470, 84, theme.successInk, { alpha: a });
-      text(ctx, `${Math.min(t, T).toFixed(1)} s`, 540, 1600, 108, theme.ink, { alpha: 0.95 });
+
+      const alignNearEnd = clamp(1 - Math.abs(t - T) / 0.65, 0, 1);
+      const alignAtStart = loopFade ? clamp(1 - t / 0.45, 0, 1) : 0;
+      const a = Math.max(alignNearEnd, alignAtStart);
+      if (loopFade && alignAtStart > 0.05) {
+        ctx.save();
+        ctx.globalAlpha = alignAtStart * 0.14;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, layout.w, layout.h);
+        ctx.restore();
+      }
+      const labelY = isLand ? 905 : view === 'rails' ? 1520 : 1470;
+      const timerY = isLand ? 975 : 1600;
+      const subY = isLand ? 1030 : 1700;
       const rem = Math.max(0, T - t);
-      text(ctx, rem > 0.15 ? `${N} pendulums · sync in ${rem.toFixed(1)} s` : `${N} pendulums · full alignment`, 540, 1700, 38, rem > 0.15 ? theme.accentInk : theme.successInk, { weight: 600 });
+      if (a > 0.05) {
+        text(ctx, '✓ ALIGNED!', centerX, labelY, isLand ? 58 : 84, theme.successInk, { alpha: a });
+      } else if (loopFade && t >= T - 3.4 && t < T - 0.35) {
+        text(ctx, 'WATCH THE LINE...', centerX, labelY, isLand ? 46 : 62, theme.accentInk, { weight: 800 });
+      }
+      text(ctx, `${Math.min(t, T).toFixed(1)} s`, centerX, timerY, isLand ? 68 : 108, theme.ink, { alpha: 0.95 });
+      text(
+        ctx,
+        rem > 0.15 ? `${N} pendulums · sync in ${rem.toFixed(1)} s` : `${N} pendulums · full alignment`,
+        centerX,
+        subY,
+        isLand ? 28 : 38,
+        rem > 0.15 ? theme.accentInk : theme.successInk,
+        { weight: 600 }
+      );
     },
   };
 };

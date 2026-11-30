@@ -113,11 +113,11 @@ export const DEFAULT_AI_CONFIG: AiProviderConfig = {
 4. scene.style.fx.level 取 2 或 3；旋律型视频建议 3。
 5. 强度下限（不要保守）：旋转速度的绝对值 ≥ 12°/s；balls.speed ≥ 0.8；分裂/变化规则的 every_n_bounces ≤ 3；摆的数量 ≥ 12；轨道数 ≥ 8。
 6. hook_line ≤ 6 个英文单词，必须是"问题"或"具体数字承诺"，不要写科普式开场。timeline 里的 hook 必须在 t=0、dur ≤ 2.2。
-7. title ≤ 100 字符，不含 #标签，最多 1 个 emoji，不能复用近期标题骨架；标题里要包含一个具体数字或明确的结果承诺。
-8. duration：全部紧凑控制在 18–26 秒（球桶分拣类 14–20 秒；旋律/摆/轨道类 18–26 秒）。arc 的时间节点必须落在 duration 内。
-9. 每 3 条里至少有 1 条使用"熟悉旋律（recognizability ≥ 4）"；球桶排序类每周最多 1 条。
+7. title ≤ 100 字符，不含 #标签，最多 1 个 emoji，不能复用近期标题骨架；标题里要包含一个具体数字或明确的结果承诺，禁止虚构未验证的百分比声称（如 90% pick wrong）。
+8. duration：全部紧凑控制在 22–30 秒最佳留存区间（尤其是钟摆/卡农/排序竞速控制在 24–29 秒）；描述底部加一句 "Simulated with custom code, no real footage."。
+9. 每 3 条里至少有 1 条使用"熟悉旋律（recognizability ≥ 4）"或算法双栏对比（sortrace）；单栏排序和球桶分拣类每周最多 1 条。
 10. novelty_notes ≥ 25 字符，必须说明"结构上"和"听感上"与最近视频的具体区别（不是只换颜色）。
-11. first_comment ≤ 140 字符，必须是让人想回答的问题（猜歌名/猜球数/猜哪个桶先满）。
+11. first_comment ≤ 140 字符，必须是让人想回答的问题（猜歌名/猜加速比/猜先停时刻）。
 12. 不要输出任何解释文字，只输出符合 schema 的 JSON。`,
     next_episode: `你是 YouTube Shorts 频道续集策划。上一集的内容、机制与 twist 会一并给你。
 

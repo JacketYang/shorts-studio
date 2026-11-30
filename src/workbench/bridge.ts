@@ -48,8 +48,11 @@ const ENGINE_TO_TEMPLATE: Record<string, string> = {
   rain: 'melody-bounce',
   ring: 'melody-bounce',
   multiply: 'melody-bounce',
+  canon: 'melody-bounce',
   plinko: 'ball-sort',
   sorting: 'ball-sort',
+  sortrace: 'ball-sort',
+  rps: 'ball-sort',
   pendwave: 'pendulum-wave',
   orbits: 'orbit-sync',
 };
@@ -59,11 +62,14 @@ const DEFAULT_ENGINE_VOICE: Record<string, string> = {
   rain: 'celesta',
   ring: 'kalimba',
   multiply: 'rhodes',
+  canon: 'marimba',
   plinko: 'marimba',
   sorting: 'blip',
+  sortrace: 'blip',
   pendwave: 'kalimba',
   orbits: 'celesta',
   pi: 'click',
+  rps: 'marimba',
   spiro: 'kalimba',
   lissa: 'rhodes',
   epicycle: 'celesta',
@@ -125,6 +131,9 @@ function extractArena(item: WorkbenchEnqueueItem): string {
   if (item.engine === 'hop' && typeof p.layout === 'string') layout = p.layout;
   else if (item.engine === 'plinko' && typeof p.pegLayout === 'string') layout = p.pegLayout;
   else if ((item.engine === 'sorting' || item.engine === 'pendwave') && typeof p.view === 'string') layout = p.view;
+  else if (item.engine === 'sortrace') layout = `${String(p.leftAlgo ?? 'bubble')}-vs-${String(p.rightAlgo ?? 'quick')}`;
+  else if (item.engine === 'canon') layout = `${String(p.preset ?? 'pachelbel')}-${p.voices ?? 3}v`;
+  else if (item.engine === 'rps') layout = `arena-${(Number(p.perFaction ?? 25) || 25) * 3}`;
   else if (item.engine === 'ring') layout = `k${p.k ?? 3}m${p.m ?? 7}`;
   else if (item.engine === 'multiply') layout = Number(p.gravity ?? 0) > 0 ? 'gravity' : 'zero-g';
   else if ((item.engine === 'spiro' || item.engine === 'phyllo' || item.engine === 'race' || item.engine === 'dpend') && typeof p.mode === 'string') layout = p.mode;
@@ -143,16 +152,22 @@ function extractRule(item: WorkbenchEnqueueItem): string {
       return `star-${p.k ?? 3}-${p.m ?? 7}-d${Math.round(Number(p.drift ?? 0) * 1000)}`;
     case 'multiply':
       return `g${p.gravity ?? 0}-cap${p.cap ?? 70}`;
+    case 'canon':
+      return `canon-${String(p.preset ?? 'pachelbel')}-v${p.voices ?? 3}`;
     case 'plinko':
       return `bins${p.bins ?? 4}-b${p.balls ?? 16}-${String(p.pegLayout ?? 'stagger')}`;
     case 'sorting':
       return `${String(p.algo ?? 'quick')}-${String(p.view ?? 'bars')}-n${p.n ?? 64}`;
+    case 'sortrace':
+      return `${String(p.leftAlgo ?? 'bubble')}-vs-${String(p.rightAlgo ?? 'quick')}-n${p.n ?? 36}`;
     case 'pendwave':
-      return `n${p.n ?? 20}-T${p.T ?? 22}-K${p.K ?? 15}-${String(p.view ?? 'rails')}`;
+      return `n${p.n ?? 20}-T${p.T ?? 22}-K${p.K ?? 15}-${String(p.view ?? 'rails')}${p.loopFade ? '-mk2' : ''}`;
     case 'orbits':
       return `n${p.n ?? 14}-T${p.T ?? 22}-K${p.K ?? 3}-${p.connect ? 'link' : 'free'}`;
     case 'pi':
       return `digits-${p.digits ?? 2}`;
+    case 'rps':
+      return `rps-n${(Number(p.perFaction ?? 25) || 25) * 3}`;
     case 'spiro':
       return p.mode === 'rose' ? `rose-${p.n ?? 3}-${p.dn ?? 1}` : `hypo-${p.R ?? 7}-${p.r ?? 2}`;
     case 'lissa':
@@ -160,7 +175,7 @@ function extractRule(item: WorkbenchEnqueueItem): string {
     case 'epicycle':
       return `shape-${String(p.shape ?? 'heart')}-t${p.terms ?? 70}`;
     case 'times':
-      return `n${p.n ?? 200}-k${p.k1 ?? 10}`;
+      return `n${p.n ?? 200}-k${p.k1 ?? 10}${p.loop ? '-loop' : ''}`;
     case 'phyllo':
       return `${String(p.mode ?? 'grow')}-n${p.n ?? 1400}`;
     case 'dpend':
@@ -180,11 +195,11 @@ function extractRule(item: WorkbenchEnqueueItem): string {
 
 function inferTitlePattern(title: string): TitlePattern {
   const t = title.trim();
-  if (t.endsWith('?') || t.includes('? ') || /^(?:how|why|can|what|which|when)\b/i.test(t)) return 'question';
-  if (/^[\d]+|\b\d+\s+(?:marbles|spheres|pendulums|orbits|rotating|ramps|trials|points|tempo|release)/i.test(t)) {
+  if (t.endsWith('?') || t.includes('? ') || /^(?:how|why|can|what|which|when|who)\b/i.test(t)) return 'question';
+  if (/^[\d]+|\b\d+\s+(?:marbles|spheres|pendulums|orbits|rotating|ramps|trials|points|tempo|release|bouncing)/i.test(t)) {
     return 'number-contrast';
   }
-  if (/test|compare|guess|race|count|spot/i.test(t)) return 'challenge';
+  if (/test|compare|guess|race|count|spot|vs\.?/i.test(t)) return 'challenge';
   if (t.includes('…') || t.includes('...')) return 'ellipsis';
   return 'statement';
 }
@@ -194,20 +209,25 @@ function inferHookStyle(item: WorkbenchEnqueueItem): HookStyle {
   if (item.engine === 'pendwave' || item.engine === 'orbits' || /\bt\s*=|\d+s\b|seconds/.test(text)) {
     return 'countdown';
   }
-  if (item.engine === 'multiply' || (item.engine === 'hop' && Boolean(asObj(item.params).rounds)) || /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×/.test(text)) {
+  if (
+    item.engine === 'multiply' ||
+    item.engine === 'canon' ||
+    (item.engine === 'hop' && Boolean(asObj(item.params).rounds)) ||
+    /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×|3 voices/.test(text)
+  ) {
     return 'escalation';
   }
-  if (item.engine === 'race' || item.engine === 'pi' || /beats|wins|zero|errors|tie/.test(text)) {
+  if (item.engine === 'race' || item.engine === 'pi' || item.engine === 'sortrace' || /beats|wins|zero|errors|tie|vs\b/.test(text)) {
     return 'contrast';
   }
-  if (text.includes('?') || /predict|guess|pick|ratio/.test(text)) {
+  if (item.engine === 'rps' || text.includes('?') || /predict|guess|pick|ratio|survives/.test(text)) {
     return 'prediction';
   }
   return 'mystery';
 }
 
 function inferEnding(engine: string): EndingType {
-  if (['pi', 'plinko', 'sorting', 'race', 'sieve', 'galton', 'epicycle'].includes(engine)) return 'reveal';
+  if (['pi', 'plinko', 'sorting', 'sortrace', 'rps', 'race', 'sieve', 'galton', 'epicycle'].includes(engine)) return 'reveal';
   if (['dpend', 'lorenz'].includes(engine)) return 'cut';
   return 'loop';
 }
@@ -272,6 +292,27 @@ function buildFirstComment(item: WorkbenchEnqueueItem): string {
         `Did you bet on the first color finishing cleanly, or did a last-second bounce throw you off?`,
         `What's more satisfying here: 30 small marbles or 12 fast heavy drops?`,
         `Pick your favorite color lane — did it fill up first or last?`,
+      ]);
+    case 'canon':
+      return pickBySeed([
+        `Notice how one single melody transforms the instant Voice 2 and Voice 3 layer on top?`,
+        `Put headphones on — Voice 1 pans left, Voice 2 sits center, Voice 3 enters on the right.`,
+        `Which canon next: Frère Jacques in 4 parts or Bach's Two-Part Invention?`,
+      ]);
+    case 'sortrace': {
+      const lAlgo = String(p.leftAlgo ?? 'bubble').toUpperCase();
+      const rAlgo = String(p.rightAlgo ?? 'quick').toUpperCase();
+      return pickBySeed([
+        `Did you predict how huge the speed gap between ${lAlgo} and ${rAlgo} actually is?`,
+        `Vote for next week's matchup: Insertion vs Merge, or Heap vs Selection?`,
+        `Headphones pick up both sorts simultaneously — ${lAlgo} in left ear, ${rAlgo} in right.`,
+      ]);
+    }
+    case 'rps':
+      return pickBySeed([
+        `Who did you back at 0:02 — Rock, Paper, or Scissors? And how early did they flip?`,
+        `Wild how a tiny 2-agent lead cascades into total sweep. Run 150 agents next?`,
+        `Try tracking just ONE survivor from 0:00 until the whole arena flips.`,
       ]);
     case 'sorting': {
       const algoName = typeof p.algo === 'string' ? p.algo.toUpperCase() : 'THIS';
@@ -529,11 +570,14 @@ export const WORKBENCH_ENGINE_LABELS: Record<string, string> = {
   rain: '音符雨阵琴键 (Rain)',
   ring: '圆环弹奏多边形 (Ring)',
   multiply: '裂变共振琴球 (Multiply)',
+  canon: '卡农复调拆解 (Canon)',
   plinko: '高尔顿彩色分拣机 (Plinko)',
   sorting: '排序算法可视化之声 (Sorting)',
+  sortrace: '双算法排序竞速 (Sort Race)',
   pendwave: '谐波钟摆共振波 (Pendulum Wave)',
   orbits: '行星轨道相位合奏 (Orbits)',
   pi: '弹性碰撞计算圆周率 (Pi)',
+  rps: '石头剪刀布吞噬生态 (RPS Arena)',
   spiro: '万花尺几何繁花 (Spirograph)',
   lissa: '利萨如和谐波曲线 (Lissajous)',
   epicycle: '傅里叶本轮叠画 (Epicycle)',
@@ -607,15 +651,19 @@ const HIGH_IMPACT_ENGINES = new Set([
   'rain',
   'ring',
   'multiply',
+  'canon',
   'pendwave',
   'orbits',
   'plinko',
   'sorting',
+  'sortrace',
   'spiro',
   'epicycle',
+  'times',
   'dpend',
   'lorenz',
   'pi',
+  'rps',
   'race',
 ]);
 
@@ -900,6 +948,40 @@ export function buildWorkbenchBindingForDraft(opts: {
     case 'pi':
       category = 'math';
       wbParams = { digits: 2, voice: 'click', tempoScale: 1.05, echo: true };
+      break;
+    case 'canon':
+      category = 'music';
+      wbParams = {
+        preset: step % 3 === 2 ? 'frere' : 'pachelbel',
+        voices: step % 2 === 0 ? 3 : 4,
+        beatSec: 0.58,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'sortrace':
+      category = 'algo';
+      wbParams = {
+        leftAlgo: (['bubble', 'insertion', 'selection', 'cocktail'] as const)[step % 4],
+        rightAlgo: (['quick', 'merge', 'heap', 'radix'] as const)[step % 4],
+        n: 36,
+        dur: 28,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: false,
+      };
+      break;
+    case 'rps':
+      category = 'phys';
+      wbParams = {
+        perFaction: 25,
+        dur: 28,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
       break;
     case 'race':
       category = 'phys';

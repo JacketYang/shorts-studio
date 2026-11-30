@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, CheckCircle2, Info, Save, ShieldAlert, Shuffle, Wand2, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Save, ShieldAlert, Shuffle, Wand2, X } from 'lucide-react';
 import {
   auditPublishMetadata,
   diversifyMetadataLocal,
   sanitizeMetadataCandidate,
 } from '../domain/metadata-guard';
+import { copyText } from '../workbench/engine/download';
 import type { RejectionReasonTag } from '../domain/types';
 import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
@@ -47,6 +48,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [metaNotice, setMetaNotice] = useState<string | null>(null);
+  const [copiedFirstComment, setCopiedFirstComment] = useState(false);
+  const [manualChecks, setManualChecks] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -60,6 +63,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
       setNote('');
       setErrorMsg(null);
       setMetaNotice(null);
+      setCopiedFirstComment(false);
+      setManualChecks({});
     }
   }, [currentSpec?.id]);
 
@@ -504,34 +509,79 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 border-y border-slate-100 py-3 text-xs">
-            <div>
-              <div className="text-slate-500">差异度评分 / 判定</div>
-              <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums">
-                {currentRender.novelty.score}/100 ({
-                  currentRender.novelty.verdict === 'pass'
-                    ? '通过'
-                    : currentRender.novelty.verdict === 'warn'
-                      ? '告警'
-                      : '阻断'
-                })
+          <div className="space-y-3 border-y border-slate-100 py-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <div className="text-slate-500">差异度评分 / 判定</div>
+                <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums">
+                  {currentRender.novelty.score}/100 ({
+                    currentRender.novelty.verdict === 'pass'
+                      ? '通过'
+                      : currentRender.novelty.verdict === 'warn'
+                        ? '告警'
+                        : '阻断'
+                  })
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">实质差异说明 (novelty_notes)</div>
+                <div className="mt-1 text-slate-800">{currentSpec.spec.concept.novelty_notes}</div>
               </div>
             </div>
-            <div>
-              <div className="text-slate-500">提问式首评 (发布后自动发送)</div>
-              <div className="mt-1 font-mono text-slate-800 truncate">{currentSpec.spec.publish.first_comment || '无'}</div>
-            </div>
-            <div className="col-span-2">
-              <div className="text-slate-500">实质差异说明 (novelty_notes)</div>
-              <div className="mt-1 text-slate-800">{currentSpec.spec.concept.novelty_notes}</div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">提问式首评 (发布后 5 分钟内复制置顶)</span>
+                <button
+                  type="button"
+                  disabled={!currentSpec.spec.publish.first_comment}
+                  onClick={() => {
+                    const txt = currentSpec.spec.publish.first_comment || '';
+                    if (!txt) return;
+                    void copyText(txt).then((ok) => {
+                      if (ok) {
+                        setCopiedFirstComment(true);
+                        setTimeout(() => setCopiedFirstComment(false), 1600);
+                      }
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  {copiedFirstComment ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                  {copiedFirstComment ? '已复制首评' : '复制首评'}
+                </button>
+              </div>
+              <div className="mt-1.5 select-all font-mono text-xs leading-relaxed text-slate-800">
+                {currentSpec.spec.publish.first_comment || '无（建议补充提问式评论刺激互动）'}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-            <span>
-              YouTube Data API 不支持自动置顶评论。系统会在发布后自动发出首评，如需置顶请在 YouTube Studio 手动点击「置顶」。
-            </span>
+          <div
+            data-testid="review-publish-checklist"
+            className="rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700 space-y-2"
+          >
+            <div className="font-semibold text-slate-900">发布前 4 项人工检查清单</div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {[
+                { key: 'kids', label: '1. Not Made for Kids（非儿童内容，保留评论区）' },
+                { key: 'related', label: '2. Related Video 挂载对应 16:9 横版合集长视频' },
+                { key: 'pin', label: '3. 发布后 5 分钟内在 Studio 手动置顶 first_comment' },
+                { key: 'disclosure', label: '4. 确认时长 22–30s 且描述含 Simulated with custom code' },
+              ].map((chk) => (
+                <label key={chk.key} className="flex cursor-pointer items-start gap-2 rounded bg-white px-2.5 py-1.5 border border-slate-200/80">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(manualChecks[chk.key])}
+                    onChange={(e) =>
+                      setManualChecks((prev) => ({ ...prev, [chk.key]: e.target.checked }))
+                    }
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-slate-900"
+                  />
+                  <span className="leading-snug">{chk.label}</span>
+                </label>
+              ))}
+            </div>
           </div>
 
           {/* Rejection reason tags */}

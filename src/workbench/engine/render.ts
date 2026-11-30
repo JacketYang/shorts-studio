@@ -10,8 +10,8 @@ import {
 } from 'mediabunny';
 import { drawFrame } from './frame.ts';
 import { makeAudioBuffer, SR } from './audio.ts';
-import type { Scene, Theme } from './types.ts';
-import { H, W } from './types.ts';
+import type { LayoutSpec, Scene, Theme } from './types.ts';
+import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from './types.ts';
 
 export interface RenderOpts {
   width: number;
@@ -93,15 +93,16 @@ async function encodeWebCodecs(scene: Scene, theme: Theme, hook: string, audio: 
   await output.start();
   o.onProgress(0.02, '编码音频');
   await as.add(audio);
+  const layout: LayoutSpec = o.width > o.height ? LANDSCAPE_LAYOUT : PORTRAIT_LAYOUT;
   const total = Math.round(scene.duration * o.fps);
-  ctx.setTransform(o.width / W, 0, 0, o.height / H, 0, 0);
+  ctx.setTransform(o.width / layout.w, 0, 0, o.height / layout.h, 0, 0);
   for (let i = 0; i < total; i++) {
     if (o.token.cancelled) {
       await output.cancel();
       throw new Error('cancelled');
     }
     ctx.save();
-    drawFrame(ctx, scene, theme, hook, i / o.fps);
+    drawFrame(ctx, scene, theme, hook, i / o.fps, layout);
     ctx.restore();
     await vs.add(i / o.fps, 1 / o.fps);
     if (i % 5 === 0) {
@@ -121,8 +122,9 @@ async function encodeWebCodecs(scene: Scene, theme: Theme, hook: string, audio: 
 }
 
 async function recordRealtime(scene: Scene, theme: Theme, hook: string, audio: AudioBuffer, o: RenderOpts): Promise<RenderResult> {
+  const layout: LayoutSpec = o.width > o.height ? LANDSCAPE_LAYOUT : PORTRAIT_LAYOUT;
   const { canvas, ctx } = makeCanvas(o);
-  ctx.setTransform(o.width / W, 0, 0, o.height / H, 0, 0);
+  ctx.setTransform(o.width / layout.w, 0, 0, o.height / layout.h, 0, 0);
   const cands = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   const mime = cands.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
   if (!mime) throw new Error('当前浏览器不支持视频导出，请使用最新版 Chrome / Edge');
@@ -150,7 +152,7 @@ async function recordRealtime(scene: Scene, theme: Theme, hook: string, audio: A
         return;
       }
       ctx.save();
-      drawFrame(ctx, scene, theme, hook, t);
+      drawFrame(ctx, scene, theme, hook, t, layout);
       ctx.restore();
       o.onProgress(t / scene.duration, '实时录制中（请保持页面在前台）');
       requestAnimationFrame(tick);

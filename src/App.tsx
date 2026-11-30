@@ -29,6 +29,9 @@ import { VideosView } from './components/VideosView';
 import { WorkbenchView } from './components/WorkbenchView';
 import { formatUtc8DateTime } from './lib/studio-display';
 import type { StudioState } from './types/ui';
+import { buildCatalog } from './workbench/catalog/catalog';
+
+const WORKBENCH_CATALOG_COUNT = buildCatalog().length;
 
 type NavTab =
   | 'overview'
@@ -44,7 +47,7 @@ type NavTab =
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: '总览', icon: LayoutDashboard },
-  { id: 'workbench', label: '视频工坊 (215)', icon: Film },
+  { id: 'workbench', label: `视频工坊 (${WORKBENCH_CATALOG_COUNT})`, icon: Film },
   { id: 'library', label: '创意库与导入', icon: FolderKanban },
   { id: 'studio', label: '制作与渲染', icon: Clapperboard },
   { id: 'review', label: '审核队列', icon: CheckSquare },

@@ -50,10 +50,20 @@ export interface Scene {
   draw: (ctx: Ctx, t: number) => void;
 }
 
+export interface LayoutSpec {
+  w: number;
+  h: number;
+  kind: 'portrait' | 'landscape';
+}
+
+export const PORTRAIT_LAYOUT: LayoutSpec = { w: W, h: H, kind: 'portrait' };
+export const LANDSCAPE_LAYOUT: LayoutSpec = { w: 1920, h: 1080, kind: 'landscape' };
+
 export interface BuildCtx {
   rng: () => number;
   theme: Theme;
   seed: number;
+  layout?: LayoutSpec;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

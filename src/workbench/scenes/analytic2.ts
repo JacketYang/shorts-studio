@@ -1,4 +1,5 @@
 import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { TAU, ambient, ball, clamp, halo, hsl, pal, scaleFreqs, text } from '../engine/util.ts';
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
@@ -305,24 +306,58 @@ export const buildEpicycle: Builder = (c, p) => {
 /* ---------- Times table on a circle (cardioid → nephroid → ...) ---------- */
 export const buildTimes: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 200;
   const k0 = 2;
   const k1: number = p.k1 ?? 10;
   const dur: number = p.dur ?? 26;
-  const R = 430;
-  const P = (i: number): [number, number] => { const a = -Math.PI / 2 + (i / N) * TAU; return [CX + R * Math.cos(a), CY + R * Math.sin(a)]; };
+  const loopMode = Boolean(p.loop);
+  const cx = isLand ? 680 : CX;
+  const cy = isLand ? 545 : CY;
+  const R = isLand ? 330 : 430;
+  const P = (i: number): [number, number] => {
+    const a = -Math.PI / 2 + (i / N) * TAU;
+    return [cx + R * Math.cos(a), cy + R * Math.sin(a)];
+  };
   const audio: AudioEvent[] = [];
   const sc = scaleFreqs(p.scale ?? 0, 261.63, 12);
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
-  for (let k = 2; k <= k1; k++) audio.push({ t: ((k - k0) / (k1 - k0)) * dur + 0.1, f: sc[(k - 2) % sc.length], voice, v: 0.65 });
-  audio.push({ t: 0.1, f: 98, voice: 'pad', d: dur + 2, v: 0.4 });
-  audio.push({ t: 0.1, f: 147, voice: 'pad', d: dur + 2, v: 0.35 });
-  for (let t = 0.5; t < dur; t += 0.5) audio.push({ t, f: sc[Math.floor(((t / dur) * 20 + (t * 3) % 3)) % sc.length] * 2, voice: 'blip', v: 0.15 });
+
+  if (loopMode) {
+    // Seamless 2 -> k1 -> 2 cosine sweep with integer cusp milestone chimes
+    audio.push({ t: 0.08, f: sc[0], voice, v: 0.55 });
+    audio.push({ t: 0.1, f: 98, voice: 'pad', d: dur - 0.2, v: 0.36 });
+    audio.push({ t: 0.1, f: 147, voice: 'pad', d: dur - 0.2, v: 0.3 });
+    for (let k = k0 + 1; k <= k1; k++) {
+      const frac = clamp((k - k0) / Math.max(1e-6, k1 - k0), 0, 1);
+      const uUp = Math.acos(1 - 2 * frac) / TAU;
+      const tUp = uUp * dur;
+      const tDown = (1 - uUp) * dur;
+      const noteF = sc[(k - 2) % sc.length];
+      audio.push({ t: tUp, f: noteF, voice, v: 0.65, pan: -0.15 });
+      if (Math.abs(tDown - tUp) > 0.35 && tDown < dur - 0.25) {
+        audio.push({ t: tDown, f: noteF * 1.5, voice, v: 0.52, pan: 0.15 });
+      }
+    }
+    for (let t = 0.5; t < dur - 0.3; t += 0.5) {
+      audio.push({ t, f: sc[Math.floor(((t / dur) * 20 + (t * 3) % 3)) % sc.length] * 2, voice: 'blip', v: 0.14 });
+    }
+  } else {
+    for (let k = 2; k <= k1; k++) audio.push({ t: ((k - k0) / (k1 - k0)) * dur + 0.1, f: sc[(k - 2) % sc.length], voice, v: 0.65 });
+    audio.push({ t: 0.1, f: 98, voice: 'pad', d: dur + 2, v: 0.4 });
+    audio.push({ t: 0.1, f: 147, voice: 'pad', d: dur + 2, v: 0.35 });
+    for (let t = 0.5; t < dur; t += 0.5) audio.push({ t, f: sc[Math.floor(((t / dur) * 20 + (t * 3) % 3)) % sc.length] * 2, voice: 'blip', v: 0.15 });
+  }
+
   return {
-    duration: dur + 1.5,
+    duration: loopMode ? dur : dur + 1.5,
     audio,
     draw(ctx, t) {
-      const k = k0 + (k1 - k0) * clamp(t / dur, 0, 1);
+      const u = clamp(t / dur, 0, 1);
+      const k = loopMode
+        ? k0 + ((k1 - k0) / 2) * (1 - Math.cos(TAU * u))
+        : k0 + (k1 - k0) * u;
       ctx.lineWidth = 2.0;
       const usePal = theme.style === 'paper' || theme.style === 'bauhaus';
       for (let i = 0; i < N; i++) {
@@ -342,11 +377,23 @@ export const buildTimes: Builder = (c, p) => {
       ctx.strokeStyle = theme.muted;
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(CX, CY, R, 0, TAU);
+      ctx.arc(cx, cy, R, 0, TAU);
       ctx.stroke();
-      const near = Math.abs(k - Math.round(k)) < 0.04;
-      text(ctx, `× ${k.toFixed(2)}`, 540, 1520, 136, theme.ink);
-      text(ctx, near ? (Math.round(k) === 2 ? 'CARDIOID' : Math.round(k) === 3 ? 'NEPHROID' : `${Math.round(k) - 1} CUSPS`) : `${N} points · i → k·i`, 540, 1650, 48, near ? theme.successInk : theme.accentInk);
+
+      const near = Math.abs(k - Math.round(k)) < 0.08;
+      const rk = Math.round(k);
+      const cuspText = near
+        ? rk === 2
+          ? 'CARDIOID ♥'
+          : rk === 3
+            ? 'NEPHROID'
+            : `${rk - 1} CUSPS`
+        : `${N} points · i → k·i`;
+      const tx = isLand ? 1420 : 540;
+      const ty = isLand ? 500 : 1520;
+      const subY = isLand ? 610 : 1650;
+      text(ctx, `× ${k.toFixed(2)}`, tx, ty, isLand ? 120 : 136, theme.ink);
+      text(ctx, cuspText, tx, subY, isLand ? 44 : 48, near ? theme.successInk : theme.accentInk);
     },
   };
 };
