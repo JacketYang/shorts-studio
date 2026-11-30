@@ -299,7 +299,30 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = React.memo(({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {channelStatus.inChannel ? (
+          {channelStatus.remoteMatch ? (
+            channelStatus.remoteMatch.yt_video_id ? (
+              <a
+                href={`https://www.youtube.com/shorts/${channelStatus.remoteMatch.yt_video_id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`已自动匹配 YouTube 线上视频：${channelStatus.remoteMatch.remote_title}（${channelStatus.remoteMatch.views.toLocaleString('en-US')} 播放）`}
+                className="font-medium text-emerald-700 hover:underline"
+              >
+                ✓ YT已发
+                {channelStatus.remoteMatch.views > 0
+                  ? ` (${channelStatus.remoteMatch.views >= 1000 ? `${(channelStatus.remoteMatch.views / 1000).toFixed(1)}k` : channelStatus.remoteMatch.views})`
+                  : ''}
+                ↗
+              </a>
+            ) : (
+              <span
+                className="font-medium text-emerald-700"
+                title={channelStatus.remoteMatch.remote_title}
+              >
+                ✓ 已发布
+              </span>
+            )
+          ) : channelStatus.inChannel ? (
             <span
               className={`font-medium ${
                 channelStatus.status === 'published'

@@ -14,6 +14,7 @@ import { AiSettingsCard } from './settings/AiSettingsCard';
 import { SecretsCard } from './settings/SecretsCard';
 import { ChannelAccountCard } from './settings/ChannelAccountCard';
 import { StorageSettingsCard } from './settings/StorageSettingsCard';
+import { SnapshotSyncCard } from './settings/SnapshotSyncCard';
 
 interface SettingsViewProps {
   state: StudioState;
@@ -356,6 +357,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ state, onRefresh, on
                   saveMsg={saveMsg}
                   setSaveMsg={setSaveMsg}
                 />
+
+                <SnapshotSyncCard onRefresh={onRefresh} busy={busy} setBusy={setBusy} />
         </div>
       )}
 

@@ -45,7 +45,10 @@ import type {
   TrendSignalRecord,
   VideoRecord,
   VideoSpec,
+  WorkbenchPublishedLink,
+  WorkspaceMergeSummary,
 } from '../domain/types.ts';
+export type { WorkspaceMergeSummary };
 import { computeSpecHash } from '../domain/videospec.ts';
 import {
   cleanupChannelMediaFiles,
@@ -242,6 +245,8 @@ export interface StudioDatabase {
   reference_channels: ReferenceChannelRecord[];
   reference_videos: ReferenceVideoRecord[];
   trend_signals: TrendSignalRecord[];
+  /** 按频道保存的工坊已发布绑定/手动确认记录 */
+  workbench_links?: Record<string, Record<string, WorkbenchPublishedLink>>;
   /** 后台表单保存的凭据；留空则回退到环境变量 */
   secrets?: Partial<AppSecrets>;
 }
@@ -253,7 +258,7 @@ export function resolveDbPath(overridePath?: string): string {
 
 const DB_PATH = resolveDbPath();
 
-function createSeedDatabase(): StudioDatabase {
+export function createSeedDatabase(): StudioDatabase {
   const now = '2026-11-13T08:00:00.000Z';
   const channels: Channel[] = [
     {
@@ -986,6 +991,19 @@ function createSeedDatabase(): StudioDatabase {
   };
 }
 
+export function pruneStaleMockRemoteVideos(remoteVideos: RemoteVideo[]): RemoteVideo[] {
+  const channelsWithReal = new Set<string>();
+  for (const rv of remoteVideos) {
+    if (!rv.yt_video_id.startsWith('YT_')) {
+      channelsWithReal.add(rv.channel_id);
+    }
+  }
+  if (channelsWithReal.size === 0) return remoteVideos;
+  return remoteVideos.filter(
+    (rv) => !channelsWithReal.has(rv.channel_id) || !rv.yt_video_id.startsWith('YT_')
+  );
+}
+
 let cachedDb: StudioDatabase | null = null;
 
 function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
@@ -994,6 +1012,7 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
     const allowed = Array.from(new Set([...(p.allowed_templates ?? []), 'pendulum-wave', 'orbit-sync']));
     return { ...p, allowed_templates: allowed };
   });
+  const remoteVideos = pruneStaleMockRemoteVideos(raw.remote_videos ?? seed.remote_videos);
   return {
     channels: raw.channels ?? seed.channels,
     profiles,
@@ -1005,7 +1024,7 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
     renders: raw.renders ?? seed.renders,
     reviews: raw.reviews ?? seed.reviews,
     videos: raw.videos ?? seed.videos,
-    remote_videos: raw.remote_videos ?? seed.remote_videos,
+    remote_videos: remoteVideos,
     compilations: raw.compilations ?? seed.compilations,
     quota_ledger: raw.quota_ledger ?? seed.quota_ledger,
     ai_calls: raw.ai_calls ?? seed.ai_calls,
@@ -1016,6 +1035,7 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
     reference_channels: raw.reference_channels ?? seed.reference_channels,
     reference_videos: raw.reference_videos ?? seed.reference_videos,
     trend_signals: raw.trend_signals ?? seed.trend_signals,
+    workbench_links: raw.workbench_links && typeof raw.workbench_links === 'object' ? raw.workbench_links : {},
     secrets: raw.secrets ?? ({} as Partial<AppSecrets>),
   };
 }
@@ -1139,6 +1159,7 @@ export function getChannelScopedState(db: StudioDatabase, channelId: string) {
     ai_calls: db.ai_calls.filter((a) => a.channel_id === cid),
     audit_log: db.audit_log.filter((a) => a.channel_id === cid).slice(-30),
     jobs: db.jobs.filter((j) => j.channel_id === cid).slice(-30),
+    workbench_links: db.workbench_links?.[cid] ?? {},
   };
 }
 
@@ -2507,5 +2528,521 @@ export function updateSpecCreative(
 
   return { spec: specRec, render: activeRender, metadataAudit };
 }
+
+export function setWorkbenchPublishedLink(
+  db: StudioDatabase,
+  params: {
+    channelId: string;
+    baseId: string;
+    published: boolean;
+    ytVideoId?: string | null;
+    remoteTitle?: string | null;
+    note?: string;
+  }
+): Record<string, WorkbenchPublishedLink> {
+  if (!db.workbench_links) db.workbench_links = {};
+  if (!db.workbench_links[params.channelId]) db.workbench_links[params.channelId] = {};
+  const map = db.workbench_links[params.channelId];
+  const cleanBase = params.baseId.split('~')[0].trim();
+  if (!cleanBase) return map;
+
+  if (params.published) {
+    map[cleanBase] = {
+      base_id: cleanBase,
+      yt_video_id: params.ytVideoId ?? map[cleanBase]?.yt_video_id ?? null,
+      remote_title: params.remoteTitle ?? map[cleanBase]?.remote_title ?? null,
+      note: params.note ?? map[cleanBase]?.note,
+      marked_at: new Date().toISOString(),
+    };
+  } else {
+    delete map[cleanBase];
+  }
+  return map;
+}
+
+const SPEC_STATUS_RANK: Record<SpecRecord['status'], number> = {
+  rejected: 1,
+  qa_failed: 2,
+  idea: 3,
+  spec_ready: 4,
+  queued: 5,
+  rendering: 6,
+  rendered: 7,
+  in_review: 8,
+  approved: 9,
+  scheduled: 10,
+  published: 11,
+  measured: 12,
+};
+
+const VIDEO_STATE_RANK: Record<VideoRecord['state'], number> = {
+  withdrawn: 1,
+  failed: 2,
+  scheduled: 3,
+  semi_manual_pending: 4,
+  uploading: 5,
+  published: 6,
+};
+
+const PLACEHOLDER_YT_CHANNELS = new Set(['UC_PHYSICS_MUSIC_01', 'UC_ALGO_SOUNDS_02']);
+
+export function mergeWorkspaceSnapshot(
+  targetDb: StudioDatabase,
+  incomingRaw: unknown,
+  options: { dryRun?: boolean } = {}
+): { summary: WorkspaceMergeSummary } {
+  if (!incomingRaw || typeof incomingRaw !== 'object' || Array.isArray(incomingRaw)) {
+    throw new Error('导入的快照必须是有效的 JSON 对象');
+  }
+  const inc = incomingRaw as Partial<StudioDatabase>;
+  const hasSnapshotFields =
+    Array.isArray(inc.channels) ||
+    Array.isArray(inc.specs) ||
+    Array.isArray(inc.videos) ||
+    Array.isArray(inc.remote_videos) ||
+    Array.isArray(inc.renders) ||
+    (inc.workbench_links && typeof inc.workbench_links === 'object');
+  if (!hasSnapshotFields) {
+    throw new Error('导入 JSON 缺少 channels / specs / videos / remote_videos 字段，请从工作台「导出备份」获取文件');
+  }
+
+  const dryRun = Boolean(options.dryRun);
+  const working = dryRun ? structuredClone(targetDb) : targetDb;
+
+  const summary: WorkspaceMergeSummary = {
+    dry_run: dryRun,
+    addedChannels: 0,
+    addedSpecs: 0,
+    updatedSpecs: 0,
+    addedRenders: 0,
+    addedVideos: 0,
+    updatedVideos: 0,
+    addedRemoteVideos: 0,
+    updatedRemoteVideos: 0,
+    addedMelodies: 0,
+    addedReviews: 0,
+    addedIdeas: 0,
+    addedComments: 0,
+    addedReferences: 0,
+    addedManualLinks: 0,
+    preservedLocalOAuthChannels: [],
+    newSpecsPreview: [],
+    updatedVideosPreview: [],
+  };
+
+  // 1. Channels & Profiles (strictly preserve local OAuth tokens & secrets)
+  const channelIdMap = new Map<string, string>();
+  const defaultTargetChannelId = working.channels[0]?.id ?? 'ch-physics-music';
+
+  for (const incCh of inc.channels ?? []) {
+    if (!incCh || typeof incCh.id !== 'string') continue;
+    const match =
+      working.channels.find((c) => c.id === incCh.id) ??
+      working.channels.find((c) => c.slug === incCh.slug) ??
+      (!PLACEHOLDER_YT_CHANNELS.has(incCh.yt_channel_id)
+        ? working.channels.find((c) => c.yt_channel_id === incCh.yt_channel_id)
+        : undefined);
+
+    if (match) {
+      channelIdMap.set(incCh.id, match.id);
+      if (match.oauth_connected && match.oauth_refresh_token_enc) {
+        summary.preservedLocalOAuthChannels.push(match.title);
+      }
+      if (incCh.api_audit_verified) {
+        match.api_audit_verified = true;
+      }
+      if (incCh.last_synced_at && (!match.last_synced_at || incCh.last_synced_at > match.last_synced_at)) {
+        match.last_synced_at = incCh.last_synced_at;
+      }
+      if (
+        incCh.yt_channel_id &&
+        !PLACEHOLDER_YT_CHANNELS.has(incCh.yt_channel_id) &&
+        PLACEHOLDER_YT_CHANNELS.has(match.yt_channel_id)
+      ) {
+        match.yt_channel_id = incCh.yt_channel_id;
+        if (incCh.title) match.title = incCh.title;
+      }
+    } else {
+      const safeChannel: Channel = {
+        ...structuredClone(incCh),
+        oauth_connected: false,
+        oauth_connected_at: null,
+        oauth_refresh_token_enc: null,
+        token_scopes: [],
+      };
+      working.channels.push(safeChannel);
+      channelIdMap.set(incCh.id, safeChannel.id);
+      summary.addedChannels++;
+
+      const incProfile = (inc.profiles ?? []).find((p) => p.channel_id === incCh.id);
+      if (incProfile) {
+        working.profiles.push(structuredClone(incProfile));
+      }
+    }
+  }
+
+  const mapChannelId = (cid: string | undefined): string =>
+    (cid ? channelIdMap.get(cid) : undefined) ??
+    (cid && working.channels.some((c) => c.id === cid) ? cid : defaultTargetChannelId);
+
+  // 2. Melodies
+  const existingMelodyIds = new Set(working.melodies.map((m) => m.id));
+  for (const mel of inc.melodies ?? []) {
+    if (!mel?.id || existingMelodyIds.has(mel.id)) continue;
+    const cloned = structuredClone(mel);
+    if (cloned.channel_id) cloned.channel_id = mapChannelId(cloned.channel_id);
+    working.melodies.push(cloned);
+    existingMelodyIds.add(cloned.id);
+    summary.addedMelodies++;
+  }
+
+  // 3. Specs (dedup by id / spec_hash / spec_key / workbench_id)
+  const specIdMap = new Map<string, string>();
+  const usedSpecIds = new Set(working.specs.map((s) => s.id));
+  for (const incSpec of inc.specs ?? []) {
+    if (!incSpec?.id || !incSpec.spec) continue;
+    const targetCid = mapChannelId(incSpec.channel_id);
+    const wbBase = incSpec.workbench_id?.split('~')[0];
+    const existing =
+      working.specs.find((s) => s.id === incSpec.id && s.channel_id === targetCid) ??
+      working.specs.find((s) => s.channel_id === targetCid && s.spec_hash === incSpec.spec_hash) ??
+      working.specs.find((s) => s.channel_id === targetCid && s.spec.spec_key === incSpec.spec.spec_key) ??
+      (wbBase
+        ? working.specs.find(
+            (s) =>
+              s.channel_id === targetCid &&
+              (s.workbench_id === incSpec.workbench_id || s.workbench_id?.split('~')[0] === wbBase)
+          )
+        : undefined);
+
+    if (existing) {
+      specIdMap.set(incSpec.id, existing.id);
+      let changed = false;
+      if (!existing.workbench_id && incSpec.workbench_id) {
+        existing.workbench_id = incSpec.workbench_id;
+        changed = true;
+      }
+      const incRank = SPEC_STATUS_RANK[incSpec.status] ?? 0;
+      const curRank = SPEC_STATUS_RANK[existing.status] ?? 0;
+      if (incRank > curRank) {
+        existing.status = incSpec.status;
+        existing.updated_at = incSpec.updated_at > existing.updated_at ? incSpec.updated_at : existing.updated_at;
+        changed = true;
+      }
+      if (changed) summary.updatedSpecs++;
+    } else {
+      let nextId = incSpec.id;
+      if (usedSpecIds.has(nextId)) {
+        nextId = `${incSpec.id}-imp-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      usedSpecIds.add(nextId);
+      const cloned: SpecRecord = {
+        ...structuredClone(incSpec),
+        id: nextId,
+        channel_id: targetCid,
+      };
+      working.specs.unshift(cloned);
+      specIdMap.set(incSpec.id, nextId);
+      summary.addedSpecs++;
+      if (summary.newSpecsPreview.length < 8) {
+        summary.newSpecsPreview.push({
+          id: nextId,
+          title: cloned.spec.publish?.title ?? cloned.spec.concept?.working_title ?? nextId,
+          status: cloned.status,
+        });
+      }
+    }
+  }
+
+  // 4. Renders
+  const renderIdMap = new Map<string, string>();
+  const usedRenderIds = new Set(working.renders.map((r) => r.id));
+  for (const incRnd of inc.renders ?? []) {
+    if (!incRnd?.id) continue;
+    const targetCid = mapChannelId(incRnd.channel_id);
+    const targetSpecId = specIdMap.get(incRnd.spec_id) ?? incRnd.spec_id;
+    const existing =
+      working.renders.find((r) => r.id === incRnd.id && r.channel_id === targetCid) ??
+      working.renders.find(
+        (r) =>
+          r.channel_id === targetCid &&
+          r.spec_id === targetSpecId &&
+          (r.sim_hash === incRnd.sim_hash ||
+            (r.workbench_meta?.base_id && r.workbench_meta.base_id === incRnd.workbench_meta?.base_id))
+      );
+
+    if (existing) {
+      renderIdMap.set(incRnd.id, existing.id);
+      if (!existing.workbench_meta && incRnd.workbench_meta) {
+        existing.workbench_meta = structuredClone(incRnd.workbench_meta);
+      }
+      if (!existing.visual_qa && incRnd.visual_qa) {
+        existing.visual_qa = structuredClone(incRnd.visual_qa);
+      }
+      if (!existing.auto_qa && incRnd.auto_qa) {
+        existing.auto_qa = structuredClone(incRnd.auto_qa);
+      }
+    } else {
+      let nextId = incRnd.id;
+      if (usedRenderIds.has(nextId)) {
+        nextId = `${incRnd.id}-imp-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      usedRenderIds.add(nextId);
+      const cloned: RenderRecord = {
+        ...structuredClone(incRnd),
+        id: nextId,
+        channel_id: targetCid,
+        spec_id: targetSpecId,
+        // Remote environment local media files aren't transferred in JSON snapshot
+        media_ready: false,
+        media_ext: null,
+        media_bytes: null,
+        media_uploaded_at: null,
+      };
+      working.renders.unshift(cloned);
+      renderIdMap.set(incRnd.id, nextId);
+      summary.addedRenders++;
+    }
+  }
+
+  // 5. Videos (dedup by id / yt_video_id / idempotency_key / spec_id)
+  const usedVideoIds = new Set(working.videos.map((v) => v.id));
+  for (const incVid of inc.videos ?? []) {
+    if (!incVid?.id) continue;
+    const targetCid = mapChannelId(incVid.channel_id);
+    const targetSpecId = specIdMap.get(incVid.spec_id) ?? incVid.spec_id;
+    const targetRenderId = renderIdMap.get(incVid.render_id) ?? incVid.render_id;
+
+    const existing =
+      working.videos.find((v) => v.id === incVid.id && v.channel_id === targetCid) ??
+      (incVid.yt_video_id
+        ? working.videos.find((v) => v.channel_id === targetCid && v.yt_video_id === incVid.yt_video_id)
+        : undefined) ??
+      working.videos.find((v) => v.channel_id === targetCid && v.idempotency_key === incVid.idempotency_key) ??
+      working.videos.find(
+        (v) => v.channel_id === targetCid && v.spec_id === targetSpecId && v.state !== 'withdrawn'
+      );
+
+    if (existing) {
+      let changed = false;
+      const incRank = VIDEO_STATE_RANK[incVid.state] ?? 0;
+      const curRank = VIDEO_STATE_RANK[existing.state] ?? 0;
+      if (incRank > curRank) {
+        existing.state = incVid.state;
+        changed = true;
+      }
+      if (!existing.yt_video_id && incVid.yt_video_id) {
+        existing.yt_video_id = incVid.yt_video_id;
+        changed = true;
+      }
+      if (!existing.published_at && incVid.published_at) {
+        existing.published_at = incVid.published_at;
+        changed = true;
+      }
+      if (!existing.first_comment_posted && incVid.first_comment_posted) {
+        existing.first_comment_posted = true;
+        changed = true;
+      }
+      if (changed) {
+        summary.updatedVideos++;
+        if (summary.updatedVideosPreview.length < 8) {
+          summary.updatedVideosPreview.push({
+            id: existing.id,
+            title: existing.title,
+            state: existing.state,
+            yt_video_id: existing.yt_video_id,
+          });
+        }
+      }
+    } else {
+      let nextId = incVid.id;
+      if (usedVideoIds.has(nextId)) {
+        nextId = `${incVid.id}-imp-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      usedVideoIds.add(nextId);
+      const cloned: VideoRecord = {
+        ...structuredClone(incVid),
+        id: nextId,
+        channel_id: targetCid,
+        spec_id: targetSpecId,
+        render_id: targetRenderId,
+      };
+      working.videos.unshift(cloned);
+      summary.addedVideos++;
+      if (summary.updatedVideosPreview.length < 8) {
+        summary.updatedVideosPreview.push({
+          id: cloned.id,
+          title: cloned.title,
+          state: cloned.state,
+          yt_video_id: cloned.yt_video_id,
+        });
+      }
+    }
+  }
+
+  // 6. Remote Videos (dedup by channel_id + yt_video_id; preserve authentic non-estimated CSV metrics!)
+  const touchedRemoteChannels = new Set<string>();
+  for (const incRv of inc.remote_videos ?? []) {
+    if (!incRv?.yt_video_id) continue;
+    const targetCid = mapChannelId(incRv.channel_id);
+    if (
+      incRv.yt_video_id.startsWith('YT_') &&
+      working.remote_videos.some((r) => r.channel_id === targetCid && !r.yt_video_id.startsWith('YT_'))
+    ) {
+      continue;
+    }
+
+    const existing = working.remote_videos.find(
+      (r) => r.channel_id === targetCid && r.yt_video_id === incRv.yt_video_id
+    );
+    if (!existing) {
+      working.remote_videos.push({ ...structuredClone(incRv), channel_id: targetCid });
+      summary.addedRemoteVideos++;
+      touchedRemoteChannels.add(targetCid);
+    } else {
+      let changed = false;
+      if (existing.stayed_is_estimated && !incRv.stayed_is_estimated && incRv.stayed_to_watch_pct > 0) {
+        existing.stayed_to_watch_pct = incRv.stayed_to_watch_pct;
+        existing.stayed_is_estimated = false;
+        existing.engaged_views = incRv.engaged_views || existing.engaged_views;
+        changed = true;
+      }
+      if (incRv.views > existing.views) {
+        existing.views = incRv.views;
+        existing.likes = Math.max(existing.likes, incRv.likes);
+        existing.comments = Math.max(existing.comments, incRv.comments);
+        existing.shares = Math.max(existing.shares, incRv.shares);
+        existing.watch_hours = Math.max(existing.watch_hours, incRv.watch_hours);
+        changed = true;
+      }
+      if (!existing.retention_curve?.length && incRv.retention_curve?.length) {
+        existing.retention_curve = structuredClone(incRv.retention_curve);
+        changed = true;
+      }
+      if (changed) {
+        summary.updatedRemoteVideos++;
+        touchedRemoteChannels.add(targetCid);
+      }
+    }
+  }
+  if (touchedRemoteChannels.size > 0) {
+    const pruned = pruneStaleMockRemoteVideos(working.remote_videos);
+    const other = pruned.filter((v) => !touchedRemoteChannels.has(v.channel_id));
+    const rescored: RemoteVideo[] = [];
+    for (const cid of touchedRemoteChannels) {
+      rescored.push(...scoreChannelVideos(pruned.filter((v) => v.channel_id === cid)));
+    }
+    working.remote_videos = [...other, ...rescored];
+  }
+
+  // 7. Reviews, Ideas, Comments, References, Compilations
+  const existingReviewIds = new Set(working.reviews.map((r) => r.id));
+  for (const rev of inc.reviews ?? []) {
+    if (!rev?.id || existingReviewIds.has(rev.id)) continue;
+    working.reviews.push({
+      ...structuredClone(rev),
+      channel_id: mapChannelId(rev.channel_id),
+      spec_id: specIdMap.get(rev.spec_id) ?? rev.spec_id,
+      render_id: renderIdMap.get(rev.render_id) ?? rev.render_id,
+    });
+    existingReviewIds.add(rev.id);
+    summary.addedReviews++;
+  }
+
+  for (const idea of inc.ideas ?? []) {
+    if (!idea?.id || !idea.idea?.idea_key) continue;
+    const targetCid = mapChannelId(idea.channel_id);
+    const dup = working.ideas.some(
+      (i) => i.id === idea.id || (i.channel_id === targetCid && i.idea.idea_key === idea.idea.idea_key)
+    );
+    if (dup) continue;
+    working.ideas.push({
+      ...structuredClone(idea),
+      channel_id: targetCid,
+      spec_id: idea.spec_id ? (specIdMap.get(idea.spec_id) ?? idea.spec_id) : null,
+    });
+    summary.addedIdeas++;
+  }
+
+  for (const cmt of inc.comments ?? []) {
+    if (!cmt?.yt_comment_id) continue;
+    const targetCid = mapChannelId(cmt.channel_id);
+    if (working.comments.some((c) => c.channel_id === targetCid && c.yt_comment_id === cmt.yt_comment_id)) {
+      continue;
+    }
+    working.comments.push({ ...structuredClone(cmt), channel_id: targetCid });
+    summary.addedComments++;
+  }
+
+  for (const rc of inc.reference_channels ?? []) {
+    if (!rc?.id) continue;
+    const targetCid = mapChannelId(rc.channel_id);
+    const dup = working.reference_channels.some(
+      (x) =>
+        x.id === rc.id ||
+        (x.channel_id === targetCid && rc.yt_channel_id && x.yt_channel_id === rc.yt_channel_id)
+    );
+    if (dup) continue;
+    working.reference_channels.push({ ...structuredClone(rc), channel_id: targetCid });
+    summary.addedReferences++;
+  }
+
+  for (const rv of inc.reference_videos ?? []) {
+    if (!rv?.yt_video_id) continue;
+    const targetCid = mapChannelId(rv.channel_id);
+    if (working.reference_videos.some((x) => x.channel_id === targetCid && x.yt_video_id === rv.yt_video_id)) {
+      continue;
+    }
+    working.reference_videos.push({ ...structuredClone(rv), channel_id: targetCid });
+    summary.addedReferences++;
+  }
+
+  const existingCompIds = new Set(working.compilations.map((c) => c.id));
+  for (const cmp of inc.compilations ?? []) {
+    if (!cmp?.id || existingCompIds.has(cmp.id)) continue;
+    working.compilations.push({ ...structuredClone(cmp), channel_id: mapChannelId(cmp.channel_id) });
+    existingCompIds.add(cmp.id);
+  }
+
+  // 8. Workbench manual publish links
+  if (inc.workbench_links && typeof inc.workbench_links === 'object') {
+    if (!working.workbench_links) working.workbench_links = {};
+    for (const [incCid, linkMap] of Object.entries(inc.workbench_links)) {
+      if (!linkMap || typeof linkMap !== 'object') continue;
+      const targetCid = mapChannelId(incCid);
+      if (!working.workbench_links[targetCid]) working.workbench_links[targetCid] = {};
+      const dst = working.workbench_links[targetCid];
+      for (const [baseKey, link] of Object.entries(linkMap)) {
+        if (!link || typeof link !== 'object') continue;
+        const cleanBase = (link.base_id || baseKey).split('~')[0];
+        if (!dst[cleanBase]) {
+          dst[cleanBase] = { ...structuredClone(link), base_id: cleanBase };
+          summary.addedManualLinks++;
+        }
+      }
+    }
+  }
+
+  if (!dryRun) {
+    working.audit_log.unshift({
+      id: `aud-${Date.now().toString(36)}`,
+      channel_id: defaultTargetChannelId,
+      actor: 'operator@shorts-studio',
+      action: 'workspace_snapshot_merged',
+      entity: 'snapshot',
+      payload: {
+        addedSpecs: summary.addedSpecs,
+        updatedSpecs: summary.updatedSpecs,
+        addedVideos: summary.addedVideos,
+        updatedVideos: summary.updatedVideos,
+        addedRemoteVideos: summary.addedRemoteVideos,
+      },
+      at: new Date().toISOString(),
+    });
+  }
+
+  return { summary };
+}
+
 
 

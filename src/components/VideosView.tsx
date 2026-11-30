@@ -10,6 +10,8 @@ import {
   shortCode,
 } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
+import { buildCatalog } from '../workbench/catalog/catalog';
+import { reconcileRemoteVideosToWorkbench } from '../workbench/reconcile';
 
 interface VideosViewProps {
   state: StudioState;
@@ -93,6 +95,19 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       .sort((a, b) => b.avg - a.avg);
   }, [state.remote_videos, state.specs]);
 
+  const recipes = useMemo(() => buildCatalog(), []);
+  const reconciliation = useMemo(
+    () =>
+      reconcileRemoteVideosToWorkbench({
+        recipes,
+        remoteVideos: state.remote_videos,
+        specs: state.specs,
+        videos: state.videos,
+        manualLinks: state.workbench_links,
+      }),
+    [recipes, state.remote_videos, state.specs, state.videos, state.workbench_links]
+  );
+
   const displayedVideos =
     subTab === 'legacy'
       ? state.remote_videos.filter((v) => v.is_legacy)
@@ -118,6 +133,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         analyticsWarning?: string;
         analyticsEnableUrl?: string;
         analyticsNeedsReauth?: boolean;
+        reconciledWorkbenchCount?: number;
       }>(res, '同步 YouTube 远端视频失败');
       if (!parsed.ok) {
         setStatusMsg({ ok: false, text: parsed.data.error ?? '同步 YouTube 远端视频失败' });
@@ -129,9 +145,11 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
             : parsed.data.analyticsWarning
               ? `（Analytics 提示：${parsed.data.analyticsWarning}）`
               : '（新视频 Analytics 数据尚未生成时暂用估算，可稍后再同步或导入 Studio CSV）';
+        const wbCount = parsed.data.reconciledWorkbenchCount ?? 0;
+        const wbNote = wbCount > 0 ? `；已自动反查匹配工坊已发配方 ${wbCount} 条` : '';
         setStatusMsg({
           ok: true,
-          text: `已从 YouTube API 同步 ${parsed.data.syncedCount ?? 0} 条远端视频${anaNote}（消耗配额 ${
+          text: `已从 YouTube API 同步 ${parsed.data.syncedCount ?? 0} 条远端视频${anaNote}${wbNote}（消耗配额 ${
             parsed.data.quotaUsed ?? 0
           } 单位）`,
           actionUrl: parsed.data.analyticsEnableUrl,
@@ -685,6 +703,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                 const hasCurve = (v.retention_curve?.length ?? 0) >= 2;
                 const tierMeta = performanceTierLabel(v.performance_tier);
                 const videoCode = shortCode('视频', v.id);
+                const wbMatch = reconciliation.byYtVideoId.get(v.yt_video_id);
                 return (
                   <React.Fragment key={v.id}>
                     <tr className="hover:bg-slate-50/70">
@@ -706,6 +725,16 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                             {videoCode}
                           </span>
                           <span className="font-medium text-slate-900">{v.title}</span>
+                          {wbMatch && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('workbench')}
+                              title={`已在视频工坊自动标记为「已发上 YouTube」（匹配方式：${wbMatch.confidence}）`}
+                              className="inline-block rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                            >
+                              工坊:{wbMatch.baseId}
+                            </button>
+                          )}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-500">
                           {formatUtc8DateTime(v.published_at)} (UTC+8) · {v.duration_sec}秒 · YT:{v.yt_video_id}

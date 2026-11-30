@@ -61,12 +61,17 @@ import {
   getChannelScopedState,
   idempotentUploadVideo,
   loadDb,
+  mergeWorkspaceSnapshot,
   normalizeAiConfig,
+  pruneStaleMockRemoteVideos,
   resolveDbPath,
   runCronTick,
   saveDb,
+  setWorkbenchPublishedLink,
   updateSpecCreative,
 } from './src/server/store.ts';
+import { buildCatalog } from './src/workbench/catalog/catalog.ts';
+import { reconcileRemoteVideosToWorkbench } from './src/workbench/reconcile.ts';
 import {
   addVideoToYoutubePlaylist,
   buildYoutubeAuthUrl,
@@ -469,8 +474,11 @@ async function startServer() {
       });
 
       const others = db.remote_videos.filter((v) => v.channel_id !== channel.id);
+      const hasRealSyncVideos = videos.some((v) => !v.yt_video_id.startsWith('YT_'));
       const existingMap = new Map(
-        db.remote_videos.filter((v) => v.channel_id === channel.id).map((v) => [v.yt_video_id, v])
+        db.remote_videos
+          .filter((v) => v.channel_id === channel.id && (!hasRealSyncVideos || !v.yt_video_id.startsWith('YT_')))
+          .map((v) => [v.yt_video_id, v])
       );
       for (const rv of videos) {
         const prev = existingMap.get(rv.yt_video_id);
@@ -488,9 +496,17 @@ async function startServer() {
         }
         existingMap.set(rv.yt_video_id, merged);
       }
-      const scored = scoreChannelVideos(Array.from(existingMap.values()));
+      const scored = scoreChannelVideos(pruneStaleMockRemoteVideos(Array.from(existingMap.values())));
       db.remote_videos = [...others, ...scored];
       channel.last_synced_at = new Date().toISOString();
+
+      const reconciled = reconcileRemoteVideosToWorkbench({
+        recipes: buildCatalog(),
+        remoteVideos: scored,
+        specs: db.specs.filter((s) => s.channel_id === channel.id),
+        videos: db.videos.filter((v) => v.channel_id === channel.id),
+        manualLinks: db.workbench_links?.[channel.id],
+      });
 
       saveDb(db);
       res.json({
@@ -501,6 +517,7 @@ async function startServer() {
         analyticsWarning,
         analyticsEnableUrl,
         analyticsNeedsReauth,
+        reconciledWorkbenchCount: reconciled.byBaseId.size,
       });
     } catch (err: unknown) {
       if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {
@@ -1371,6 +1388,32 @@ async function startServer() {
       res.json({ ok: true, ...result });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '工坊视频入库失败' });
+    }
+  });
+
+  app.post('/api/workbench/link', (req, res) => {
+    try {
+      const db = loadDb();
+      const { channelId, baseId, published = true, ytVideoId, remoteTitle, note } = req.body ?? {};
+      const targetChannelId = typeof channelId === 'string' && channelId ? channelId : db.channels[0]?.id;
+      if (!targetChannelId || !db.channels.some((c) => c.id === targetChannelId)) {
+        return res.status(400).json({ error: '目标频道不存在' });
+      }
+      if (typeof baseId !== 'string' || !baseId.trim()) {
+        return res.status(400).json({ error: '缺少配方 ID (baseId)' });
+      }
+      const links = setWorkbenchPublishedLink(db, {
+        channelId: targetChannelId,
+        baseId,
+        published: Boolean(published),
+        ytVideoId: typeof ytVideoId === 'string' ? ytVideoId : undefined,
+        remoteTitle: typeof remoteTitle === 'string' ? remoteTitle : undefined,
+        note: typeof note === 'string' ? note : undefined,
+      });
+      saveDb(db);
+      res.json({ ok: true, workbench_links: links });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '更新工坊发布状态失败' });
     }
   });
 
@@ -3138,10 +3181,27 @@ async function startServer() {
     const db = loadDb();
     const { secrets: _omitSecrets, ...rest } = db;
     const sanitized = {
+      schema_version: 'shorts-studio-snapshot/1',
+      exported_at: new Date().toISOString(),
       ...rest,
       channels: db.channels.map((c) => ({ ...c, oauth_refresh_token_enc: undefined })),
     };
     res.json(sanitized);
+  });
+
+  app.post('/api/import-merge', express.json({ limit: '15mb' }), (req, res) => {
+    try {
+      const db = loadDb();
+      const { snapshot, dry_run = false } = req.body ?? {};
+      const payload = snapshot ?? req.body;
+      const { summary } = mergeWorkspaceSnapshot(db, payload, { dryRun: Boolean(dry_run) });
+      if (!dry_run) {
+        saveDb(db);
+      }
+      res.json({ ok: true, summary });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '合并工作台数据快照失败' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

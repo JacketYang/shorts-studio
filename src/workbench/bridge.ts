@@ -13,6 +13,7 @@ import { SONGS } from './catalog/songs.ts';
 import { clampTempoScale } from './engine/presets.ts';
 import { THEMES } from './engine/util.ts';
 import { buildScene } from './scenes/index.ts';
+import type { RemoteWorkbenchMatch } from './reconcile.ts';
 
 export interface WorkbenchEnqueueItem {
   id: string;
@@ -41,6 +42,7 @@ export interface WorkbenchChannelStatus {
   mediaReady: boolean;
   mediaExt: 'mp4' | 'webm' | null;
   mediaBytes: number | null;
+  remoteMatch?: RemoteWorkbenchMatch | null;
 }
 
 const ENGINE_TO_TEMPLATE: Record<string, string> = {
@@ -521,7 +523,8 @@ export function matchWorkbenchChannelStatus(
   baseId: string,
   specs: SpecRecord[],
   renders: RenderRecord[],
-  videos: VideoRecord[]
+  videos: VideoRecord[],
+  remoteMatch?: RemoteWorkbenchMatch | null
 ): WorkbenchChannelStatus {
   const exactKey = `wb-${workbenchId.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`.slice(0, 72);
   const spec =
@@ -531,7 +534,7 @@ export function matchWorkbenchChannelStatus(
   if (!spec) {
     return {
       inChannel: false,
-      status: 'available',
+      status: remoteMatch ? 'published' : 'available',
       specId: null,
       renderId: null,
       videoId: null,
@@ -539,6 +542,7 @@ export function matchWorkbenchChannelStatus(
       mediaReady: false,
       mediaExt: null,
       mediaBytes: null,
+      remoteMatch: remoteMatch ?? null,
     };
   }
 
@@ -546,7 +550,7 @@ export function matchWorkbenchChannelStatus(
   const video = videos.find((v) => v.spec_id === spec.id && v.state !== 'withdrawn') ?? null;
 
   let status: WorkbenchChannelStatus['status'] = 'in_review';
-  if (video?.state === 'published' || spec.status === 'published') {
+  if (video?.state === 'published' || spec.status === 'published' || remoteMatch) {
     status = 'published';
   } else if (video) {
     status = 'scheduled';
@@ -562,6 +566,7 @@ export function matchWorkbenchChannelStatus(
     mediaReady: Boolean(render?.media_ready),
     mediaExt: render?.media_ext ?? null,
     mediaBytes: render?.media_bytes ?? null,
+    remoteMatch: remoteMatch ?? null,
   };
 }
 

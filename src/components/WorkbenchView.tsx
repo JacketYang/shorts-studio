@@ -8,6 +8,7 @@ import {
   type WorkbenchChannelStatus,
 } from '../workbench/bridge';
 import { buildCatalog, CATEGORIES } from '../workbench/catalog/catalog';
+import { reconcileRemoteVideosToWorkbench } from '../workbench/reconcile';
 import {
   auditWorkbenchSpecStrict,
   buildAuditContextFromHistory,
@@ -92,6 +93,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   );
 
   const [cat, setCat] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'todo' | 'queued' | 'published'>('all');
   const [query, setQuery] = useState('');
   const [hideDone, setHideDone] = useState(false);
   const [resolution, setResolution] = useState<'1080' | '720'>('1080');
@@ -134,14 +136,30 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       ? `${state.storage_config.local_dir}/renders`
       : `${state.storage_config.driver.toUpperCase()} 云端存储`;
 
+  const reconciliation = useMemo(
+    () =>
+      reconcileRemoteVideosToWorkbench({
+        recipes,
+        remoteVideos: state.remote_videos,
+        specs: state.specs,
+        videos: state.videos,
+        manualLinks: state.workbench_links,
+      }),
+    [recipes, state.remote_videos, state.specs, state.videos, state.workbench_links]
+  );
+
   const statusMap = useMemo(() => {
     const map = new Map<string, WorkbenchChannelStatus>();
     for (const s of specs) {
       const baseId = s.id.split('~')[0];
-      map.set(s.id, matchWorkbenchChannelStatus(s.id, baseId, state.specs, state.renders, state.videos));
+      const remoteMatch = reconciliation.byBaseId.get(baseId) ?? null;
+      map.set(
+        s.id,
+        matchWorkbenchChannelStatus(s.id, baseId, state.specs, state.renders, state.videos, remoteMatch)
+      );
     }
     return map;
-  }, [specs, state.specs, state.renders, state.videos]);
+  }, [specs, state.specs, state.renders, state.videos, reconciliation]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: specs.length };
@@ -157,13 +175,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   );
 
   const inChannelCount = useMemo(
-    () => specs.filter((s) => statusMap.get(s.id)?.inChannel).length,
+    () => specs.filter((s) => statusMap.get(s.id)?.inChannel && statusMap.get(s.id)?.status !== 'published').length,
     [specs, statusMap]
   );
 
   const publishedCount = useMemo(
     () => specs.filter((s) => isMarkedDone(s)).length,
     [specs, isMarkedDone]
+  );
+
+  const todoCount = useMemo(
+    () => specs.filter((s) => !isMarkedDone(s) && !statusMap.get(s.id)?.inChannel).length,
+    [specs, isMarkedDone, statusMap]
   );
 
   const auditCtx = useMemo(
@@ -218,15 +241,36 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     });
   }, []);
 
-  const toggleDoneLocal = useCallback((id: string) => {
-    setDoneLocal((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      saveSet('wb_done', next);
-      return next;
-    });
-  }, []);
+  const toggleDoneLocal = useCallback(
+    async (id: string) => {
+      const baseId = id.split('~')[0];
+      const currentlyDone =
+        doneLocal.has(id) || Boolean(state.workbench_links?.[baseId]) || statusMap.get(id)?.status === 'published';
+      const nextPublished = !currentlyDone;
+      setDoneLocal((prev) => {
+        const next = new Set(prev);
+        if (nextPublished) next.add(id);
+        else next.delete(id);
+        saveSet('wb_done', next);
+        return next;
+      });
+      try {
+        await fetch('/api/workbench/link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channelId: optsRef.current.channelId,
+            baseId,
+            published: nextPublished,
+          }),
+        });
+        await onRefresh();
+      } catch {
+        // local toggle already applied
+      }
+    },
+    [doneLocal, onRefresh, state.workbench_links, statusMap]
+  );
 
   const enqueueItemsToServer = useCallback(
     async (targetSpecs: WorkbenchSpec[], autoSchedule: boolean, silent = false): Promise<Map<string, string>> => {
@@ -367,6 +411,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       setMetaOverrides((prev) => ({ ...prev, ...batch.metaOverridesUpdate }));
     }
     setCat('all');
+    setStatusFilter('all');
     setQuery('');
     setHideDone(false);
     setOnlySelected(false);
@@ -595,7 +640,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       if (onlySelected && !selected.has(s.id)) return false;
       if (cat !== 'all' && s.category !== cat) return false;
       if (kw && !s.title.toLowerCase().includes(kw) && !s.engine.toLowerCase().includes(kw)) return false;
-      if (hideDone && (isMarkedDone(s) || statusMap.get(s.id)?.inChannel)) return false;
+      const done = isMarkedDone(s);
+      const inCh = Boolean(statusMap.get(s.id)?.inChannel);
+      if (statusFilter === 'todo' && (done || inCh)) return false;
+      if (statusFilter === 'queued' && (!inCh || done)) return false;
+      if (statusFilter === 'published' && !done) return false;
+      if (hideDone && (done || inCh)) return false;
       return true;
     });
     if (pinSelectedFirst && selected.size > 0) {
@@ -608,11 +658,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
       return [...picked, ...rest];
     }
     return list;
-  }, [specs, cat, query, hideDone, onlySelected, pinSelectedFirst, selected, isMarkedDone, statusMap]);
+  }, [specs, cat, statusFilter, query, hideDone, onlySelected, pinSelectedFirst, selected, isMarkedDone, statusMap]);
 
   useEffect(() => {
     setLimit(36);
-  }, [cat, query, hideDone, onlySelected]);
+  }, [cat, statusFilter, query, hideDone, onlySelected]);
 
   const shown = filtered.slice(0, limit);
 
@@ -646,7 +696,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
   }, [enqueueRender]);
 
   const selectedSpecs = specs.filter((s) => selected.has(s.id));
-  const selectedNotInChannel = selectedSpecs.filter((s) => !statusMap.get(s.id)?.inChannel);
+  const selectedNotInChannel = selectedSpecs.filter((s) => !statusMap.get(s.id)?.inChannel && !isMarkedDone(s));
   const doneSelected = selectedSpecs.filter((s) => results[s.id]);
   const totalDone = Object.keys(results).length;
 
@@ -703,17 +753,47 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
           <div className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-emerald-800">
             严审过检 <span className="font-semibold">{strictPassCount}/{specs.length}</span>
           </div>
+          <button
+            type="button"
+            onClick={() => setStatusFilter((v) => (v === 'todo' ? 'all' : 'todo'))}
+            className={`rounded-md border px-2.5 py-1.5 transition-colors ${
+              statusFilter === 'todo'
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+            title="点击筛选尚未制作也未发上 YouTube 的配方"
+          >
+            未制作 <span className="font-semibold">{todoCount}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter((v) => (v === 'queued' ? 'all' : 'queued'))}
+            className={`rounded-md border px-2.5 py-1.5 transition-colors ${
+              statusFilter === 'queued'
+                ? 'border-sky-700 bg-sky-700 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }`}
+            title="点击筛选本地队列审校/排期中的配方"
+          >
+            队列中 <span className="font-semibold text-sky-700 data-[active=true]:text-white" data-active={statusFilter === 'queued'}>{inChannelCount}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter((v) => (v === 'published' ? 'all' : 'published'))}
+            className={`rounded-md border px-2.5 py-1.5 transition-colors ${
+              statusFilter === 'published'
+                ? 'border-amber-700 bg-amber-700 text-white'
+                : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+            title={`自动比对频道已同步的 YouTube 视频，已匹配 ${reconciliation.matchedRemoteCount} 条线上视频`}
+          >
+            已发 YT <span className="font-semibold">{publishedCount}</span>
+          </button>
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-600">
-            已生成 <span className="font-semibold text-slate-900">{totalDone}</span>
+            本地渲染 <span className="font-semibold text-slate-900">{totalDone}</span>
           </div>
           <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-600">
             已下载 <span className="font-semibold text-emerald-700">{downloaded.size}</span>
-          </div>
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-600">
-            已入生产线 <span className="font-semibold text-sky-700">{inChannelCount}</span>
-          </div>
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-600">
-            已发布 <span className="font-semibold text-amber-700">{publishedCount}</span>
           </div>
         </div>
       </header>
@@ -747,7 +827,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
                   {topStayed ? `最高留存「${topStayed.title}」(${topStayed.stayed_to_watch_pct.toFixed(1)}%)` : ''}。
                 </li>
                 <li>
-                  <strong className="text-slate-900">18–26 秒高密节奏胜出</strong>：40 秒以上视频平均完播明显下跌；全部 19 种引擎已收紧到黄金时长，并保证第 0 帧标题可见、0.25s 内声画同步起跳。
+                  <strong className="text-slate-900">18–26 秒高密节奏胜出</strong>：40 秒以上视频平均完播明显下跌；全部 22 种引擎已收紧到黄金时长，并保证第 0 帧标题可见、0.25s 内声画同步起跳。
                 </li>
                 <li>
                   <strong className="text-slate-900">音频响度与爆音优化</strong>：已启用瞬态均衡 + 软限幅，高潮和弦下前奏单音依然饱满清晰。
@@ -758,7 +838,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
                   <strong className="text-slate-900">自动避开低留存方向</strong>：已识别 {lowCount} 条低于 38% 继续观看率的题材，「🎯 智能严选防重」会优先加权高留存引擎（钟摆、轨道、落球奏乐）并自动去重。
                 </li>
                 <li>
-                  同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">19 种不同引擎 × 多种布局/配色/曲目</strong>，并可用「🔄 换风蜕变」一键出新变体。
+                  同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">22 种不同引擎 × 多种布局/配色/曲目</strong>，并可用「🔄 换风蜕变」一键出新变体。
                 </li>
                 <li>
                   可勾选任意创意送入「{state.channel.title}」的<strong className="text-slate-900">制作与审核队列</strong>，或直接在「创意库 → 自定义制作」中微调工坊引擎参数。
@@ -828,6 +908,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
               aria-label="搜索工坊视频"
               className="w-40 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none sm:w-44"
             />
+            <select
+              aria-label="发布状态筛选"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+              className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+            >
+              <option value="all">全部状态 ({specs.length})</option>
+              <option value="todo">仅看未制作 ({todoCount})</option>
+              <option value="queued">仅看队列中 ({inChannelCount})</option>
+              <option value="published">仅看已发 YT ({publishedCount})</option>
+            </select>
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 whitespace-nowrap">
               <input
                 type="checkbox"
@@ -835,7 +926,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
                 onChange={(e) => setHideDone(e.target.checked)}
                 className="h-3.5 w-3.5 accent-slate-900"
               />
-              <span>隐藏已入库/已发布</span>
+              <span>隐藏已入库/已发</span>
             </label>
           </div>
         </div>

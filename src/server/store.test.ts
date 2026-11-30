@@ -1,4 +1,5 @@
 import {
+  createSeedDatabase,
   DEFAULT_AI_CONFIG,
   deleteChannelFromDb,
   enqueueWorkbenchItems,
@@ -8,9 +9,11 @@ import {
   getChannelScopedState,
   getServerEnvStatus,
   idempotentUploadVideo,
-  loadDb,
+  mergeWorkspaceSnapshot,
   normalizeAiConfig,
+  pruneStaleMockRemoteVideos,
   runCronTick,
+  setWorkbenchPublishedLink,
   updateSpecCreative,
 } from './store.ts';
 import test from 'node:test';
@@ -21,7 +24,7 @@ import path from 'node:path';
 import { resolveMediaDirectories } from './storage.ts';
 
 test('channel-scoped state enforces strict multi-channel isolation', () => {
-  const db = loadDb();
+  const db = createSeedDatabase();
   const stateA = getChannelScopedState(db, 'ch-physics-music');
   const stateB = getChannelScopedState(db, 'ch-algo-sounds');
 
@@ -40,7 +43,7 @@ test('channel-scoped state enforces strict multi-channel isolation', () => {
 });
 
 test('getChannelScopedState never leaks oauth_refresh_token_enc', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   db.channels[0].oauth_connected = true;
   db.channels[0].oauth_refresh_token_enc = 'v1:secret_iv:secret_tag:secret_cipher';
 
@@ -53,7 +56,7 @@ test('getChannelScopedState never leaks oauth_refresh_token_enc', () => {
 });
 
 test('expandIdeaRecordToSpec converts pending idea into spec_ready SpecRecord', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   const ch = db.channels[0];
   const syntheticIdeaId = 'idea-hermetic-test';
   db.ideas.unshift({
@@ -88,7 +91,7 @@ test('expandIdeaRecordToSpec converts pending idea into spec_ready SpecRecord', 
 });
 
 test('runCronTick processes queued jobs past run_at', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   const pastIso = new Date(Date.now() - 60_000).toISOString();
   db.jobs.unshift({
     id: 'job-test-cron',
@@ -111,7 +114,7 @@ test('runCronTick processes queued jobs past run_at', () => {
 });
 
 test('idempotentUploadVideo recovers from 90% network drop without duplicate YouTube IDs', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   const ch = db.channels.find((c) => c.id === 'ch-physics-music')!;
   ch.api_audit_verified = true;
 
@@ -180,7 +183,7 @@ test('deleteChannelFromDb supports archive retention vs complete wipe of all rec
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'shorts-ch-del-'));
   try {
     // Case 1: purgeData = false removes channel + profile only, keeps archive
-    const dbKeep = structuredClone(loadDb());
+    const dbKeep = structuredClone(createSeedDatabase());
     const targetId = dbKeep.channels[1].id;
     const statsBefore = getChannelDataStats(dbKeep, targetId);
     assert.ok(statsBefore.specs >= 1);
@@ -191,7 +194,7 @@ test('deleteChannelFromDb supports archive retention vs complete wipe of all rec
     assert.equal(dbKeep.specs.some((s) => s.channel_id === targetId), true);
 
     // Case 2: purgeData = true wipes every table + physical media files cleanly
-    const dbPurge = structuredClone(loadDb());
+    const dbPurge = structuredClone(createSeedDatabase());
     dbPurge.storage_config.local_dir = tempRoot;
     const dirs = resolveMediaDirectories(dbPurge.storage_config);
 
@@ -255,7 +258,7 @@ test('deleteChannelFromDb supports archive retention vs complete wipe of all rec
 });
 
 test('enqueueWorkbenchItems supports in_review pipeline entry, promotion to scheduled, and preserves workbench_meta on retry', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   const ch = db.channels[0];
   const sampleItem = {
     id: 'lorenz-test-01',
@@ -306,7 +309,7 @@ test('enqueueWorkbenchItems supports in_review pipeline entry, promotion to sche
 });
 
 test('updateSpecCreative updates Workbench params, tempoScale, voice, invalidates stale media_ready, and updates Native Studio specs', () => {
-  const db = structuredClone(loadDb());
+  const db = structuredClone(createSeedDatabase());
   const ch = db.channels[0];
 
   // 1) Workbench spec path
@@ -388,5 +391,217 @@ test('updateSpecCreative updates Workbench params, tempoScale, voice, invalidate
   assert.ok(db.renders.filter((r) => r.spec_id === nativeSpec.id).length >= prevRendersCount + 1);
 });
 
+test('pruneStaleMockRemoteVideos strips YT_* seed rows only on channels with real videos', () => {
+  const db = structuredClone(createSeedDatabase());
+  const mockA = { ...db.remote_videos[0], channel_id: 'ch-physics-music', yt_video_id: 'YT_MOCK_01' };
+  const realA = { ...db.remote_videos[0], channel_id: 'ch-physics-music', yt_video_id: 'RealAbc12345' };
+  const mockB = { ...db.remote_videos[0], channel_id: 'ch-algo-sounds', yt_video_id: 'YT_MOCK_02' };
 
+  const pruned = pruneStaleMockRemoteVideos([mockA, realA, mockB]);
+  assert.equal(pruned.some((v) => v.yt_video_id === 'YT_MOCK_01'), false);
+  assert.equal(pruned.some((v) => v.yt_video_id === 'RealAbc12345'), true);
+  assert.equal(pruned.some((v) => v.yt_video_id === 'YT_MOCK_02'), true);
+});
+
+test('setWorkbenchPublishedLink persists and deletes manual baseId publish marks', () => {
+  const db = structuredClone(createSeedDatabase());
+  const cid = db.channels[0].id;
+  setWorkbenchPublishedLink(db, {
+    channelId: cid,
+    baseId: 'rain-elise~v2',
+    published: true,
+    ytVideoId: 'YtElise999',
+    remoteTitle: 'Für Elise Rain',
+  });
+  assert.equal(db.workbench_links?.[cid]?.['rain-elise']?.yt_video_id, 'YtElise999');
+
+  setWorkbenchPublishedLink(db, {
+    channelId: cid,
+    baseId: 'rain-elise',
+    published: false,
+  });
+  assert.equal(db.workbench_links?.[cid]?.['rain-elise'], undefined);
+});
+
+test('mergeWorkspaceSnapshot supports dryRun preview, deduplicates specs/videos/remotes, and protects local OAuth & secrets', () => {
+  const targetDb = structuredClone(createSeedDatabase());
+  const chTarget = targetDb.channels[0];
+  chTarget.oauth_connected = true;
+  chTarget.oauth_refresh_token_enc = 'v1:local-encrypted-token-keep-me';
+  targetDb.secrets = { youtube_api_key: 'local-yt-key-preserve' };
+
+  // Seed one scheduled spec + video on target that is published in incoming snapshot
+  const enq = enqueueWorkbenchItems(
+    targetDb,
+    chTarget.id,
+    [
+      {
+        id: 'pendwave-mk2-16-28',
+        baseId: 'pendwave-mk2-16-28',
+        engine: 'pendwave',
+        params: { n: 16, T: 28, K: 18 },
+        seed: 4242,
+        theme: 4,
+        category: 'phys',
+        catLabel: '谐波钟摆',
+        title: '16 Pendulums. One Secret Moment at 28.0s',
+        hook: '16 pendulums · sync @ 28s',
+        description: 'desc',
+        tags: ['pendulum'],
+        filename: 'pendwave-mk2-16-28',
+        durationSec: 28,
+      },
+    ],
+    { autoSchedule: true }
+  );
+  const existingSpec = targetDb.specs.find((s) => s.id === enq.entries[0].specId)!;
+  const existingVid = targetDb.videos.find((v) => v.id === enq.entries[0].videoId)!;
+  assert.equal(existingSpec.status, 'scheduled');
+
+  // Create an incoming snapshot from another environment
+  const incomingDb = structuredClone(createSeedDatabase());
+  const chIncoming = incomingDb.channels[0];
+  // Pretend incoming had different OAuth/secret values that MUST NOT overwrite target
+  chIncoming.oauth_connected = false;
+  chIncoming.oauth_refresh_token_enc = 'v1:incoming-bad-token';
+  incomingDb.secrets = { youtube_api_key: 'incoming-overwrite-attempt' };
+
+  // Same workbench spec with promoted status + published video
+  const promotedSpec = structuredClone(existingSpec);
+  promotedSpec.id = 'spec-from-prod-env';
+  promotedSpec.status = 'published';
+  promotedSpec.updated_at = '2026-11-30T00:00:00Z';
+
+  const promotedVideo = structuredClone(existingVid);
+  promotedVideo.id = 'vid-from-prod-env';
+  promotedVideo.spec_id = promotedSpec.id;
+  promotedVideo.state = 'published';
+  promotedVideo.yt_video_id = 'ProdPublished01';
+  promotedVideo.published_at = '2026-11-29T18:00:00Z';
+
+  // Brand-new spec in incoming
+  const brandNewEnq = enqueueWorkbenchItems(
+    incomingDb,
+    chIncoming.id,
+    [
+      {
+        id: 'dpend-60-tips',
+        baseId: 'dpend-60-tips',
+        engine: 'dpend',
+        params: { n: 60, mode: 'tips', dur: 24 },
+        seed: 9191,
+        theme: 2,
+        category: 'phys',
+        catLabel: '双摆混沌',
+        title: '60 Double Pendulums Butterfly Effect',
+        hook: 'Spot when sync shatters',
+        description: 'chaos',
+        tags: ['chaos'],
+        filename: 'dpend-60-tips',
+        durationSec: 24,
+      },
+    ],
+    { autoSchedule: false }
+  );
+  const brandNewSpec = incomingDb.specs.find((s) => s.id === brandNewEnq.entries[0].specId)!;
+
+  // Authentic CSV retention row + new remote video + manual link
+  targetDb.remote_videos = [
+    {
+      id: 'rv-local-est',
+      channel_id: chTarget.id,
+      yt_video_id: 'RealVidCsv1',
+      title: 'Existing Real Video',
+      published_at: '2026-11-20T00:00:00Z',
+      privacy: 'public',
+      duration_sec: 22,
+      is_legacy: false,
+      series_tag: 'default',
+      views: 1000,
+      engaged_views: 500,
+      avg_view_pct: 80,
+      avg_view_sec: 18,
+      stayed_to_watch_pct: 42,
+      stayed_is_estimated: true,
+      likes: 20,
+      comments: 1,
+      shares: 1,
+      subs_gained: 2,
+      subs_lost: 0,
+      watch_hours: 4,
+      last_synced: '2026-11-25T00:00:00Z',
+    },
+  ];
+  incomingDb.remote_videos = [
+    {
+      ...targetDb.remote_videos[0],
+      id: 'rv-inc-csv',
+      views: 2400,
+      stayed_to_watch_pct: 55.4,
+      stayed_is_estimated: false,
+      engaged_views: 1330,
+    },
+    {
+      ...targetDb.remote_videos[0],
+      id: 'rv-inc-new',
+      yt_video_id: 'RealVidBrandNew2',
+      title: 'Brand New Remote Video',
+      views: 850,
+    },
+  ];
+  incomingDb.specs = [promotedSpec, brandNewSpec];
+  incomingDb.videos = [promotedVideo];
+  incomingDb.workbench_links = {
+    [chIncoming.id]: {
+      'orbits-10-20': {
+        base_id: 'orbits-10-20',
+        yt_video_id: 'OrbTen20',
+        marked_at: '2026-11-29T10:00:00Z',
+      },
+    },
+  };
+
+  // 1) Dry run must NOT mutate targetDb
+  const specCountBefore = targetDb.specs.length;
+  const dryRes = mergeWorkspaceSnapshot(targetDb, incomingDb, { dryRun: true });
+  assert.equal(dryRes.summary.dry_run, true);
+  assert.equal(dryRes.summary.addedSpecs, 1);
+  assert.equal(dryRes.summary.updatedSpecs, 1);
+  assert.equal(dryRes.summary.updatedVideos, 1);
+  assert.equal(dryRes.summary.addedRemoteVideos, 1);
+  assert.equal(dryRes.summary.updatedRemoteVideos, 1);
+  assert.equal(dryRes.summary.addedManualLinks, 1);
+  assert.equal(targetDb.specs.length, specCountBefore);
+  assert.equal(existingSpec.status, 'scheduled');
+
+  // 2) Apply merge
+  const applyRes = mergeWorkspaceSnapshot(targetDb, incomingDb, { dryRun: false });
+  assert.equal(applyRes.summary.dry_run, false);
+  assert.equal(existingSpec.status, 'published');
+  assert.equal(existingVid.state, 'published');
+  assert.equal(existingVid.yt_video_id, 'ProdPublished01');
+  assert.ok(targetDb.specs.some((s) => s.workbench_id === 'dpend-60-tips'));
+  assert.equal(targetDb.workbench_links?.[chTarget.id]?.['orbits-10-20']?.yt_video_id, 'OrbTen20');
+
+  const upgradedRemote = targetDb.remote_videos.find((r) => r.yt_video_id === 'RealVidCsv1')!;
+  assert.equal(upgradedRemote.stayed_is_estimated, false);
+  assert.equal(upgradedRemote.stayed_to_watch_pct, 55.4);
+  assert.equal(upgradedRemote.views, 2400);
+  assert.ok(targetDb.remote_videos.some((r) => r.yt_video_id === 'RealVidBrandNew2'));
+
+  // Local secrets & OAuth strictly protected
+  assert.equal(chTarget.oauth_connected, true);
+  assert.equal(chTarget.oauth_refresh_token_enc, 'v1:local-encrypted-token-keep-me');
+  assert.equal(targetDb.secrets?.youtube_api_key, 'local-yt-key-preserve');
+
+  // 3) Re-importing the exact same snapshot is idempotent (0 new/updated duplicates)
+  const repeatRes = mergeWorkspaceSnapshot(targetDb, incomingDb, { dryRun: true });
+  assert.equal(repeatRes.summary.addedSpecs, 0);
+  assert.equal(repeatRes.summary.updatedSpecs, 0);
+  assert.equal(repeatRes.summary.addedVideos, 0);
+  assert.equal(repeatRes.summary.updatedVideos, 0);
+  assert.equal(repeatRes.summary.addedRemoteVideos, 0);
+  assert.equal(repeatRes.summary.updatedRemoteVideos, 0);
+  assert.equal(repeatRes.summary.addedManualLinks, 0);
+});
 

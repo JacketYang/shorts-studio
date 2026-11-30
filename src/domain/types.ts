@@ -301,6 +301,14 @@ export interface WorkbenchRecipeMeta {
   duration_sec: number;
 }
 
+export interface WorkbenchPublishedLink {
+  base_id: string;
+  yt_video_id?: string | null;
+  remote_title?: string | null;
+  note?: string;
+  marked_at: string;
+}
+
 export interface SpecRecord {
   id: string;
   channel_id: string;
@@ -718,3 +726,23 @@ export interface ServerEnvStatus {
   database_url: boolean;
 }
 
+export interface WorkspaceMergeSummary {
+  dry_run: boolean;
+  addedChannels: number;
+  addedSpecs: number;
+  updatedSpecs: number;
+  addedRenders: number;
+  addedVideos: number;
+  updatedVideos: number;
+  addedRemoteVideos: number;
+  updatedRemoteVideos: number;
+  addedMelodies: number;
+  addedReviews: number;
+  addedIdeas: number;
+  addedComments: number;
+  addedReferences: number;
+  addedManualLinks: number;
+  preservedLocalOAuthChannels: string[];
+  newSpecsPreview: Array<{ id: string; title: string; status: string }>;
+  updatedVideosPreview: Array<{ id: string; title: string; state: string; yt_video_id: string | null }>;
+}

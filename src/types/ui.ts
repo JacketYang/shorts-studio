@@ -23,6 +23,7 @@ import type {
   StorageConfig,
   TrendSignalRecord,
   VideoRecord,
+  WorkbenchPublishedLink,
 } from '../domain/types';
 
 export interface TemplateSummary {
@@ -114,6 +115,7 @@ export interface StudioState {
   ai_calls: AICallEntry[];
   audit_log: AuditLogEntry[];
   jobs: JobItem[];
+  workbench_links?: Record<string, WorkbenchPublishedLink>;
   _build?: RuntimeBuildInfo;
 }
 
