@@ -6,10 +6,13 @@ import {
   buildAuditContextFromHistory,
   computeEngineBoostsFromRemote,
   findPassingVariant,
+  GATE_A_BLOCKED_ENGINES,
+  pickCompilationRecipeBatch,
   pickDiversePassBatch,
 } from './diversity.ts';
 import { toWorkbenchEnqueueItem, workbenchItemToStudioSpec } from './bridge.ts';
 import { THEMES } from './engine/util.ts';
+import { buildScene } from './scenes/index.ts';
 import type { ChannelProfile } from '../domain/types.ts';
 
 function makeStrictProfile(): ChannelProfile {
@@ -188,4 +191,47 @@ test('pickDiversePassBatch completes rapidly under dense channel history + remot
   assert.ok(batch.picks.every((p) => p.audit.passed));
   assert.ok(elapsedMs < 800, `Expected pickDiversePassBatch under 800ms, took ${Math.round(elapsedMs)}ms`);
 });
+
+test('pickDiversePassBatch with focus gate_a_bleed_stop blocks drag/short engines and locks >=20s duration', () => {
+  const recipes = buildCatalog();
+  const profile = makeStrictProfile();
+  const ctx = buildAuditContextFromHistory({
+    channelProfile: profile,
+    specs: [],
+    renders: [],
+    videos: [],
+    remoteTitles: [],
+    now: new Date('2026-11-30T12:00:00.000Z'),
+  });
+
+  const batch = pickDiversePassBatch(recipes, 7, ctx, {
+    focus: 'gate_a_bleed_stop',
+    analyticsBoost: { pendwave: 1.2, rain: 0.9, sorting: -1.2, plinko: -1.1 },
+  });
+
+  assert.equal(batch.picks.length, 7);
+  for (const p of batch.picks) {
+    assert.equal(p.audit.passed, true);
+    assert.equal(GATE_A_BLOCKED_ENGINES.has(p.spec.engine), false, `Unexpected blocked engine ${p.spec.engine}`);
+    const dur = buildScene(p.spec).duration;
+    assert.ok(dur >= 20, `Expected duration >= 20s in bleed-stop mode, got ${dur}s for ${p.spec.id}`);
+  }
+});
+
+test('pickCompilationRecipeBatch selects diverse 20-35s high-retention chapters without blocked engines', () => {
+  const recipes = buildCatalog();
+  const comp = pickCompilationRecipeBatch(recipes, 8, {
+    analyticsBoost: { pendwave: 1.2, rain: 0.9, canon: 0.9, sorting: -1.2 },
+  });
+
+  assert.equal(comp.picks.length, 8);
+  assert.ok(comp.estimatedTotalSec >= 160, `Expected >=160s total, got ${comp.estimatedTotalSec}s`);
+  const distinctEngines = new Set(comp.picks.map((p) => p.spec.engine));
+  assert.ok(distinctEngines.size >= 4, `Expected >=4 distinct engines, got ${distinctEngines.size}`);
+  for (const p of comp.picks) {
+    assert.equal(GATE_A_BLOCKED_ENGINES.has(p.spec.engine), false);
+    assert.ok(p.durationSec >= 20 && p.durationSec <= 35, `Expected 20-35s chapter, got ${p.durationSec}s`);
+  }
+});
+
 

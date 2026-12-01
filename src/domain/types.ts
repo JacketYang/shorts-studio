@@ -626,11 +626,15 @@ export interface CompilationRecord {
   id: string;
   channel_id: string;
   title: string;
+  aspect?: '16:9' | '9:16';
   render_ids: string[];
   duration_sec: number;
   chapters: CompilationChapter[];
   description_text: string;
   remote_url?: string | null;
+  yt_video_id?: string | null;
+  privacy?: 'public' | 'unlisted' | 'private';
+  published_at?: string | null;
   created_at: string;
 }
 

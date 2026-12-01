@@ -8,9 +8,10 @@ import {
   localTimeZoneLabel,
 } from '../lib/audit-format';
 import { formatAuditEntityLabel } from '../lib/studio-display';
-import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Target, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Target, TrendingUp, Zap } from 'lucide-react';
 import { computeRecentStayedMedian } from '../domain/analytics';
 import {
+  buildGateAActionPlan,
   computeChannelDiagnostics,
   computeYppProjection,
   evaluateGates,
@@ -19,7 +20,7 @@ import type { StudioState } from '../types/ui';
 
 interface OverviewViewProps {
   state: StudioState;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, intent?: string) => void;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate }) => {
@@ -82,6 +83,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
         publicWatchHours,
       }),
     [state.remote_videos, longVideosCount, longAvgMin, publicWatchHours]
+  );
+
+  const gateAActionPlan = useMemo(
+    () =>
+      buildGateAActionPlan({
+        remoteVideos: state.remote_videos,
+        specs: state.specs,
+        renders: state.renders,
+        videos: state.videos,
+        compilations: state.compilations,
+        comments: state.comments,
+        longStats: {
+          longVideosCount,
+          longAvgWatchMin: longAvgMin,
+          publicWatchHours,
+        },
+      }),
+    [
+      state.remote_videos,
+      state.specs,
+      state.renders,
+      state.videos,
+      state.compilations,
+      state.comments,
+      longVideosCount,
+      longAvgMin,
+      publicWatchHours,
+    ]
   );
 
   const yppProjection = useMemo(
@@ -278,6 +307,71 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Gate A Actionable Execution Console */}
+        <div
+          data-testid="gate-a-action-panel"
+          className="mt-5 rounded-lg border border-slate-200 bg-slate-50/80 p-4 space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-amber-600" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                第 4 周 Gate A 止血行动台（直接执行，不再只立 Flag）
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              {gateAActionPlan.dragSeries.length > 0 && (
+                <span className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-rose-800">
+                  拖后腿：{gateAActionPlan.dragSeries.map((d) => `${d.labelZh} ${d.medianStayed}%`).join(' / ')}
+                </span>
+              )}
+              {gateAActionPlan.winnerSeries.length > 0 && (
+                <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                  主攻赢家：{gateAActionPlan.winnerSeries.slice(0, 3).map((w) => `${w.labelZh} ${w.medianStayed}%`).join(' · ')}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {gateAActionPlan.actions.map((act) => (
+              <div
+                key={act.id}
+                className="flex flex-col justify-between gap-3 rounded-md border border-slate-200 bg-white p-3.5"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          act.severity === 'critical'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        P{act.priority} · {act.severity === 'critical' ? '立刻止血' : '关键提效'}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-600">{act.metricBadge}</span>
+                    </div>
+                  </div>
+                  <div className="text-sm font-semibold text-slate-900">{act.titleZh}</div>
+                  <p className="text-xs leading-relaxed text-slate-600">{act.reasonZh}</p>
+                </div>
+                <div className="flex items-center justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(act.targetTab, act.targetIntent)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                  >
+                    <span>{act.ctaLabelZh}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 

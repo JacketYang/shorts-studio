@@ -9,6 +9,9 @@ import { toWorkbenchEnqueueItem, workbenchItemToStudioSpec } from './bridge.ts';
 import type { Recipe } from './catalog/catalog.ts';
 import type { VideoSpec as WorkbenchSpec } from './engine/types.ts';
 import { THEMES } from './engine/util.ts';
+import { buildScene } from './scenes/index.ts';
+
+export const GATE_A_BLOCKED_ENGINES = new Set(['sorting', 'plinko', 'galton', 'sieve', 'race']);
 
 export interface WorkbenchMetaOverride {
   title: string;
@@ -311,6 +314,7 @@ export function pickDiversePassBatch(
     currentVariants?: Record<string, number>;
     excludeBaseIds?: Set<string>;
     analyticsBoost?: Record<string, number>;
+    focus?: 'balanced' | 'gate_a_bleed_stop';
   }
 ): DiverseBatchSelection {
   const baseNow = ctx.now ?? new Date();
@@ -329,12 +333,14 @@ export function pickDiversePassBatch(
   const usedEngines = new Set<string>();
   const usedBaseIds = new Set<string>();
   const boost = options?.analyticsBoost ?? {};
+  const bleedStop = options?.focus === 'gate_a_bleed_stop';
 
   const categories = ['music', 'phys', 'math', 'algo', 'sort'];
   const byCategory = new Map<string, Recipe[]>();
   for (const c of categories) byCategory.set(c, []);
   for (const r of recipes) {
     if (excluded.has(r.id)) continue;
+    if (bleedStop && GATE_A_BLOCKED_ENGINES.has(r.engine)) continue;
     const list = byCategory.get(r.category) ?? [];
     list.push(r);
     byCategory.set(r.category, list);
@@ -343,9 +349,11 @@ export function pickDiversePassBatch(
   // Bias slot cadence toward winning dual-track cadence:
   // S2 Sync & Wonders (~40% phys/math) · S1 Music/Canon (~30% music) · S3 Algorithm Races (~20% algo sortrace) · Experimental (~10% rps/sort)
   const hasAnalytics = Object.keys(boost).length > 0;
-  const categorySchedule = hasAnalytics
-    ? ['phys', 'music', 'algo', 'phys', 'music', 'math', 'phys', 'music', 'algo', 'sort']
-    : ['phys', 'music', 'math', 'algo', 'phys', 'music', 'sort'];
+  const categorySchedule = bleedStop
+    ? ['phys', 'music', 'math', 'phys', 'music', 'algo', 'phys', 'music']
+    : hasAnalytics
+      ? ['phys', 'music', 'algo', 'phys', 'music', 'math', 'phys', 'music', 'algo', 'sort']
+      : ['phys', 'music', 'math', 'algo', 'phys', 'music', 'sort'];
 
   const picks: DiverseBatchSelection['picks'] = [];
   const variantsUpdate: Record<string, number> = {};
@@ -396,6 +404,9 @@ export function pickDiversePassBatch(
 
       const curV = options?.currentVariants?.[recipe.id] ?? 0;
       const curSpec = recipe.spec(curV);
+      if (bleedStop && buildScene(curSpec).duration < 20) {
+        continue;
+      }
       const curAudit = auditWorkbenchSpecStrict(curSpec, stepCtx);
       const curLight = THEMES[curSpec.theme % THEMES.length].isLight;
 
@@ -431,7 +442,7 @@ export function pickDiversePassBatch(
       }
 
       const mutated = findPassingVariant(recipe, curV, stepCtx, 12);
-      if (mutated.audit.passed) {
+      if (mutated.audit.passed && (!bleedStop || buildScene(mutated.spec).duration >= 20)) {
         chosen = {
           recipeId: recipe.id,
           variant: mutated.variant,
@@ -476,3 +487,121 @@ export function pickDiversePassBatch(
 
   return { picks, variantsUpdate, metaOverridesUpdate };
 }
+
+export interface CompilationRecipePick {
+  recipeId: string;
+  variant: number;
+  spec: WorkbenchSpec;
+  durationSec: number;
+}
+
+export interface CompilationRecipeBatch {
+  picks: CompilationRecipePick[];
+  estimatedTotalSec: number;
+}
+
+const DEFAULT_COMPILATION_ENGINES = [
+  'pendwave',
+  'rain',
+  'canon',
+  'ring',
+  'orbits',
+  'multiply',
+  'times',
+  'spiro',
+  'epicycle',
+  'hop',
+  'rps',
+  'lissa',
+];
+
+export function pickCompilationRecipeBatch(
+  recipes: Recipe[],
+  count: number,
+  options?: {
+    excludeBaseIds?: Set<string>;
+    analyticsBoost?: Record<string, number>;
+    preferEngines?: string[];
+  }
+): CompilationRecipeBatch {
+  const excluded = new Set(options?.excludeBaseIds ?? []);
+  const boost = options?.analyticsBoost ?? {};
+  const engineRank = new Map<string, number>();
+  (options?.preferEngines ?? DEFAULT_COMPILATION_ENGINES).forEach((eng, idx) => {
+    engineRank.set(eng, 1 - idx * 0.05);
+  });
+
+  const candidates: Array<{
+    recipe: Recipe;
+    spec: WorkbenchSpec;
+    durationSec: number;
+    score: number;
+    songName: string;
+    isLight: boolean;
+  }> = [];
+
+  for (const r of recipes) {
+    if (excluded.has(r.id)) continue;
+    if (GATE_A_BLOCKED_ENGINES.has(r.engine)) continue;
+    const spec = r.spec(0);
+    const durationSec = Math.round(buildScene(spec).duration);
+    if (durationSec < 20 || durationSec > 35) continue;
+    const basePref = engineRank.get(r.engine) ?? 0.25;
+    const remoteBoost = boost[r.engine] ?? 0;
+    const sweetSpotBonus = durationSec >= 22 && durationSec <= 30 ? 0.45 : 0;
+    const songName = String((spec.params as { song?: { name?: string } })?.song?.name ?? '');
+    const isLight = THEMES[((spec.theme % THEMES.length) + THEMES.length) % THEMES.length].isLight;
+    candidates.push({
+      recipe: r,
+      spec,
+      durationSec,
+      score: basePref + remoteBoost * 0.6 + sweetSpotBonus,
+      songName,
+      isLight,
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score || b.durationSec - a.durationSec);
+
+  const picks: CompilationRecipePick[] = [];
+  const usedIds = new Set<string>();
+  const engineCounts = new Map<string, number>();
+  let lastSong = '';
+  let lastEngine = '';
+  let wantLight: boolean | null = null;
+
+  for (let slot = 0; slot < count && candidates.length > 0; slot++) {
+    let bestIdx = -1;
+    let bestSlotScore = -Infinity;
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (usedIds.has(c.recipe.id)) continue;
+      const eCount = engineCounts.get(c.recipe.engine) ?? 0;
+      let slotScore = c.score - eCount * 1.4;
+      if (c.recipe.engine === lastEngine) slotScore -= 2.0;
+      if (c.songName && c.songName === lastSong) slotScore -= 1.2;
+      if (wantLight !== null && c.isLight === wantLight) slotScore += 0.35;
+      if (slotScore > bestSlotScore) {
+        bestSlotScore = slotScore;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    const chosen = candidates[bestIdx];
+    usedIds.add(chosen.recipe.id);
+    engineCounts.set(chosen.recipe.engine, (engineCounts.get(chosen.recipe.engine) ?? 0) + 1);
+    lastEngine = chosen.recipe.engine;
+    lastSong = chosen.songName;
+    wantLight = !chosen.isLight;
+    picks.push({
+      recipeId: chosen.recipe.id,
+      variant: 0,
+      spec: chosen.spec,
+      durationSec: chosen.durationSec,
+    });
+  }
+
+  const estimatedTotalSec = picks.reduce((sum, p) => sum + p.durationSec, 0);
+  return { picks, estimatedTotalSec };
+}
+

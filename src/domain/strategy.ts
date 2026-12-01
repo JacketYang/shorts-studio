@@ -1,5 +1,12 @@
 import { median } from './analytics';
-import type { RemoteVideo } from './types';
+import type {
+  CommentRecord,
+  CompilationRecord,
+  RemoteVideo,
+  RenderRecord,
+  SpecRecord,
+  VideoRecord,
+} from './types';
 
 export type StrategySeriesId =
   | 'pendulum'
@@ -467,3 +474,180 @@ export function computeYppProjection(input: YppProjectionInput): YppProjectionRe
     },
   };
 }
+
+export interface GateAActionItem {
+  id: 'cut_drags' | 'render_flagships' | 'build_long_comp' | 'replenish_gate_a' | 'engage_comments';
+  priority: 1 | 2 | 3 | 4 | 5;
+  severity: 'critical' | 'high' | 'medium';
+  titleZh: string;
+  metricBadge: string;
+  reasonZh: string;
+  targetTab: 'workbench' | 'studio' | 'review' | 'comments' | 'videos';
+  targetIntent?: string;
+  ctaLabelZh: string;
+}
+
+export interface GateAActionPlan {
+  gateA: GateEvaluation;
+  diagnostics: ChannelDiagnostics;
+  dragSeries: SeriesDiagnosticRow[];
+  winnerSeries: SeriesDiagnosticRow[];
+  sweetSpot: DurationDiagnosticRow | null;
+  shortBucket: DurationDiagnosticRow | null;
+  unrenderedFlagships: Array<{
+    specId: string;
+    renderId: string | null;
+    title: string;
+    durationSec: number;
+    engine: string;
+    status: string;
+  }>;
+  compilationsBuiltCount: number;
+  unpostedFirstComments: number;
+  inboxCommentsCount: number;
+  actions: GateAActionItem[];
+}
+
+export function buildGateAActionPlan(params: {
+  remoteVideos: RemoteVideo[];
+  specs: SpecRecord[];
+  renders: RenderRecord[];
+  videos: VideoRecord[];
+  compilations: CompilationRecord[];
+  comments: CommentRecord[];
+  longStats?: LongFormInputStats;
+  nowMs?: number;
+}): GateAActionPlan {
+  const diagnostics = computeChannelDiagnostics(params.remoteVideos, params.nowMs);
+  const gates = evaluateGates(params.remoteVideos, params.longStats);
+  const gateA = gates[0];
+
+  const dragSeries = diagnostics.bySeries.filter(
+    (s) => s.series !== 'legacy-cn' && s.count >= 3 && (s.medianStayed < 45 || s.subsPer1k < 0.4)
+  );
+  const winnerSeries = diagnostics.bySeries.filter(
+    (s) => s.series !== 'legacy-cn' && s.count >= 2 && (s.medianStayed >= 48 || s.subsPer1k >= 0.7)
+  );
+
+  const sweetSpot = diagnostics.byDuration.find((d) => d.bucket === '22-30s') ?? null;
+  const shortBucket = diagnostics.byDuration.find((d) => d.bucket === '<18s') ?? null;
+
+  const renderBySpec = new Map<string, RenderRecord>();
+  for (const r of params.renders) {
+    renderBySpec.set(r.spec_id, r);
+  }
+
+  const unrenderedFlagships = params.specs
+    .filter((s) => s.status === 'in_review' || s.status === 'spec_ready')
+    .filter((s) => {
+      const r = renderBySpec.get(s.id);
+      const isMediaMissing = !r || !r.media_ready;
+      const engine = r?.workbench_meta?.engine ?? s.spec.axes.mechanic ?? '';
+      const isSortDrag = engine === 'sorting' || engine === 'plinko' || engine === 'ball-sort';
+      return isMediaMissing && !isSortDrag && s.spec.format.duration_sec >= 20 && s.spec.format.duration_sec <= 36;
+    })
+    .sort((a, b) => {
+      const aRev = a.status === 'in_review' ? 0 : 1;
+      const bRev = b.status === 'in_review' ? 0 : 1;
+      if (aRev !== bRev) return aRev - bRev;
+      return Math.abs(a.spec.format.duration_sec - 27) - Math.abs(b.spec.format.duration_sec - 27);
+    })
+    .map((s) => {
+      const r = renderBySpec.get(s.id);
+      return {
+        specId: s.id,
+        renderId: r?.id ?? null,
+        title: s.spec.publish.title,
+        durationSec: s.spec.format.duration_sec,
+        engine: r?.workbench_meta?.engine ?? s.spec.axes.mechanic,
+        status: s.status,
+      };
+    });
+
+  const compilationsBuiltCount = params.compilations.length;
+  const unpostedFirstComments = params.videos.filter(
+    (v) => v.state === 'published' && Boolean(v.first_comment?.trim()) && !v.first_comment_posted
+  ).length;
+  const inboxCommentsCount = params.comments.filter((c) => c.status === 'inbox').length;
+
+  const stayedMetric = gateA.metrics.find((m) => m.key === 'stayed');
+  const subsMetric = gateA.metrics.find((m) => m.key === 'subsPer1k');
+  const longMetric = gateA.metrics.find((m) => m.key === 'longVideos');
+  const hoursMetric = gateA.metrics.find((m) => m.key === 'watchHours');
+
+  const actions: GateAActionItem[] = [];
+
+  if (unrenderedFlagships.length > 0) {
+    actions.push({
+      id: 'render_flagships',
+      priority: 1,
+      severity: 'critical',
+      titleZh: `立刻渲染并送审 ${unrenderedFlagships.length} 条旗舰高留存 Shorts`,
+      metricBadge: `${unrenderedFlagships.length} 条待出片 (22–32s)`,
+      reasonZh: `队列里已有 ${unrenderedFlagships.slice(0, 2).map((x) => `「${x.title.slice(0, 22)}…」`).join('、')} 等高潜配方，但 MP4 尚未出片，无法上传推进。`,
+      targetTab: 'studio',
+      targetIntent: 'batch_render',
+      ctaLabelZh: '一键批量渲染待审成片',
+    });
+  }
+
+  if (!longMetric?.passed || !hoursMetric?.passed || compilationsBuiltCount < 3) {
+    const gapVids = Math.max(0, (longMetric?.target ?? 3) - (longMetric?.actual ?? 0));
+    actions.push({
+      id: 'build_long_comp',
+      priority: 2,
+      severity: 'critical',
+      titleZh: '合成 16:9 横版长视频合集（一举拉通 3 项红灯）',
+      metricBadge: `合集 ${compilationsBuiltCount} 条 · 缺 ${gapVids} 条长片 / ${Math.max(0, Number(((hoursMetric?.target ?? 15) - (hoursMetric?.actual ?? 0)).toFixed(1)))}h`,
+      reasonZh: '当前 Gate A 的长视频数、均时长、公开时长 3 项指标全卡在缺少 16:9 横版合集；可直接从高留存钟摆/落球/轨道引擎原生渲染 16:9 合集并上传。',
+      targetTab: 'studio',
+      targetIntent: 'native_16x9_comp',
+      ctaLabelZh: '一键生成 16:9 原生合集',
+    });
+  }
+
+  if (!stayedMetric?.passed || dragSeries.length > 0) {
+    const topDrag = dragSeries[0];
+    const topWin = winnerSeries[0];
+    actions.push({
+      id: 'replenish_gate_a',
+      priority: 3,
+      severity: 'critical',
+      titleZh: '按止血配比严选 7 条 22–30s 高留存接档 Shorts',
+      metricBadge: `近30条留存 ${stayedMetric?.actual ?? diagnostics.medianStayed}% / ≥52%`,
+      reasonZh: `${topDrag ? `${topDrag.labelZh}（${topDrag.count}条·${topDrag.medianStayed}%）` : '偏短实验'}拉低大盘，而 ${topWin ? `${topWin.labelZh}（${topWin.medianStayed}%）` : '物理/旋律'}与 22–30s（${sweetSpot?.medianStayed ?? 47.9}%）显著跑赢。一键剔除排序/短 Plinko 锁定高留存周更。`,
+      targetTab: 'workbench',
+      targetIntent: 'gate_a_pick',
+      ctaLabelZh: '严选本周 7 条止血配比',
+    });
+  }
+
+  if (!subsMetric?.passed || inboxCommentsCount > 0 || unpostedFirstComments > 0) {
+    actions.push({
+      id: 'engage_comments',
+      priority: 4,
+      severity: 'high',
+      titleZh: '拉升千播净增订阅（置顶首评 + 评论互动 + Shorts 挂长片）',
+      metricBadge: `当前 ${subsMetric?.actual ?? diagnostics.subsPer1k}/千播 · 目标 ≥1.0`,
+      reasonZh: `钟摆波千播订达 1.21 而排序仅 0.27；同步并回复观众评论（待处理 ${inboxCommentsCount} 条），并在高播 Shorts 的 Related Video 挂载 16:9 合集可翻倍转化。`,
+      targetTab: 'comments',
+      ctaLabelZh: inboxCommentsCount > 0 ? `处理 ${inboxCommentsCount} 条待回评论` : '同步并回复频道评论',
+    });
+  }
+
+  return {
+    gateA,
+    diagnostics,
+    dragSeries,
+    winnerSeries,
+    sweetSpot,
+    shortBucket,
+    unrenderedFlagships,
+    compilationsBuiltCount,
+    unpostedFirstComments,
+    inboxCommentsCount,
+    actions: actions.sort((a, b) => a.priority - b.priority),
+  };
+}
+
+

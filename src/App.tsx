@@ -86,12 +86,12 @@ export default function App() {
     void fetchState(channelId);
   }, [channelId, fetchState]);
 
-  /** 深链接意图：切到某页时可直接落在指定子标签（如创意库的「导入」） */
+  /** 深链接意图：切到某页时可直接落在指定子标签或执行指定意图 */
   const [navIntent, setNavIntent] = useState<string | null>(null);
 
-  const handleNavigate = (tab: string) => {
+  const handleNavigate = (tab: string, intent?: string) => {
     setActiveTab(tab as NavTab);
-    setNavIntent(null);
+    setNavIntent(intent ?? null);
     setMobileMenuOpen(false);
   };
 
@@ -371,6 +371,8 @@ export default function App() {
               {activeTab === 'workbench' && (
                 <WorkbenchView
                   state={state}
+                  initialIntent={navIntent ?? undefined}
+                  onIntentConsumed={() => setNavIntent(null)}
                   onRefresh={() => fetchState(state.channel.id)}
                   onNavigate={handleNavigate}
                 />
@@ -387,6 +389,8 @@ export default function App() {
               {activeTab === 'studio' && (
                 <StudioView
                   state={state}
+                  initialIntent={navIntent ?? undefined}
+                  onIntentConsumed={() => setNavIntent(null)}
                   onRefresh={() => fetchState(state.channel.id)}
                   onNavigate={handleNavigate}
                 />

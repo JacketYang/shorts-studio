@@ -30,6 +30,8 @@ import { WorkbenchPreviewModal } from './WorkbenchPreviewModal';
 
 interface WorkbenchViewProps {
   state: StudioState;
+  initialIntent?: string;
+  onIntentConsumed?: () => void;
   onRefresh: () => Promise<void>;
   onNavigate: (tab: string) => void;
 }
@@ -67,7 +69,13 @@ function buildPublishSummaryText(specs: WorkbenchSpec[], extOf: (s: WorkbenchSpe
     .join('\n' + '='.repeat(60) + '\n\n');
 }
 
-export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, onNavigate }) => {
+export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
+  state,
+  initialIntent,
+  onIntentConsumed,
+  onRefresh,
+  onNavigate,
+}) => {
   const recipes = useMemo(() => buildCatalog(), []);
   const [variants, setVariants] = useState<Record<string, number>>({});
   const [metaOverrides, setMetaOverrides] = useState<
@@ -371,62 +379,80 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
     });
   };
 
-  const handleSmartDiversePick = () => {
-    const excludeBaseIds = new Set(
-      specs
-        .filter((s) => isMarkedDone(s) || statusMap.get(s.id)?.inChannel)
-        .map((s) => s.id.split('~')[0])
-    );
-    const analyticsBoost = computeEngineBoostsFromRemote(state.remote_videos);
-    let batch =
-      selected.size > 0
-        ? pickDiversePassBatch(recipes, 7, auditCtx, {
-            currentVariants: variants,
-            excludeBaseIds: new Set([
-              ...excludeBaseIds,
-              ...Array.from(selected).map((id) => id.split('~')[0]),
-            ]),
-            analyticsBoost,
-          })
-        : null;
-    if (!batch || batch.picks.length < 7) {
-      batch = pickDiversePassBatch(recipes, 7, auditCtx, {
-        currentVariants: variants,
-        excludeBaseIds,
-        analyticsBoost,
-      });
-    }
-    if (batch.picks.length === 0) {
+  const runSmartPick = useCallback(
+    (focus: 'balanced' | 'gate_a_bleed_stop') => {
+      const excludeBaseIds = new Set(
+        specs
+          .filter((s) => isMarkedDone(s) || statusMap.get(s.id)?.inChannel)
+          .map((s) => s.id.split('~')[0])
+      );
+      const analyticsBoost = computeEngineBoostsFromRemote(state.remote_videos);
+      let batch =
+        selected.size > 0
+          ? pickDiversePassBatch(recipes, 7, auditCtx, {
+              currentVariants: variants,
+              excludeBaseIds: new Set([
+                ...excludeBaseIds,
+                ...Array.from(selected).map((id) => id.split('~')[0]),
+              ]),
+              analyticsBoost,
+              focus,
+            })
+          : null;
+      if (!batch || batch.picks.length < 7) {
+        batch = pickDiversePassBatch(recipes, 7, auditCtx, {
+          currentVariants: variants,
+          excludeBaseIds,
+          analyticsBoost,
+          focus,
+        });
+      }
+      if (batch.picks.length === 0) {
+        setStatusNotice({
+          text: '当前频道历史冲突密集，暂未凑齐无冲突批次，请对列表条目点「🔄 换风蜕变」或先清理队列。',
+          targetTab: 'studio',
+          targetLabel: '查看制作与审核队列',
+        });
+        return;
+      }
+      if (Object.keys(batch.variantsUpdate).length > 0) {
+        setVariants((prev) => ({ ...prev, ...batch.variantsUpdate }));
+      }
+      if (Object.keys(batch.metaOverridesUpdate).length > 0) {
+        setMetaOverrides((prev) => ({ ...prev, ...batch.metaOverridesUpdate }));
+      }
+      setCat('all');
+      setStatusFilter('all');
+      setQuery('');
+      setHideDone(false);
+      setOnlySelected(false);
+      setPinSelectedFirst(true);
+      setSelected(new Set(batch.picks.map((p) => p.spec.id)));
+      const avgScore = Math.round(
+        batch.picks.reduce((sum, item) => sum + item.audit.score, 0) / batch.picks.length
+      );
       setStatusNotice({
-        text: '当前频道历史冲突密集，暂未凑齐无冲突批次，请对列表条目点「🔄 换风蜕变」或先清理队列。',
+        text:
+          focus === 'gate_a_bleed_stop'
+            ? `已按「Gate A 止血配比」置顶勾选 ${batch.picks.length} 条高留存 ≥20s 创意（全剔除 sorting/plinko/galton/sieve/race 与偏短引擎，平均严审分 ${avgScore}）。`
+            : `已跨 5 大分类与浅/深画风自动严选并置顶勾选 ${batch.picks.length} 条全过审创意（平均严审分 ${avgScore}，全部满足去重与无 AI Slop 要求）。`,
         targetTab: 'studio',
-        targetLabel: '查看制作与审核队列',
+        targetLabel: '前往「制作与渲染」',
+        showQuickEnqueue: true,
       });
-      return;
+    },
+    [auditCtx, isMarkedDone, recipes, selected, specs, state.remote_videos, statusMap, variants]
+  );
+
+  const handleSmartDiversePick = () => runSmartPick('balanced');
+  const handleGateABleedStopPick = () => runSmartPick('gate_a_bleed_stop');
+
+  useEffect(() => {
+    if (initialIntent === 'gate_a_pick') {
+      runSmartPick('gate_a_bleed_stop');
+      onIntentConsumed?.();
     }
-    if (Object.keys(batch.variantsUpdate).length > 0) {
-      setVariants((prev) => ({ ...prev, ...batch.variantsUpdate }));
-    }
-    if (Object.keys(batch.metaOverridesUpdate).length > 0) {
-      setMetaOverrides((prev) => ({ ...prev, ...batch.metaOverridesUpdate }));
-    }
-    setCat('all');
-    setStatusFilter('all');
-    setQuery('');
-    setHideDone(false);
-    setOnlySelected(false);
-    setPinSelectedFirst(true);
-    setSelected(new Set(batch.picks.map((p) => p.spec.id)));
-    const avgScore = Math.round(
-      batch.picks.reduce((sum, item) => sum + item.audit.score, 0) / batch.picks.length
-    );
-    setStatusNotice({
-      text: `已跨 5 大分类与浅/深画风自动严选并置顶勾选 ${batch.picks.length} 条全过审创意（平均严审分 ${avgScore}，全部满足去重与无 AI Slop 要求）。`,
-      targetTab: 'studio',
-      targetLabel: '前往「制作与渲染」',
-      showQuickEnqueue: true,
-    });
-  };
+  }, [initialIntent, onIntentConsumed, runSmartPick]);
 
   const handleRerollSpec = useCallback((s: WorkbenchSpec) => {
     const base = s.id.split('~')[0];
@@ -968,6 +994,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({ state, onRefresh, 
             className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100"
           >
             🎯 智能严选防重 (7条过审)
+          </button>
+          <button
+            type="button"
+            data-testid="gate-a-bleed-stop-btn"
+            onClick={handleGateABleedStopPick}
+            title="Gate A 止血专用：强制屏蔽 sorting/plinko/galton/sieve/race 与 <20s 偏短配方，锁定 22–30s 高留存物理与旋律双轨"
+            className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            🔥 Gate A 止血严选 (7条 22–30s)
           </button>
           <button
             type="button"

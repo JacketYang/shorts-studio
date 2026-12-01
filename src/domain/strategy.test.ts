@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildGateAActionPlan,
   classifyVideoSeries,
   computeChannelDiagnostics,
   computeYppProjection,
   durationBucket,
   evaluateGates,
 } from './strategy';
-import type { RemoteVideo } from './types';
+import type { RemoteVideo, RenderRecord, SpecRecord } from './types';
 
 function makeRemote(partial: Partial<RemoteVideo> & { id: string; title: string }): RemoteVideo {
   return {
@@ -105,4 +106,64 @@ test('computeYppProjection computes 2027-02-01 dual-track feasibility accurately
   assert.equal(proj.fullTier2027.recommendedTrack, 'long_watch_hours');
   assert.ok((proj.fullTier2027.weeksToWatchHours ?? 0) > 0);
   assert.equal(proj.fullTier2027.weeksToShorts20m, null);
+});
+
+test('buildGateAActionPlan surfaces sorting drags, unrendered flagships, and 16:9 compilation gap', () => {
+  const remoteVideos: RemoteVideo[] = [
+    makeRemote({ id: 'p1', title: '20 Pendulums Realign', views: 4500, stayed_to_watch_pct: 53.3, subs_gained: 4, duration_sec: 25 }),
+    makeRemote({ id: 'p2', title: '16 Pendulums Wave', views: 2000, stayed_to_watch_pct: 55.0, subs_gained: 1, duration_sec: 27 }),
+    makeRemote({ id: 's1', title: 'Bubble Sort Sound', views: 900, stayed_to_watch_pct: 33.4, subs_gained: 0, duration_sec: 17 }),
+    makeRemote({ id: 's2', title: 'Shell Sort Gaps', views: 600, stayed_to_watch_pct: 24.7, subs_gained: 0, duration_sec: 19 }),
+    makeRemote({ id: 's3', title: 'Quick Sort Rainbow', views: 1000, stayed_to_watch_pct: 26.3, subs_gained: 0, duration_sec: 21 }),
+  ];
+
+  const specs = [
+    {
+      id: 'spec-flagship-1',
+      channel_id: 'ch-physics-music',
+      status: 'in_review',
+      spec: {
+        format: { duration_sec: 28 },
+        publish: { title: 'Watch Closely: 16 Pendulums Realign at Exact 28s' },
+        axes: { mechanic: 'pendwave' },
+      },
+    },
+    {
+      id: 'spec-sort-skip',
+      channel_id: 'ch-physics-music',
+      status: 'in_review',
+      spec: {
+        format: { duration_sec: 15 },
+        publish: { title: 'Comb Sort 128 Bars' },
+        axes: { mechanic: 'sorting' },
+      },
+    },
+  ] as unknown as SpecRecord[];
+
+  const renders = [
+    {
+      id: 'rnd-flag-1',
+      spec_id: 'spec-flagship-1',
+      media_ready: false,
+      workbench_meta: { engine: 'pendwave' },
+    },
+  ] as unknown as RenderRecord[];
+
+  const plan = buildGateAActionPlan({
+    remoteVideos,
+    specs,
+    renders,
+    videos: [],
+    compilations: [],
+    comments: [],
+  });
+
+  assert.equal(plan.dragSeries[0]?.series, 'sorting');
+  assert.equal(plan.winnerSeries[0]?.series, 'pendulum');
+  assert.equal(plan.unrenderedFlagships.length, 1);
+  assert.equal(plan.unrenderedFlagships[0].specId, 'spec-flagship-1');
+  assert.deepEqual(
+    plan.actions.map((a) => a.id),
+    ['render_flagships', 'build_long_comp', 'replenish_gate_a', 'engage_comments']
+  );
 });
