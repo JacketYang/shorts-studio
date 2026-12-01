@@ -1,11 +1,30 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Download, FileJson, Upload } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  FileJson,
+  Lock,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import type { WorkspaceMergeSummary } from '../../domain/types';
 
 interface SnapshotSyncCardProps {
   onRefresh: () => Promise<void>;
   busy: boolean;
   setBusy: (v: boolean) => void;
+}
+
+function isVaultFile(parsed: unknown): boolean {
+  return Boolean(
+    parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).schema_version === 'shorts-studio-vault/1'
+  );
 }
 
 export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, busy, setBusy }) => {
@@ -17,22 +36,55 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
   const [pastedJson, setPastedJson] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const runDryRunPreview = async (parsed: unknown, label: string) => {
+  // Encrypted Vault export state
+  const [vaultExportOpen, setVaultExportOpen] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [showExportPassphrase, setShowExportPassphrase] = useState(false);
+
+  // Encrypted Vault import unlock state
+  const [pendingVaultEnvelope, setPendingVaultEnvelope] = useState<unknown>(null);
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [showImportPassphrase, setShowImportPassphrase] = useState(false);
+  const [restoreCredentials, setRestoreCredentials] = useState(true);
+
+  const runDryRunPreview = async (parsed: unknown, label: string, passphrase?: string) => {
     setMsg(null);
+    if (isVaultFile(parsed) && !passphrase?.trim()) {
+      setPendingSnapshot(null);
+      setPreview(null);
+      setPendingVaultEnvelope(parsed);
+      setPendingFileName(label);
+      setRestoreCredentials(true);
+      return;
+    }
+
     setBusy(true);
     try {
       const res = await fetch('/api/import-merge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot: parsed, dry_run: true }),
+        body: JSON.stringify({
+          snapshot: parsed,
+          dry_run: true,
+          passphrase: passphrase?.trim() || undefined,
+          restore_credentials: restoreCredentials,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.needs_passphrase) {
+          setPendingVaultEnvelope(parsed);
+          setPendingFileName(label);
+          setPreview(null);
+          setPendingSnapshot(null);
+          return;
+        }
         setPreview(null);
         setPendingSnapshot(null);
         setMsg({ ok: false, text: data.error ?? '快照预检失败' });
         return;
       }
+      setPendingVaultEnvelope(isVaultFile(parsed) ? parsed : null);
       setPendingSnapshot(parsed);
       setPendingFileName(label);
       setPreview(data.summary as WorkspaceMergeSummary);
@@ -50,18 +102,78 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
+      setImportPassphrase('');
       await runDryRunPreview(parsed, file.name);
     } catch {
-      setMsg({ ok: false, text: '所选文件不是合法的 JSON 格式，请检查是否从「导出工作台快照」下载。' });
+      setMsg({ ok: false, text: '所选文件不是合法的 JSON 格式，请检查是否从导出按钮下载。' });
     }
   };
 
   const handlePastePreview = async () => {
     try {
       const parsed = JSON.parse(pastedJson);
+      setImportPassphrase('');
       await runDryRunPreview(parsed, '粘贴的 JSON 快照');
     } catch {
       setMsg({ ok: false, text: '粘贴的内容不是合法的 JSON 格式。' });
+    }
+  };
+
+  const handleUnlockVaultPreview = async () => {
+    if (!pendingVaultEnvelope) return;
+    if (importPassphrase.trim().length < 8) {
+      setMsg({ ok: false, text: '请输入导出时设置的备份口令（至少 8 个字符）' });
+      return;
+    }
+    await runDryRunPreview(pendingVaultEnvelope, pendingFileName, importPassphrase);
+  };
+
+  const handleExportVault = async () => {
+    setMsg(null);
+    if (exportPassphrase.trim().length < 8) {
+      setMsg({ ok: false, text: '请设置至少 8 位备份口令，用于加密 API 凭据与 YouTube OAuth 令牌' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/export-vault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passphrase: exportPassphrase }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMsg({ ok: false, text: data.error ?? '导出加密完整备份失败' });
+        return;
+      }
+      const env = data.envelope;
+      const blob = new Blob([JSON.stringify(env, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shorts-studio-vault-${new Date().toISOString().slice(0, 10)}.vault.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      const meta = env?.meta ?? {};
+      const warnSuffix =
+        Array.isArray(data.warnings) && data.warnings.length > 0
+          ? `（注意：${data.warnings.join('；')}）`
+          : '';
+      setExportPassphrase('');
+      setVaultExportOpen(false);
+      setMsg({
+        ok: true,
+        text: `已导出加密完整备份：含 ${meta.secrets_count ?? 0} 项凭据、${meta.oauth_channels ?? 0} 个频道 OAuth 授权、${
+          meta.specs ?? 0
+        } 条 Spec。下次沙箱重启后导入即可一键恢复。${warnSuffix}`,
+      });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? `导出失败：${err.message}` : '导出请求失败' });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -73,7 +185,12 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
       const res = await fetch('/api/import-merge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot: pendingSnapshot, dry_run: false }),
+        body: JSON.stringify({
+          snapshot: pendingSnapshot,
+          dry_run: false,
+          passphrase: importPassphrase.trim() || undefined,
+          restore_credentials: restoreCredentials,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -82,13 +199,18 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
       }
       const s = data.summary as WorkspaceMergeSummary;
       setPendingSnapshot(null);
+      setPendingVaultEnvelope(null);
       setPreview(null);
+      setImportPassphrase('');
       setPastedJson('');
       setPasteMode(false);
       await onRefresh();
+      const credNote = s.credentials_restored
+        ? `已恢复 ${s.vault_secrets_count ?? 0} 项凭据与 ${s.vault_oauth_channels?.length ?? 0} 个频道 OAuth`
+        : '已保留本地 OAuth 授权';
       setMsg({
         ok: true,
-        text: `合并完成（已保留本地 OAuth 授权）：新增 Spec ${s.addedSpecs} 条（更新 ${s.updatedSpecs} 条）、视频排期/发布 ${
+        text: `合并完成（${credNote}）：新增 Spec ${s.addedSpecs} 条（更新 ${s.updatedSpecs} 条）、视频排期/发布 ${
           s.addedVideos + s.updatedVideos
         } 条、远端表现 ${s.addedRemoteVideos + s.updatedRemoteVideos} 条、已发标记 ${s.addedManualLinks} 条。`,
       });
@@ -101,34 +223,46 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-2xl">
           <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
             <ArrowLeftRight className="h-4 w-4 text-slate-500" />
-            双端工作台数据合并与快照备份（无数据库增量同步）
+            双端同步与加密完整备份（含凭据 + OAuth 一键恢复）
           </div>
           <p className="mt-1 text-xs leading-relaxed text-slate-600">
-            当前未接外置共享数据库，沙箱与 GitHub 自动部署环境各自保存本地 JSON。可随时在一端导出快照并到另一端<strong>增量合并</strong>：自动按{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">spec_hash</code> /{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">workbench_id</code> /{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">yt_video_id</code> 去重，且<strong>严格保留当前环境的 OAuth 授权与凭据</strong>。
+            沙箱磁盘 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">data/studio-db.json</code>{' '}
+            在容器休眠/重建后会重置为初始样本。日常迁移推荐导出<strong>加密完整备份 (.vault.json)</strong>（使用口令以 AES-256-GCM 加密打包凭据与频道 OAuth 令牌），沙箱重启后直接导入即可恢复；若仅同步内容数据且保留本机授权，可使用普通{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">.json</code> 快照。
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setVaultExportOpen((v) => !v);
+              setMsg(null);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            导出完整加密备份 (.vault.json)
+          </button>
+
           <a
             href="/api/export"
             download={`shorts-studio-snapshot-${new Date().toISOString().slice(0, 10)}.json`}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
           >
             <Download className="h-3.5 w-3.5" />
-            导出当前快照 (.json)
+            导出普通快照 (.json)
           </a>
 
           <input
             ref={fileInputRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.vault.json,application/json"
             onChange={handleFileChange}
             className="hidden"
           />
@@ -139,7 +273,7 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5" />
-            导入并合并另一端快照
+            导入备份 / 快照
           </button>
 
           <button
@@ -153,13 +287,69 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
         </div>
       </div>
 
+      {vaultExportOpen && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50/60 p-4 space-y-2.5 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-emerald-950">
+            <ShieldCheck className="h-4 w-4 text-emerald-700" />
+            设置备份加密口令（至少 8 位）
+          </div>
+          <p className="text-[11px] text-emerald-900">
+            系统会使用您输入的口令对所有网页保存的 API 凭据、YouTube 频道 OAuth Refresh Token 及全部工坊数据做 AES-256-GCM 加密。口令不会保存在服务器上，请妥善记住。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[240px] flex-1">
+              <label htmlFor="vault-export-passphrase" className="sr-only">
+                加密备份导出口令
+              </label>
+              <input
+                id="vault-export-passphrase"
+                type={showExportPassphrase ? 'text' : 'password'}
+                value={exportPassphrase}
+                onChange={(e) => setExportPassphrase(e.target.value)}
+                placeholder="输入至少 8 位备份加密口令…"
+                autoComplete="new-password"
+                className="w-full rounded border border-emerald-300 bg-white py-1.5 pl-3 pr-9 font-mono text-xs text-slate-900 focus:border-emerald-700 focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label={showExportPassphrase ? '隐藏导出口令' : '显示导出口令'}
+                onClick={() => setShowExportPassphrase((v) => !v)}
+                className="absolute inset-y-0 right-1.5 flex items-center px-1 text-slate-400 hover:text-slate-700"
+              >
+                {showExportPassphrase ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={busy || exportPassphrase.trim().length < 8}
+              onClick={handleExportVault}
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-4 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              加密并下载 .vault.json
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setVaultExportOpen(false);
+                setExportPassphrase('');
+              }}
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {pasteMode && (
         <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
           <textarea
             rows={4}
             value={pastedJson}
             onChange={(e) => setPastedJson(e.target.value)}
-            placeholder="将另一端 /api/export 返回的 JSON 粘贴到这里…"
+            placeholder="将另一端 /api/export 返回的 JSON 或 .vault.json 内容粘贴到这里…"
             className="w-full rounded border border-slate-200 bg-white p-2.5 font-mono text-[11px] text-slate-900 focus:border-slate-900 focus:outline-none"
           />
           <div className="flex justify-end">
@@ -175,16 +365,81 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
         </div>
       )}
 
+      {Boolean(pendingVaultEnvelope) && !preview && (
+        <div className="rounded-md border border-amber-200 bg-amber-50/70 p-4 space-y-2.5 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-amber-950">
+            <Lock className="h-4 w-4 text-amber-700" />
+            检测到加密完整备份（{pendingFileName}）· 请输入备份口令解锁
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[240px] flex-1">
+              <label htmlFor="vault-import-passphrase" className="sr-only">
+                加密备份解锁口令
+              </label>
+              <input
+                id="vault-import-passphrase"
+                type={showImportPassphrase ? 'text' : 'password'}
+                value={importPassphrase}
+                onChange={(e) => setImportPassphrase(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleUnlockVaultPreview();
+                  }
+                }}
+                placeholder="输入导出时设置的备份口令…"
+                autoComplete="current-password"
+                className="w-full rounded border border-amber-300 bg-white py-1.5 pl-3 pr-9 font-mono text-xs text-slate-900 focus:border-amber-700 focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label={showImportPassphrase ? '隐藏解锁口令' : '显示解锁口令'}
+                onClick={() => setShowImportPassphrase((v) => !v)}
+                className="absolute inset-y-0 right-1.5 flex items-center px-1 text-slate-400 hover:text-slate-700"
+              >
+                {showImportPassphrase ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={busy || importPassphrase.trim().length < 8}
+              onClick={handleUnlockVaultPreview}
+              className="rounded-md bg-slate-900 px-4 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              解密并预检差异
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setPendingVaultEnvelope(null);
+                setImportPassphrase('');
+              }}
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {preview && (
         <div className="rounded-md border border-sky-200 bg-sky-50/70 p-4 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-sky-950">
               预检完成（{pendingFileName}）· 请确认增量合并结果：
             </div>
-            {preview.preservedLocalOAuthChannels.length > 0 && (
+            {preview.vault_encrypted ? (
               <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">
-                已锁定保护 OAuth：{preview.preservedLocalOAuthChannels.join(', ')}
+                含加密凭据 {preview.vault_secrets_count ?? 0} 项 · OAuth 频道{' '}
+                {preview.vault_oauth_channels?.length ? preview.vault_oauth_channels.join(', ') : '0 个'}
               </span>
+            ) : (
+              preview.preservedLocalOAuthChannels.length > 0 && (
+                <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">
+                  已锁定保护 OAuth：{preview.preservedLocalOAuthChannels.join(', ')}
+                </span>
+              )
             )}
           </div>
 
@@ -215,6 +470,21 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
             </div>
           </div>
 
+          {preview.vault_encrypted && (
+            <label className="flex items-center gap-2 rounded border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={restoreCredentials}
+                onChange={(e) => setRestoreCredentials(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300"
+              />
+              <span>
+                同时恢复加密备份里的 API 凭据（{preview.vault_secrets_count ?? 0} 项）与频道 YouTube OAuth 授权（
+                {preview.vault_oauth_channels?.length ?? 0} 个）
+              </span>
+            </label>
+          )}
+
           {(preview.newSpecsPreview.length > 0 || preview.updatedVideosPreview.length > 0) && (
             <div className="rounded border border-sky-200/80 bg-white p-2.5 text-[11px] text-slate-700 space-y-1">
               {preview.newSpecsPreview.slice(0, 4).map((s) => (
@@ -224,7 +494,8 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
               ))}
               {preview.updatedVideosPreview.slice(0, 4).map((v) => (
                 <div key={v.id} className="truncate text-emerald-800">
-                  ↻ 同步视频 [{v.state}{v.yt_video_id ? ` · ${v.yt_video_id}` : ''}]：{v.title}
+                  ↻ 同步视频 [{v.state}
+                  {v.yt_video_id ? ` · ${v.yt_video_id}` : ''}]：{v.title}
                 </div>
               ))}
             </div>
@@ -237,6 +508,8 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
               onClick={() => {
                 setPreview(null);
                 setPendingSnapshot(null);
+                setPendingVaultEnvelope(null);
+                setImportPassphrase('');
               }}
               className="rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
             >

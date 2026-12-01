@@ -217,6 +217,9 @@ export const SecretsCard: React.FC<SecretsCardProps> = ({ secrets, redirectUri, 
       {/* 展开态 */}
       {expanded && (
         <div className="divide-y divide-slate-100">
+          <div className="bg-amber-50/70 px-5 py-2.5 text-[11px] leading-relaxed text-amber-900">
+            在网页保存的凭据存放在容器本地 <code className="rounded bg-amber-100 px-1 font-mono">data/studio-db.json</code>。沙箱重启或重建后本地文件会重置，保存后请顺手到「频道与授权 → 导出完整加密备份 (.vault.json)」留档，或在托管平台环境变量中配置长期密钥。
+          </div>
           {GROUPS.map((group) => {
             const items = group.keys
               .map((k) => byKey.get(k))

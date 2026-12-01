@@ -70,6 +70,12 @@ import {
   setWorkbenchPublishedLink,
   updateSpecCreative,
 } from './src/server/store.ts';
+import {
+  buildSanitizedSnapshot,
+  encryptVaultFromDb,
+  isEncryptedVaultPayload,
+  mergeEncryptedVault,
+} from './src/server/vault.ts';
 import { buildCatalog } from './src/workbench/catalog/catalog.ts';
 import { reconcileRemoteVideosToWorkbench } from './src/workbench/reconcile.ts';
 import {
@@ -3531,21 +3537,43 @@ async function startServer() {
 
   app.get('/api/export', (_req, res) => {
     const db = loadDb();
-    const { secrets: _omitSecrets, ...rest } = db;
-    const sanitized = {
-      schema_version: 'shorts-studio-snapshot/1',
-      exported_at: new Date().toISOString(),
-      ...rest,
-      channels: db.channels.map((c) => ({ ...c, oauth_refresh_token_enc: undefined })),
-    };
-    res.json(sanitized);
+    res.json(buildSanitizedSnapshot(db));
+  });
+
+  app.post('/api/export-vault', (req, res) => {
+    try {
+      const db = loadDb();
+      const { passphrase } = req.body ?? {};
+      const { envelope, warnings } = encryptVaultFromDb(db, passphrase);
+      res.json({ ok: true, envelope, warnings });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '导出加密完整备份失败' });
+    }
   });
 
   app.post('/api/import-merge', express.json({ limit: '15mb' }), (req, res) => {
     try {
       const db = loadDb();
-      const { snapshot, dry_run = false } = req.body ?? {};
+      const { snapshot, dry_run = false, passphrase, restore_credentials = true } = req.body ?? {};
       const payload = snapshot ?? req.body;
+      if (isEncryptedVaultPayload(payload)) {
+        if (typeof passphrase !== 'string' || !passphrase.trim()) {
+          return res.status(400).json({
+            needs_passphrase: true,
+            meta: payload.meta ?? null,
+            error: '该文件为口令加密完整备份（含凭据与 OAuth），请输入导出时设置的备份口令',
+          });
+        }
+        const { summary } = mergeEncryptedVault(db, payload, passphrase, {
+          dryRun: Boolean(dry_run),
+          restoreCredentials: restore_credentials !== false,
+        });
+        if (!dry_run) {
+          saveDb(db);
+        }
+        return res.json({ ok: true, summary });
+      }
+
       const { summary } = mergeWorkspaceSnapshot(db, payload, { dryRun: Boolean(dry_run) });
       if (!dry_run) {
         saveDb(db);
