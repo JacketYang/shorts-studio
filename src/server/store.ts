@@ -1847,6 +1847,22 @@ export function deleteRenderCascade(
   db.videos = db.videos.filter((v) => v.render_id !== renderId);
   const removedVideos = beforeVideos - db.videos.length;
 
+  const parentSpec = db.specs.find((s) => s.id === render.spec_id);
+  if (parentSpec) {
+    const stillHasRender = db.renders.some((r) => r.spec_id === parentSpec.id);
+    const hasPublishedVideo = db.videos.some(
+      (v) => v.spec_id === parentSpec.id && v.state === 'published'
+    );
+    if (
+      !stillHasRender &&
+      !hasPublishedVideo &&
+      ['rendered', 'in_review', 'approved', 'scheduled', 'qa_failed'].includes(parentSpec.status)
+    ) {
+      parentSpec.status = 'spec_ready';
+      parentSpec.updated_at = new Date().toISOString();
+    }
+  }
+
   let deletedFiles = 0;
   let freedBytes = 0;
   if (!options.skipDiskCleanup) {
@@ -2627,6 +2643,7 @@ export function mergeWorkspaceSnapshot(
     addedManualLinks: 0,
     preservedLocalOAuthChannels: [],
     newSpecsPreview: [],
+    updatedSpecsPreview: [],
     updatedVideosPreview: [],
   };
 
@@ -2722,14 +2739,47 @@ export function mergeWorkspaceSnapshot(
         existing.workbench_id = incSpec.workbench_id;
         changed = true;
       }
+      const incUpdatedAt = incSpec.updated_at ?? '';
+      const curUpdatedAt = existing.updated_at ?? '';
+      const specContentDiffers =
+        incSpec.spec_hash !== existing.spec_hash ||
+        JSON.stringify(incSpec.spec) !== JSON.stringify(existing.spec);
+      if (incUpdatedAt > curUpdatedAt && specContentDiffers) {
+        existing.spec = structuredClone(incSpec.spec);
+        existing.spec_hash = incSpec.spec_hash;
+        existing.series_id = incSpec.series_id;
+        existing.episode = incSpec.episode;
+        if (incSpec.workbench_id) {
+          existing.workbench_id = incSpec.workbench_id;
+        }
+        existing.updated_at = incUpdatedAt;
+        changed = true;
+
+        for (const vid of working.videos) {
+          if (vid.channel_id === targetCid && vid.spec_id === existing.id && vid.state !== 'published') {
+            vid.title = incSpec.spec.publish.title;
+            vid.description = incSpec.spec.publish.description;
+            vid.first_comment = incSpec.spec.publish.first_comment ?? vid.first_comment;
+          }
+        }
+      }
       const incRank = SPEC_STATUS_RANK[incSpec.status] ?? 0;
       const curRank = SPEC_STATUS_RANK[existing.status] ?? 0;
       if (incRank > curRank) {
         existing.status = incSpec.status;
-        existing.updated_at = incSpec.updated_at > existing.updated_at ? incSpec.updated_at : existing.updated_at;
+        existing.updated_at = incUpdatedAt > existing.updated_at ? incUpdatedAt : existing.updated_at;
         changed = true;
       }
-      if (changed) summary.updatedSpecs++;
+      if (changed) {
+        summary.updatedSpecs++;
+        if (summary.updatedSpecsPreview && summary.updatedSpecsPreview.length < 8) {
+          summary.updatedSpecsPreview.push({
+            id: existing.id,
+            title: existing.spec.publish?.title ?? existing.spec.concept?.working_title ?? existing.id,
+            status: existing.status,
+          });
+        }
+      }
     } else {
       let nextId = incSpec.id;
       if (usedSpecIds.has(nextId)) {
@@ -2773,8 +2823,29 @@ export function mergeWorkspaceSnapshot(
 
     if (existing) {
       renderIdMap.set(incRnd.id, existing.id);
-      if (!existing.workbench_meta && incRnd.workbench_meta) {
-        existing.workbench_meta = structuredClone(incRnd.workbench_meta);
+      const incEnded = incRnd.ended_at ?? '';
+      const curEnded = existing.ended_at ?? '';
+      const isNewerRender = Boolean(incEnded && curEnded && incEnded > curEnded);
+      if (isNewerRender || (!existing.workbench_meta && incRnd.workbench_meta)) {
+        if (incRnd.workbench_meta) {
+          existing.workbench_meta = structuredClone(incRnd.workbench_meta);
+        }
+        if (isNewerRender) {
+          const simChanged = existing.sim_hash !== incRnd.sim_hash || existing.file_sha256 !== incRnd.file_sha256;
+          existing.sim_hash = incRnd.sim_hash;
+          existing.file_sha256 = incRnd.file_sha256;
+          existing.novelty = structuredClone(incRnd.novelty);
+          existing.qa_checks = structuredClone(incRnd.qa_checks);
+          existing.qa_passed = incRnd.qa_passed;
+          existing.qa_score = incRnd.qa_score;
+          existing.ended_at = incRnd.ended_at;
+          if (simChanged) {
+            existing.media_ready = false;
+            existing.media_ext = null;
+            existing.media_bytes = null;
+            existing.media_uploaded_at = null;
+          }
+        }
       }
       if (!existing.visual_qa && incRnd.visual_qa) {
         existing.visual_qa = structuredClone(incRnd.visual_qa);
@@ -2842,6 +2913,20 @@ export function mergeWorkspaceSnapshot(
       if (!existing.first_comment_posted && incVid.first_comment_posted) {
         existing.first_comment_posted = true;
         changed = true;
+      }
+      if (existing.state !== 'published') {
+        if (incVid.title && incVid.title !== existing.title) {
+          existing.title = incVid.title;
+          changed = true;
+        }
+        if (incVid.description && incVid.description !== existing.description) {
+          existing.description = incVid.description;
+          changed = true;
+        }
+        if (incVid.first_comment && incVid.first_comment !== existing.first_comment) {
+          existing.first_comment = incVid.first_comment;
+          changed = true;
+        }
       }
       if (changed) {
         summary.updatedVideos++;
@@ -2997,11 +3082,25 @@ export function mergeWorkspaceSnapshot(
     summary.addedReferences++;
   }
 
-  const existingCompIds = new Set(working.compilations.map((c) => c.id));
+  const compById = new Map(working.compilations.map((c) => [c.id, c]));
   for (const cmp of inc.compilations ?? []) {
-    if (!cmp?.id || existingCompIds.has(cmp.id)) continue;
-    working.compilations.push({ ...structuredClone(cmp), channel_id: mapChannelId(cmp.channel_id) });
-    existingCompIds.add(cmp.id);
+    if (!cmp?.id) continue;
+    const existingCmp = compById.get(cmp.id);
+    if (existingCmp) {
+      if (!existingCmp.yt_video_id && cmp.yt_video_id) {
+        existingCmp.yt_video_id = cmp.yt_video_id;
+      }
+      if (!existingCmp.published_at && cmp.published_at) {
+        existingCmp.published_at = cmp.published_at;
+      }
+      if (cmp.privacy && cmp.privacy === 'public' && existingCmp.privacy !== 'public') {
+        existingCmp.privacy = 'public';
+      }
+      continue;
+    }
+    const inserted = { ...structuredClone(cmp), channel_id: mapChannelId(cmp.channel_id) };
+    working.compilations.push(inserted);
+    compById.set(cmp.id, inserted);
   }
 
   // 8. Workbench manual publish links
@@ -3015,9 +3114,21 @@ export function mergeWorkspaceSnapshot(
       for (const [baseKey, link] of Object.entries(linkMap)) {
         if (!link || typeof link !== 'object') continue;
         const cleanBase = (link.base_id || baseKey).split('~')[0];
-        if (!dst[cleanBase]) {
+        const prev = dst[cleanBase];
+        if (!prev) {
           dst[cleanBase] = { ...structuredClone(link), base_id: cleanBase };
           summary.addedManualLinks++;
+        } else if (
+          (!prev.yt_video_id && link.yt_video_id) ||
+          (link.marked_at && prev.marked_at && link.marked_at > prev.marked_at)
+        ) {
+          dst[cleanBase] = {
+            ...prev,
+            yt_video_id: link.yt_video_id ?? prev.yt_video_id,
+            remote_title: link.remote_title ?? prev.remote_title,
+            note: link.note ?? prev.note,
+            marked_at: link.marked_at ?? prev.marked_at,
+          };
         }
       }
     }

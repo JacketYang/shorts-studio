@@ -2,6 +2,7 @@ import { DEFAULT_TIMEZONE, utcToZonedWallTime } from '../domain/timezone';
 import type {
   AiProviderType,
   RemoteVideo,
+  RenderRecord,
   SpecLifecycleStatus,
   SpecRecord,
   VideoRecord,
@@ -9,6 +10,24 @@ import type {
 
 export const UTC8_TZ = DEFAULT_TIMEZONE; // 'Asia/Shanghai'
 export const STUDIO_TIMEZONE_LABEL = '北京时间 UTC+8';
+
+export function isSpecPendingReview(spec: SpecRecord): boolean {
+  return spec.status === 'in_review' || spec.status === 'rendered';
+}
+
+export function getReviewQueueSpecs(specs: SpecRecord[], renders: RenderRecord[] = []): SpecRecord[] {
+  const renderSpecIds = new Set(renders.map((r) => r.spec_id));
+  return specs
+    .filter(isSpecPendingReview)
+    .sort((a, b) => {
+      const aPrimary = a.status === 'in_review' ? 0 : 1;
+      const bPrimary = b.status === 'in_review' ? 0 : 1;
+      if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+      const aHasRender = renderSpecIds.has(a.id) ? 0 : 1;
+      const bHasRender = renderSpecIds.has(b.id) ? 0 : 1;
+      return aHasRender - bHasRender;
+    });
+}
 
 function getUtc8Parts(iso: string): Record<string, string> | null {
   const d = new Date(iso);

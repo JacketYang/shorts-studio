@@ -27,7 +27,7 @@ import { SettingsView } from './components/SettingsView';
 import { StudioView } from './components/StudioView';
 import { VideosView } from './components/VideosView';
 import { WorkbenchView } from './components/WorkbenchView';
-import { formatUtc8DateTime } from './lib/studio-display';
+import { formatUtc8DateTime, getReviewQueueSpecs } from './lib/studio-display';
 import type { StudioState } from './types/ui';
 import { buildCatalog } from './workbench/catalog/catalog';
 
@@ -102,7 +102,7 @@ export default function App() {
   };
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
-  const reviewCount = state?.specs.filter((s) => s.status === 'in_review').length ?? 0;
+  const reviewCount = state ? getReviewQueueSpecs(state.specs, state.renders).length : 0;
   const buildInfo = state?._build;
 
   const buildSourceLabel = (source?: string) => {
@@ -367,7 +367,13 @@ export default function App() {
 
           {state && (
             <>
-              {activeTab === 'overview' && <OverviewView state={state} onNavigate={handleNavigate} />}
+              {activeTab === 'overview' && (
+                <OverviewView
+                  state={state}
+                  onRefresh={() => fetchState(state.channel.id)}
+                  onNavigate={handleNavigate}
+                />
+              )}
               {activeTab === 'workbench' && (
                 <WorkbenchView
                   state={state}
@@ -398,6 +404,8 @@ export default function App() {
               {activeTab === 'review' && (
                 <ReviewView
                   state={state}
+                  initialIntent={navIntent ?? undefined}
+                  onIntentConsumed={() => setNavIntent(null)}
                   onRefresh={() => fetchState(state.channel.id)}
                   onNavigate={handleNavigate}
                 />

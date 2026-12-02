@@ -120,6 +120,23 @@ test('matchWorkbenchChannelStatus tracks available, scheduled, mediaReady, and p
   assert.equal(unmatched.inChannel, false);
   assert.equal(unmatched.status, 'available');
 
+  const specReadyOnly: SpecRecord[] = [
+    {
+      ...specs[0],
+      id: 'spec-ready-only',
+      workbench_id: 'wb-ready-only',
+      status: 'spec_ready',
+    },
+    {
+      ...specs[0],
+      id: 'spec-rejected-only',
+      workbench_id: 'wb-rejected-only',
+      status: 'rejected',
+    },
+  ];
+  assert.equal(matchWorkbenchChannelStatus('wb-ready-only', 'wb-ready-only', specReadyOnly, [], []).status, 'spec_ready');
+  assert.equal(matchWorkbenchChannelStatus('wb-rejected-only', 'wb-rejected-only', specReadyOnly, [], []).status, 'rejected');
+
   const rebuilt = workbenchMetaToWorkbenchSpec(
     {
       id: sample.id,

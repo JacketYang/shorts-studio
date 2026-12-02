@@ -7,7 +7,13 @@ import {
   formatAuditTime,
   localTimeZoneLabel,
 } from '../lib/audit-format';
-import { formatAuditEntityLabel } from '../lib/studio-display';
+import {
+  formatAuditEntityLabel,
+  getReviewQueueSpecs,
+  mechanicLabel,
+  shortCode,
+  specStatusMeta,
+} from '../lib/studio-display';
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Target, TrendingUp, Zap } from 'lucide-react';
 import { computeRecentStayedMedian } from '../domain/analytics';
 import {
@@ -20,10 +26,11 @@ import type { StudioState } from '../types/ui';
 
 interface OverviewViewProps {
   state: StudioState;
+  onRefresh?: () => Promise<void>;
   onNavigate: (tab: string, intent?: string) => void;
 }
 
-export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate }) => {
+export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, onNavigate }) => {
   const activeRemote = state.remote_videos.filter((v) => !v.is_legacy);
   const totalViews = activeRemote.reduce((s, v) => s + v.views, 0);
   const totalSubs = activeRemote.reduce((s, v) => s + (v.subs_gained - v.subs_lost), 0);
@@ -33,9 +40,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
   const legacyCount = state.remote_videos.filter((v) => v.is_legacy && v.privacy === 'public').length;
 
   const readySpecs = state.specs.filter((s) => s.status === 'spec_ready').length;
-  const inReview = state.specs.filter((s) => s.status === 'in_review').length;
+  const inReview = getReviewQueueSpecs(state.specs, state.renders).length;
   const scheduled = state.videos.filter((v) => v.state === 'scheduled' || v.state === 'semi_manual_pending').length;
   const published = state.videos.filter((v) => v.state === 'published').length;
+  const [renderingSpecId, setRenderingSpecId] = useState<string | null>(null);
+  const [renderNotice, setRenderNotice] = useState<string | null>(null);
 
   const oauthDaysElapsed = state.channel.oauth_connected_at
     ? (Date.now() - new Date(state.channel.oauth_connected_at).getTime()) / 86_400_000
@@ -341,7 +350,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
                 key={act.id}
                 className="flex flex-col justify-between gap-3 rounded-md border border-slate-200 bg-white p-3.5"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
                       <span
@@ -358,6 +367,58 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
                   </div>
                   <div className="text-sm font-semibold text-slate-900">{act.titleZh}</div>
                   <p className="text-xs leading-relaxed text-slate-600">{act.reasonZh}</p>
+
+                  {act.id === 'render_flagships' && gateAActionPlan.unrenderedFlagships.length > 0 && (
+                    <div
+                      data-testid="overview-flagship-render-list"
+                      className="mt-2 max-h-48 overflow-y-auto divide-y divide-slate-100 rounded border border-slate-200 bg-slate-50/70"
+                    >
+                      {gateAActionPlan.unrenderedFlagships.map((item) => (
+                        <div
+                          key={item.specId}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                title={`Spec ID: ${item.specId}`}
+                                className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] font-semibold text-slate-800"
+                              >
+                                {shortCode('规格', item.specId)}
+                              </span>
+                              <span
+                                title={item.renderId ?? '尚未建立 Render 记录'}
+                                className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] text-slate-600"
+                              >
+                                {item.renderId ? shortCode('渲染', item.renderId) : '未建渲染'}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {item.workbenchId || item.specKey}
+                              </span>
+                              <span className="text-slate-400">
+                                · {mechanicLabel(item.engine)} · {item.durationSec}s
+                              </span>
+                            </div>
+                            <div className="mt-0.5 truncate font-medium text-slate-800" title={item.title}>
+                              {item.title}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigate(
+                                item.renderId ? 'studio' : 'library',
+                                item.renderId ? `render:${item.renderId}` : `spec:${item.specId}`
+                              )
+                            }
+                            className="shrink-0 rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            {item.renderId ? '定位渲染 ↗' : '定位规格 ↗'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center justify-end pt-1">
                   <button
@@ -612,59 +673,167 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onNavigate })
         </div>
       </div>
 
-      {/* Pipeline Overview + Recent Audit Log */}
+      {/* Pipeline Overview + Pending Render Items with Unique IDs + Recent Audit Log */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-1">
-          <h2 className="text-base font-semibold text-slate-900">今日生产流水线</h2>
-          <p className="mt-1 text-xs text-slate-500">
-            差异度守卫模式：{state.profile.novelty_mode === 'block' ? '强制阻断' : '告警校准'} · 审核：{state.profile.review_mode}
-          </p>
+        <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-1 flex flex-col gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">今日生产流水线</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              差异度守卫模式：{state.profile.novelty_mode === 'block' ? '强制阻断' : '告警校准'} · 审核：{state.profile.review_mode}
+            </p>
 
-          <div className="mt-4 divide-y divide-slate-100">
-            <button
-              type="button"
-              onClick={() => onNavigate('library')}
-              className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
-            >
-              <span className="text-sm text-slate-700">待渲染创作规格</span>
-              <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                {readySpecs}
-                <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+            <div className="mt-3 divide-y divide-slate-100">
+              <button
+                type="button"
+                onClick={() => onNavigate('library')}
+                className="flex w-full items-center justify-between py-2.5 text-left hover:bg-slate-50/70"
+              >
+                <span className="text-sm text-slate-700">待渲染创作规格</span>
+                <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                  {readySpecs}
+                  <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('review')}
+                className="flex w-full items-center justify-between py-2.5 text-left hover:bg-slate-50/70"
+              >
+                <span className="text-sm text-slate-700">待人工审核</span>
+                <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                  {inReview}
+                  <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('calendar')}
+                className="flex w-full items-center justify-between py-2.5 text-left hover:bg-slate-50/70"
+              >
+                <span className="text-sm text-slate-700">已排期 / 待上传发布</span>
+                <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                  {scheduled}
+                  <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('videos')}
+                className="flex w-full items-center justify-between py-2.5 text-left hover:bg-slate-50/70"
+              >
+                <span className="text-sm text-slate-700">已公开发布 ✓</span>
+                <span className="flex items-center gap-2 font-mono text-sm font-semibold text-emerald-700 tabular-nums">
+                  {published}
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Pending Render Breakdown with Unique IDs */}
+          <div data-testid="overview-pending-render-list" className="border-t border-slate-200 pt-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900">
+                待渲染 / 待出片明细 ({gateAActionPlan.pendingRenderItems.length})
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('review')}
-              className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
-            >
-              <span className="text-sm text-slate-700">待人工审核</span>
-              <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                {inReview}
-                <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('calendar')}
-              className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
-            >
-              <span className="text-sm text-slate-700">已排期 / 待上传发布</span>
-              <span className="flex items-center gap-2 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                {scheduled}
-                <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('videos')}
-              className="flex w-full items-center justify-between py-3 text-left hover:bg-slate-50/70"
-            >
-              <span className="text-sm text-slate-700">已公开发布 ✓</span>
-              <span className="flex items-center gap-2 font-mono text-sm font-semibold text-emerald-700 tabular-nums">
-                {published}
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              </span>
-            </button>
+              <span className="text-[11px] text-slate-500">含唯一标识</span>
+            </div>
+            {renderNotice && (
+              <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-800">
+                {renderNotice}
+              </div>
+            )}
+            {gateAActionPlan.pendingRenderItems.length === 0 ? (
+              <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                当前频道无待渲染规格或待出片任务。
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded border border-slate-200 bg-slate-50/60">
+                {gateAActionPlan.pendingRenderItems.map((item) => {
+                  const stMeta = specStatusMeta(item.status as Parameters<typeof specStatusMeta>[0]);
+                  return (
+                    <div key={item.specId} className="p-2.5 space-y-1.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          title={`Spec ID: ${item.specId} · Key: ${item.specKey}`}
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800"
+                        >
+                          {shortCode('规格', item.specId)}
+                        </span>
+                        {item.renderId ? (
+                          <span
+                            title={item.renderId}
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                          >
+                            {shortCode('渲染', item.renderId)}
+                          </span>
+                        ) : (
+                          <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800">
+                            未建渲染任务
+                          </span>
+                        )}
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${stMeta.toneClass}`}>
+                          {stMeta.label}
+                        </span>
+                      </div>
+                      <div className="font-medium text-slate-900 leading-snug">{item.title}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                        <span className="font-mono break-all">
+                          ID: {item.workbenchId || item.specKey || item.specId} · {item.durationSec}s
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {item.renderId ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('studio', `render:${item.renderId}`)}
+                              className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-800 hover:bg-slate-100"
+                            >
+                              去制作渲染 ↗
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={renderingSpecId === item.specId}
+                                onClick={async () => {
+                                  setRenderingSpecId(item.specId);
+                                  setRenderNotice(null);
+                                  try {
+                                    const res = await fetch(`/api/specs/${item.specId}/render`, {
+                                      method: 'POST',
+                                    });
+                                    const data = await res.json();
+                                    if (!res.ok) {
+                                      setRenderNotice(data.error ?? '生成渲染记录失败');
+                                    } else {
+                                      await onRefresh?.();
+                                      const createdId = data?.render?.id;
+                                      onNavigate('studio', createdId ? `render:${createdId}` : `spec:${item.specId}`);
+                                    }
+                                  } finally {
+                                    setRenderingSpecId(null);
+                                  }
+                                }}
+                                className="rounded bg-slate-900 px-2 py-0.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                              >
+                                {renderingSpecId === item.specId ? '渲染中…' : '立即渲染'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onNavigate('library', `spec:${item.specId}`)}
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                创意库 ↗
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

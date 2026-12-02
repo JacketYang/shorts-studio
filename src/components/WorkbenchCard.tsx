@@ -58,6 +58,7 @@ interface WorkbenchCardProps {
   onRenderAndSync: (spec: WorkbenchSpec) => void;
   onReroll: (spec: WorkbenchSpec) => void;
   onMarkDownloaded: (id: string) => void;
+  onNavigate?: (tab: string, intent?: string) => void;
 }
 
 export const WorkbenchCard: React.FC<WorkbenchCardProps> = React.memo(({
@@ -81,6 +82,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = React.memo(({
   onRenderAndSync,
   onReroll,
   onMarkDownloaded,
+  onNavigate,
 }) => {
   const [showCopy, setShowCopy] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -323,24 +325,66 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = React.memo(({
               </span>
             )
           ) : channelStatus.inChannel ? (
-            <span
-              className={`font-medium ${
+            <button
+              type="button"
+              onClick={() => {
+                if (!onNavigate) return;
+                if (channelStatus.status === 'published') {
+                  onNavigate('videos');
+                } else if (channelStatus.status === 'in_review') {
+                  onNavigate('review', channelStatus.specId ? `spec:${channelStatus.specId}` : undefined);
+                } else if (channelStatus.status === 'spec_ready') {
+                  onNavigate(
+                    channelStatus.renderId ? 'studio' : 'library',
+                    channelStatus.renderId
+                      ? `render:${channelStatus.renderId}`
+                      : channelStatus.specId
+                        ? `spec:${channelStatus.specId}`
+                        : undefined
+                  );
+                } else if (channelStatus.status === 'rejected') {
+                  onNavigate('library', channelStatus.specId ? `spec:${channelStatus.specId}` : undefined);
+                } else {
+                  onNavigate('calendar');
+                }
+              }}
+              className={`rounded px-1 py-0.5 font-medium underline-offset-2 hover:underline cursor-pointer ${
                 channelStatus.status === 'published'
-                  ? 'text-emerald-700'
+                  ? 'text-emerald-700 hover:bg-emerald-50'
                   : channelStatus.status === 'in_review'
-                    ? 'text-amber-700'
-                    : 'text-sky-700'
+                    ? 'text-amber-700 hover:bg-amber-50'
+                    : channelStatus.status === 'rejected'
+                      ? 'text-rose-700 hover:bg-rose-50'
+                      : channelStatus.status === 'spec_ready'
+                        ? 'text-slate-700 hover:bg-slate-100'
+                        : 'text-sky-700 hover:bg-sky-50'
               }`}
-              title={channelStatus.mediaReady ? `已存入生产线存储 ${serverMb}MB` : '已接入频道生产线'}
+              title={
+                channelStatus.status === 'in_review'
+                  ? `点击前往「审核队列」查看此条${channelStatus.mediaReady ? `（成片已存 ${serverMb}MB）` : '（待出片 MP4）'}`
+                  : channelStatus.status === 'scheduled'
+                    ? `点击前往「排期与配额」查看此条${channelStatus.mediaReady ? `（成片 ${serverMb}MB）` : ''}`
+                    : channelStatus.status === 'spec_ready'
+                      ? '点击定位待渲染规格'
+                      : channelStatus.status === 'rejected'
+                        ? '点击定位已驳回规格'
+                        : '点击查看已发布视频'
+              }
             >
               {channelStatus.status === 'published'
                 ? '✓ 已发布'
-                : channelStatus.mediaReady
-                  ? `✓ 成片 ${serverMb}M`
-                  : channelStatus.status === 'in_review'
-                    ? '✓ 审校中'
-                    : '✓ 已排期'}
-            </span>
+                : channelStatus.status === 'in_review'
+                  ? channelStatus.mediaReady
+                    ? `✓ 审校中(${serverMb}M)`
+                    : '✓ 审校中'
+                  : channelStatus.status === 'spec_ready'
+                    ? '⏳ 待渲染'
+                    : channelStatus.status === 'rejected'
+                      ? '⚠ 已驳回'
+                      : channelStatus.mediaReady
+                        ? `✓ 已排期(${serverMb}M)`
+                        : '✓ 已排期'}
+            </button>
           ) : (
             <>
               <button

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -34,6 +35,7 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
   const [preview, setPreview] = useState<WorkspaceMergeSummary | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
   const [pastedJson, setPastedJson] = useState('');
+  const [copiedSnapshot, setCopiedSnapshot] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Encrypted Vault export state
@@ -116,6 +118,33 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
       await runDryRunPreview(parsed, '粘贴的 JSON 快照');
     } catch {
       setMsg({ ok: false, text: '粘贴的内容不是合法的 JSON 格式。' });
+    }
+  };
+
+  const handleCopySnapshot = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch('/api/export');
+      const text = await res.text();
+      if (!res.ok) {
+        setMsg({ ok: false, text: '读取导出快照失败' });
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      setCopiedSnapshot(true);
+      setTimeout(() => setCopiedSnapshot(false), 2000);
+      setMsg({
+        ok: true,
+        text: '已复制最新工作台 JSON 快照（含更新后的 Spec 标题/调校/审校状态/合集与表现数据），请去部署端「粘贴 JSON → 预检合并」。',
+      });
+    } catch (err) {
+      setMsg({
+        ok: false,
+        text: err instanceof Error ? `复制失败：${err.message}，请改用「导出普通快照 (.json)」` : '复制快照失败',
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -231,8 +260,7 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
           </div>
           <p className="mt-1 text-xs leading-relaxed text-slate-600">
             沙箱磁盘 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">data/studio-db.json</code>{' '}
-            在容器休眠/重建后会重置为初始样本。日常迁移推荐导出<strong>加密完整备份 (.vault.json)</strong>（使用口令以 AES-256-GCM 加密打包凭据与频道 OAuth 令牌），沙箱重启后直接导入即可恢复；若仅同步内容数据且保留本机授权，可使用普通{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">.json</code> 快照。
+            存储内容与发布记录：可一键复制或导出 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">.json</code> 快照同步到你的部署端（<strong>已更新的 Spec 文案/音画调校/审校状态/合集也会随快照增量覆盖同步</strong>），同时保护对端 OAuth 与凭据不被覆盖；代码层改动仍需通过 GitHub 发布更新到部署端。
           </p>
         </div>
 
@@ -247,7 +275,17 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
             className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
           >
             <Lock className="h-3.5 w-3.5" />
-            导出完整加密备份 (.vault.json)
+            导出加密完整备份 (.vault.json)
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleCopySnapshot()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            {copiedSnapshot ? '✓ 已复制快照 JSON' : '一键复制快照 JSON'}
           </button>
 
           <a
@@ -485,11 +523,18 @@ export const SnapshotSyncCard: React.FC<SnapshotSyncCardProps> = ({ onRefresh, b
             </label>
           )}
 
-          {(preview.newSpecsPreview.length > 0 || preview.updatedVideosPreview.length > 0) && (
+          {(preview.newSpecsPreview.length > 0 ||
+            (preview.updatedSpecsPreview?.length ?? 0) > 0 ||
+            preview.updatedVideosPreview.length > 0) && (
             <div className="rounded border border-sky-200/80 bg-white p-2.5 text-[11px] text-slate-700 space-y-1">
               {preview.newSpecsPreview.slice(0, 4).map((s) => (
                 <div key={s.id} className="truncate">
                   + 新增 Spec [{s.status}]：{s.title}
+                </div>
+              ))}
+              {preview.updatedSpecsPreview?.slice(0, 4).map((s) => (
+                <div key={`upd-${s.id}`} className="truncate text-sky-800">
+                  ↻ 更新 Spec [{s.status}]：{s.title}
                 </div>
               ))}
               {preview.updatedVideosPreview.slice(0, 4).map((v) => (

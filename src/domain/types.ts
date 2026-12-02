@@ -748,6 +748,7 @@ export interface WorkspaceMergeSummary {
   addedManualLinks: number;
   preservedLocalOAuthChannels: string[];
   newSpecsPreview: Array<{ id: string; title: string; status: string }>;
+  updatedSpecsPreview?: Array<{ id: string; title: string; status: string }>;
   updatedVideosPreview: Array<{ id: string; title: string; state: string; yt_video_id: string | null }>;
   vault_encrypted?: boolean;
   vault_secrets_count?: number;

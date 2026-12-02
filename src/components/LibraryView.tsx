@@ -47,7 +47,7 @@ interface LibraryViewProps {
   initialSubTab?: string;
   onIntentConsumed?: () => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, intent?: string) => void;
 }
 
 const INVALID_SAMPLE = {
@@ -176,10 +176,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ? (initialSubTab as LibrarySubTab)
       : 'specs'
   );
+  const [highlightedSpecId, setHighlightedSpecId] = useState<string | null>(null);
 
-  // 外部意图变化时切换子标签（如再次点右上角按钮）
+  // 外部意图变化时切换子标签（如再次点右上角按钮或从总览/工坊定位具体 Spec）
   useEffect(() => {
     if (!initialSubTab) return;
+    if (initialSubTab.startsWith('spec:')) {
+      const targetId = initialSubTab.slice(5);
+      setSubTab('specs');
+      setHighlightedSpecId(targetId);
+      setTimeout(() => {
+        const el = document.getElementById(`lib-spec-${targetId}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+      onIntentConsumed?.();
+      return;
+    }
     if (VALID_SUBTABS.includes(initialSubTab as LibrarySubTab)) {
       setSubTab(initialSubTab as LibrarySubTab);
     }
@@ -715,8 +727,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const pubStage = describeSpecPublishStage(item, state.videos, state.remote_videos);
                 const mel = state.melodies.find((m) => m.id === item.spec.axes.music_piece);
                 const lic = mel ? licenseLabel(mel.license) : null;
+                const linkedRender = state.renders.find((r) => r.spec_id === item.id);
+                const isHighlighted = highlightedSpecId === item.id;
+                const badgeTarget: { tab: string; intent?: string; tip: string } | null =
+                  item.status === 'in_review' || item.status === 'rendered'
+                    ? { tab: 'review', intent: `spec:${item.id}`, tip: '点击前往审核队列处理此条' }
+                    : item.status === 'scheduled' || item.status === 'approved'
+                      ? { tab: 'calendar', tip: '点击前往排期与配额' }
+                      : item.status === 'published' || item.status === 'measured'
+                        ? { tab: 'videos', tip: '点击前往频道视频与数据' }
+                        : linkedRender
+                          ? { tab: 'studio', intent: `render:${linkedRender.id}`, tip: '点击前往制作与渲染定位此条' }
+                          : null;
                 return (
-                  <tr key={item.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={item.id}
+                    id={`lib-spec-${item.id}`}
+                    className={isHighlighted ? 'bg-amber-50/80 ring-1 ring-inset ring-amber-300' : 'hover:bg-slate-50/70'}
+                  >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -724,6 +752,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shrink-0"
                         >
                           {shortCode('规格', item.id)}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                          {item.workbench_id || item.spec.spec_key}
                         </span>
                         <span className="font-medium text-slate-900">{item.spec.publish.title}</span>
                       </div>
@@ -760,12 +791,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <div className="text-[11px] text-slate-400">{hookStyleLabel(item.spec.axes.hook_style)}</div>
                     </td>
                     <td className="px-4 py-3 text-xs whitespace-nowrap">
-                      <span
-                        title={pubStage.detail}
-                        className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${pubStage.toneClass}`}
-                      >
-                        {pubStage.label}
-                      </span>
+                      {badgeTarget ? (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(badgeTarget.tab, badgeTarget.intent)}
+                          title={`${pubStage.detail}（${badgeTarget.tip}）`}
+                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium hover:underline cursor-pointer ${pubStage.toneClass}`}
+                        >
+                          {pubStage.label} ↗
+                        </button>
+                      ) : (
+                        <span
+                          title={pubStage.detail}
+                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${pubStage.toneClass}`}
+                        >
+                          {pubStage.label}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <button

@@ -9,6 +9,7 @@ import { copyText } from '../workbench/engine/download';
 import type { RejectionReasonTag } from '../domain/types';
 import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
+  getReviewQueueSpecs,
   hookStyleLabel,
   mechanicLabel,
   shortCode,
@@ -18,8 +19,10 @@ import { SimulationPlayer } from './SimulationPlayer';
 
 interface ReviewViewProps {
   state: StudioState;
+  initialIntent?: string;
+  onIntentConsumed?: () => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, intent?: string) => void;
 }
 
 const REASON_TAGS: Array<{ id: RejectionReasonTag; label: string }> = [
@@ -31,10 +34,47 @@ const REASON_TAGS: Array<{ id: RejectionReasonTag; label: string }> = [
   { id: 'risky', label: '政策或版权风险' },
 ];
 
-export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavigate }) => {
-  const reviewQueue = state.specs.filter((s) => s.status === 'in_review');
+export const ReviewView: React.FC<ReviewViewProps> = ({
+  state,
+  initialIntent,
+  onIntentConsumed,
+  onRefresh,
+  onNavigate,
+}) => {
+  const reviewQueue = useMemo(
+    () => getReviewQueueSpecs(state.specs, state.renders),
+    [state.specs, state.renders]
+  );
   const [activeIndex, setActiveIndex] = useState(0);
-  const currentSpec = reviewQueue[activeIndex] ?? reviewQueue[0] ?? null;
+
+  useEffect(() => {
+    if (reviewQueue.length === 0) {
+      if (activeIndex !== 0) setActiveIndex(0);
+      return;
+    }
+    if (activeIndex >= reviewQueue.length) {
+      setActiveIndex(0);
+    }
+  }, [reviewQueue.length, activeIndex]);
+
+  useEffect(() => {
+    if (!initialIntent || reviewQueue.length === 0) return;
+    let targetSpecId = initialIntent;
+    if (initialIntent.startsWith('spec:')) {
+      targetSpecId = initialIntent.slice(5);
+    } else if (initialIntent.startsWith('render:')) {
+      const rnd = state.renders.find((r) => r.id === initialIntent.slice(7));
+      if (rnd) targetSpecId = rnd.spec_id;
+    }
+    const idx = reviewQueue.findIndex((s) => s.id === targetSpecId);
+    if (idx >= 0) {
+      setActiveIndex(idx);
+    }
+    onIntentConsumed?.();
+  }, [initialIntent, onIntentConsumed, reviewQueue, state.renders]);
+
+  const safeIndex = Math.min(activeIndex, Math.max(0, reviewQueue.length - 1));
+  const currentSpec = reviewQueue[safeIndex] ?? null;
   const currentRender = currentSpec
     ? state.renders.find((r) => r.spec_id === currentSpec.id) ?? null
     : null;
@@ -224,8 +264,29 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
     setSelectedTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
   };
 
+  const handleGenerateMissingRender = async () => {
+    if (!currentSpec) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setMetaNotice(null);
+    try {
+      const res = await fetch(`/api/specs/${currentSpec.id}/render`, { method: 'POST' });
+      const parsed = await readJsonResponse(res, '生成渲染记录失败');
+      if (!parsed.ok) {
+        setErrorMsg(parsed.data.error ?? '生成渲染记录失败');
+      } else {
+        setMetaNotice('已补齐确定性渲染与 QA 评估记录。');
+        await onRefresh();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '生成渲染记录请求失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleApprove = async () => {
-    if (!currentRender || !currentSpec) return;
+    if (!currentSpec) return;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -234,7 +295,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          renderId: currentRender.id,
+          renderId: currentRender?.id,
+          specId: currentSpec.id,
           decision: 'approved',
           editedTitle,
         }),
@@ -254,7 +316,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
   };
 
   const handleReject = async () => {
-    if (!currentRender) return;
+    if (!currentSpec) return;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -262,7 +324,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          renderId: currentRender.id,
+          renderId: currentRender?.id,
+          specId: currentSpec.id,
           decision: 'rejected',
           reasonTags: selectedTags,
           note,
@@ -281,18 +344,27 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
     }
   };
 
-  if (!currentSpec || !currentRender) {
+  if (!currentSpec) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-12 text-center">
         <h2 className="text-base font-semibold text-slate-900">审核队列已清空</h2>
-        <p className="mt-2 text-sm text-slate-500">当前频道暂无待审核视频，可前往创意库渲染新的规格。</p>
-        <button
-          type="button"
-          onClick={() => onNavigate('library')}
-          className="mt-4 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
-        >
-          前往创意库
-        </button>
+        <p className="mt-2 text-sm text-slate-500">当前频道暂无待审核视频，可前往创意库或视频工坊生成新的规格。</p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('workbench')}
+            className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
+          >
+            前往视频工坊
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('library')}
+            className="rounded-md border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
+          >
+            前往创意库
+          </button>
+        </div>
       </div>
     );
   }
@@ -312,48 +384,98 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
             </span>
           </span>
           <span
-            title={currentSpec.id}
+            title={`Spec ID: ${currentSpec.id} · Key: ${currentSpec.spec.spec_key}`}
             className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700"
           >
             {shortCode('规格', currentSpec.id)}
           </span>
-          <span
-            title={currentRender.id}
-            className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600"
-          >
-            {shortCode('渲染', currentRender.id)}
-          </span>
+          {currentRender ? (
+            <span
+              title={currentRender.id}
+              className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600"
+            >
+              {shortCode('渲染', currentRender.id)}
+            </span>
+          ) : (
+            <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
+              待补齐渲染记录
+            </span>
+          )}
           <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
             {mechanicLabel(currentSpec.spec.axes.mechanic)}
           </span>
+          {currentSpec.workbench_id && (
+            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-500">
+              {currentSpec.workbench_id}
+            </span>
+          )}
         </div>
-        {reviewQueue.length > 1 && (
-          <div className="flex items-center gap-1.5">
+        {reviewQueue.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
             {reviewQueue.map((item, idx) => (
               <button
                 key={item.id}
                 type="button"
+                title={item.spec.publish.title}
                 onClick={() => setActiveIndex(idx)}
-                className={`rounded px-2.5 py-1 text-xs font-mono ${
-                  idx === activeIndex ? 'bg-slate-900 text-white' : 'border border-slate-200 bg-white text-slate-700'
+                className={`rounded px-2.5 py-1 text-xs font-mono transition-colors ${
+                  idx === safeIndex
+                    ? 'bg-slate-900 text-white'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {shortCode('规格', item.id)}
+                {shortCode('规格', item.id)} · {item.spec.publish.title.slice(0, 14)}
               </button>
             ))}
           </div>
         )}
       </div>
 
+      {!currentRender && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <div className="space-y-0.5">
+            <div className="font-semibold">
+              该待审核规格暂缺渲染记录（{shortCode('规格', currentSpec.id)} · <span className="font-mono">{currentSpec.id}</span>）
+            </div>
+            <div className="text-amber-800">
+              可能原因：原渲染记录已被清理，或从外部快照同步时未附带渲染产物。你可以先预览/修改文案，或一键补齐渲染记录；直接点「通过并排期」也会自动补齐渲染。
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleGenerateMissingRender()}
+            className="rounded-md bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50 shrink-0"
+          >
+            立即补齐渲染记录
+          </button>
+        </div>
+      )}
+
+      {currentRender?.workbench_meta && !currentRender.media_ready && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-950">
+          <span>
+            此工坊规格已入审校队列，但尚未上传 1080p MP4 成片到生产线存储。你可先在下方播放器点击渲染并上传，或跳转「制作与渲染」工作台定位处理。
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigate('studio', `render:${currentRender.id}`)}
+            className="rounded-md border border-sky-300 bg-white px-3 py-1 font-semibold text-sky-900 hover:bg-sky-100 shrink-0"
+          >
+            在制作与渲染定位此条 ({shortCode('渲染', currentRender.id)})
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
           <SimulationPlayer
             spec={currentSpec.spec}
             melody={melodyResolved}
-            renderId={currentRender.id}
-            renderCompleted={currentRender.status === 'completed'}
-            workbenchMeta={currentRender.workbench_meta ?? null}
-            mediaReady={Boolean(currentRender.media_ready)}
+            renderId={currentRender?.id ?? null}
+            renderCompleted={currentRender?.status === 'completed'}
+            workbenchMeta={currentRender?.workbench_meta ?? null}
+            mediaReady={Boolean(currentRender?.media_ready)}
             storageHint={
               state.storage_config.driver === 'local'
                 ? `${state.storage_config.local_dir}/renders`
@@ -365,7 +487,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
 
         <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 lg:col-span-7">
           {/* T14：自动 QA 得分偏低时提示"建议重做"，但不阻止人工放行 */}
-          {typeof currentRender.qa_score === 'number' && currentRender.qa_score < 0.8 && (
+          {typeof currentRender?.qa_score === 'number' && currentRender.qa_score < 0.8 && (
             <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
               <div className="flex items-center gap-1.5 font-semibold">
                 <ShieldAlert className="h-3.5 w-3.5" />
@@ -514,13 +636,15 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
               <div>
                 <div className="text-slate-500">差异度评分 / 判定</div>
                 <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums">
-                  {currentRender.novelty.score}/100 ({
-                    currentRender.novelty.verdict === 'pass'
-                      ? '通过'
-                      : currentRender.novelty.verdict === 'warn'
-                        ? '告警'
-                        : '阻断'
-                  })
+                  {currentRender
+                    ? `${currentRender.novelty.score}/100 (${
+                        currentRender.novelty.verdict === 'pass'
+                          ? '通过'
+                          : currentRender.novelty.verdict === 'warn'
+                            ? '告警'
+                            : '阻断'
+                      })`
+                    : '待补齐渲染后计算'}
                 </div>
               </div>
               <div>
@@ -629,12 +753,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({ state, onRefresh, onNavi
             </button>
             <button
               type="button"
-              disabled={busy || currentRender.novelty.verdict === 'block'}
+              disabled={busy || currentRender?.novelty.verdict === 'block'}
               onClick={handleApprove}
               className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Check className="h-3.5 w-3.5" />
-              通过并排期发布
+              {currentRender ? '通过并排期发布' : '补渲染并通过排期'}
             </button>
           </div>
         </div>

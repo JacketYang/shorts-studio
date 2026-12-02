@@ -31,6 +31,7 @@ interface WorkbenchPreviewModalProps {
   onRenderAndUpload: (specToUse: WorkbenchSpec, aspect?: 'portrait' | 'landscape') => void;
   onEnqueueReview: (specToUse: WorkbenchSpec) => void;
   onEnqueueSchedule: (specToUse: WorkbenchSpec) => void;
+  onNavigate?: (tab: string, intent?: string) => void;
 }
 
 export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
@@ -45,6 +46,7 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
   onRenderAndUpload,
   onEnqueueReview,
   onEnqueueSchedule,
+  onNavigate,
 }) => {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const [draftSpec, setDraftSpec] = useState<WorkbenchSpec>(spec);
@@ -329,14 +331,46 @@ export const WorkbenchPreviewModal: React.FC<WorkbenchPreviewModalProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                title={`送入「${channelTitle}」制作与审核队列`}
+                title={
+                  channelStatus.inChannel
+                    ? '点击跳转至对应审校/制作页面'
+                    : `送入「${channelTitle}」制作与审核队列`
+                }
                 onClick={() => {
+                  if (channelStatus.inChannel && onNavigate) {
+                    if (channelStatus.status === 'in_review') {
+                      onNavigate('review', channelStatus.specId ? `spec:${channelStatus.specId}` : undefined);
+                    } else if (channelStatus.status === 'scheduled') {
+                      onNavigate('calendar');
+                    } else if (channelStatus.status === 'published') {
+                      onNavigate('videos');
+                    } else {
+                      onNavigate(
+                        channelStatus.renderId ? 'studio' : 'library',
+                        channelStatus.renderId
+                          ? `render:${channelStatus.renderId}`
+                          : channelStatus.specId
+                            ? `spec:${channelStatus.specId}`
+                            : undefined
+                      );
+                    }
+                    onClose();
+                    return;
+                  }
                   onEnqueueReview(draftSpec);
                   onClose();
                 }}
                 className="truncate rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40"
               >
-                {channelStatus.inChannel ? '✓ 已在生产线' : '送入审校队列'}
+                {channelStatus.inChannel
+                  ? channelStatus.status === 'in_review'
+                    ? '前往审校队列 ↗'
+                    : channelStatus.status === 'scheduled'
+                      ? '查看排期 ↗'
+                      : channelStatus.status === 'published'
+                        ? '查看已发视频 ↗'
+                        : '在生产线定位 ↗'
+                  : '送入审校队列'}
               </button>
               <button
                 type="button"

@@ -34,7 +34,7 @@ export interface WorkbenchEnqueueItem {
 
 export interface WorkbenchChannelStatus {
   inChannel: boolean;
-  status: 'available' | 'in_review' | 'scheduled' | 'published';
+  status: 'available' | 'spec_ready' | 'in_review' | 'rejected' | 'scheduled' | 'published';
   specId: string | null;
   renderId: string | null;
   videoId: string | null;
@@ -550,10 +550,28 @@ export function matchWorkbenchChannelStatus(
   const video = videos.find((v) => v.spec_id === spec.id && v.state !== 'withdrawn') ?? null;
 
   let status: WorkbenchChannelStatus['status'] = 'in_review';
-  if (video?.state === 'published' || spec.status === 'published' || remoteMatch) {
+  if (
+    video?.state === 'published' ||
+    spec.status === 'published' ||
+    spec.status === 'measured' ||
+    remoteMatch
+  ) {
     status = 'published';
-  } else if (video) {
+  } else if (video && video.state !== 'withdrawn') {
     status = 'scheduled';
+  } else if (
+    spec.status === 'spec_ready' ||
+    spec.status === 'idea' ||
+    spec.status === 'queued' ||
+    spec.status === 'rendering'
+  ) {
+    status = 'spec_ready';
+  } else if (spec.status === 'rejected' || spec.status === 'qa_failed') {
+    status = 'rejected';
+  } else if (spec.status === 'scheduled' || spec.status === 'approved') {
+    status = 'scheduled';
+  } else {
+    status = 'in_review';
   }
 
   return {

@@ -2032,16 +2032,25 @@ async function startServer() {
   app.post('/api/reviews', (req, res) => {
     try {
       const db = loadDb();
-      const { renderId, decision, reasonTags = [], note = '', editedTitle } = req.body ?? {};
-      const render = db.renders.find((r) => r.id === renderId);
-      if (!render) return res.status(404).json({ error: 'Render not found' });
-      const specRec = db.specs.find((s) => s.id === render.spec_id);
-      if (!specRec) return res.status(404).json({ error: 'Spec not found' });
+      const { renderId, specId, decision, reasonTags = [], note = '', editedTitle } = req.body ?? {};
+      let render =
+        (typeof renderId === 'string' && renderId
+          ? db.renders.find((r) => r.id === renderId)
+          : undefined) ??
+        (typeof specId === 'string' && specId
+          ? db.renders.find((r) => r.spec_id === specId)
+          : undefined);
+      const targetSpecId = render?.spec_id ?? (typeof specId === 'string' ? specId : '');
+      const specRec = db.specs.find((s) => s.id === targetSpecId);
+      if (!specRec) return res.status(404).json({ error: 'Spec or Render not found' });
 
       if (decision === 'approved') {
-        const video = approveAndScheduleRender(db, renderId, { editedTitle });
+        if (!render) {
+          render = executeRenderForSpec(db, specRec.id);
+        }
+        const video = approveAndScheduleRender(db, render.id, { editedTitle });
         saveDb(db);
-        return res.json({ status: 'approved', video });
+        return res.json({ status: 'approved', video, render });
       }
 
       if (decision === 'rejected') {
@@ -2051,8 +2060,8 @@ async function startServer() {
         }
         db.reviews.unshift({
           id: `rev-${Date.now().toString(36)}`,
-          channel_id: render.channel_id,
-          render_id: render.id,
+          channel_id: specRec.channel_id,
+          render_id: render?.id ?? `missing-${specRec.id}`,
           spec_id: specRec.id,
           mode: 'L0',
           decision: 'rejected',

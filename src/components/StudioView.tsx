@@ -40,7 +40,7 @@ interface StudioViewProps {
   initialIntent?: string;
   onIntentConsumed?: () => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, intent?: string) => void;
 }
 
 interface NativeCreativeDraft {
@@ -185,8 +185,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
     } else if (initialIntent === 'native_16x9_comp') {
       compSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       onIntentConsumed?.();
+    } else if (initialIntent.startsWith('render:')) {
+      const targetRenderId = initialIntent.slice(7);
+      const match = state.renders.find((r) => r.id === targetRenderId);
+      if (match) {
+        setSelectedRenderId(match.id);
+      }
+      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onIntentConsumed?.();
+    } else if (initialIntent.startsWith('spec:')) {
+      const targetSpecId = initialIntent.slice(5);
+      const match = state.renders.find((r) => r.spec_id === targetSpecId);
+      if (match) {
+        setSelectedRenderId(match.id);
+      }
+      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onIntentConsumed?.();
     }
-  }, [initialIntent, onIntentConsumed, unrenderedWbRenders]);
+  }, [initialIntent, onIntentConsumed, unrenderedWbRenders, state.renders]);
 
   const selectedRender =
     state.renders.find((r) => r.id === selectedRenderId) ?? state.renders[0] ?? null;
@@ -998,7 +1014,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   </a>
                   <button
                     type="button"
-                    onClick={() => onNavigate('review')}
+                    onClick={() => onNavigate('review', `spec:${selectedSpec.id}`)}
                     className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
                   >
                     前往审核队列

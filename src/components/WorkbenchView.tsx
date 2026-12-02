@@ -33,7 +33,7 @@ interface WorkbenchViewProps {
   initialIntent?: string;
   onIntentConsumed?: () => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, intent?: string) => void;
 }
 
 const CAT_LABELS: Record<string, string> = {
@@ -1211,6 +1211,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onRenderAndSync={handleRenderAndSync}
               onReroll={handleRerollSpec}
               onMarkDownloaded={markDownloaded}
+              onNavigate={onNavigate}
             />
           ))}
         </div>
@@ -1245,6 +1246,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           channelStatus={statusMap.get(previewSpec.id)!}
           busy={busy || enqueuing}
           onClose={() => setPreviewSpec(null)}
+          onNavigate={onNavigate}
           onSaveSpec={(updated) => {
             setSpecOverrides((prev) => ({
               ...prev,

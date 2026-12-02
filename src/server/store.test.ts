@@ -2,6 +2,7 @@ import {
   createSeedDatabase,
   DEFAULT_AI_CONFIG,
   deleteChannelFromDb,
+  deleteRenderCascade,
   enqueueWorkbenchItems,
   executeRenderForSpec,
   expandIdeaRecordToSpec,
@@ -604,4 +605,132 @@ test('mergeWorkspaceSnapshot supports dryRun preview, deduplicates specs/videos/
   assert.equal(repeatRes.summary.updatedRemoteVideos, 0);
   assert.equal(repeatRes.summary.addedManualLinks, 0);
 });
+
+test('deleteRenderCascade reverts parent spec status to spec_ready when no renders or published videos remain', () => {
+  const db = structuredClone(createSeedDatabase());
+  const ch = db.channels[0];
+  const enq = enqueueWorkbenchItems(
+    db,
+    ch.id,
+    [
+      {
+        id: 'orb-cascade-01',
+        baseId: 'orb-cascade-01',
+        engine: 'orbits',
+        params: { count: 12 },
+        seed: 7171,
+        theme: 1,
+        category: 'phys',
+        catLabel: '引力轨道',
+        title: '12 Orbits Phase Cascade Test',
+        hook: 'Orbits align',
+        description: 'test',
+        tags: ['orbits'],
+        filename: 'orb-cascade-01',
+        durationSec: 25,
+      },
+    ],
+    { autoSchedule: true }
+  );
+  const specId = enq.entries[0].specId;
+  const renderId = enq.entries[0].renderId;
+  const spec = db.specs.find((s) => s.id === specId)!;
+  assert.equal(spec.status, 'scheduled');
+
+  deleteRenderCascade(db, renderId, { skipDiskCleanup: true });
+  assert.equal(spec.status, 'spec_ready');
+  assert.equal(db.renders.some((r) => r.id === renderId), false);
+  assert.equal(db.videos.some((v) => v.render_id === renderId), false);
+});
+
+test('mergeWorkspaceSnapshot propagates newer spec creative updates, render workbench_meta, compilation yt_video_id, and stays idempotent', () => {
+  const targetDb = structuredClone(createSeedDatabase());
+  const ch = targetDb.channels[0];
+  const enq = enqueueWorkbenchItems(
+    targetDb,
+    ch.id,
+    [
+      {
+        id: 'hop-sync-01',
+        baseId: 'hop-sync-01',
+        engine: 'hop',
+        params: { song: 'canon', voice: 'marimba', tempoScale: 1 },
+        seed: 1001,
+        theme: 0,
+        category: 'music',
+        catLabel: '🎵 旋律弹跳',
+        title: 'Original Canon Title',
+        hook: 'Original hook',
+        description: 'Original desc',
+        tags: ['music'],
+        filename: 'hop-sync-01',
+        durationSec: 26,
+      },
+    ],
+    { autoSchedule: true }
+  );
+  const targetSpec = targetDb.specs.find((s) => s.id === enq.entries[0].specId)!;
+  const targetRender = targetDb.renders.find((r) => r.id === enq.entries[0].renderId)!;
+  const targetVid = targetDb.videos.find((v) => v.id === enq.entries[0].videoId)!;
+  targetRender.media_ready = true;
+  targetSpec.updated_at = '2026-11-28T00:00:00.000Z';
+  targetRender.ended_at = '2026-11-28T00:05:00.000Z';
+
+  targetDb.compilations = [
+    {
+      id: 'comp-sync-1',
+      channel_id: ch.id,
+      title: 'Physics Compilation Vol 1',
+      aspect: '16:9',
+      render_ids: [targetRender.id],
+      duration_sec: 180,
+      chapters: [],
+      description_text: 'desc',
+      yt_video_id: null,
+      published_at: null,
+      created_at: '2026-11-28T00:00:00.000Z',
+    },
+  ];
+
+  // Clone into incoming and apply newer edits
+  const incomingDb = structuredClone(targetDb);
+  const incSpec = incomingDb.specs.find((s) => s.id === targetSpec.id)!;
+  incSpec.spec.publish.title = 'Updated Canon 1.5x Title';
+  incSpec.spec.publish.first_comment = 'Updated pinned question!';
+  incSpec.spec_hash = 'hash-updated-canon-v2';
+  incSpec.updated_at = '2026-12-01T10:00:00.000Z';
+
+  const incRender = incomingDb.renders.find((r) => r.id === targetRender.id)!;
+  incRender.sim_hash = 'sim-updated-v2';
+  incRender.file_sha256 = 'sha-updated-v2';
+  incRender.ended_at = '2026-12-01T10:05:00.000Z';
+  if (incRender.workbench_meta) {
+    incRender.workbench_meta.params = { song: 'canon', voice: 'celesta', tempoScale: 1.5 };
+  }
+
+  const incVid = incomingDb.videos.find((v) => v.id === targetVid.id)!;
+  incVid.title = 'Updated Canon 1.5x Title';
+  incVid.first_comment = 'Updated pinned question!';
+
+  incomingDb.compilations[0].yt_video_id = 'CompYtPub123';
+  incomingDb.compilations[0].published_at = '2026-12-01T11:00:00.000Z';
+
+  const res = mergeWorkspaceSnapshot(targetDb, incomingDb, { dryRun: false });
+  assert.ok(res.summary.updatedSpecs >= 1);
+  assert.ok(res.summary.updatedSpecsPreview?.some((s) => s.id === targetSpec.id && s.title === 'Updated Canon 1.5x Title'));
+  assert.equal(targetSpec.spec.publish.title, 'Updated Canon 1.5x Title');
+  assert.equal(targetSpec.spec_hash, 'hash-updated-canon-v2');
+  assert.equal(targetVid.title, 'Updated Canon 1.5x Title');
+  assert.equal(targetVid.first_comment, 'Updated pinned question!');
+  assert.equal((targetRender.workbench_meta?.params as Record<string, unknown>)?.voice, 'celesta');
+  assert.equal(targetRender.media_ready, false);
+  assert.equal(targetDb.compilations[0].yt_video_id, 'CompYtPub123');
+
+  // Re-importing the exact same snapshot is idempotent
+  const repeat = mergeWorkspaceSnapshot(targetDb, incomingDb, { dryRun: true });
+  assert.equal(repeat.summary.updatedSpecs, 0);
+  assert.equal(repeat.summary.updatedVideos, 0);
+  assert.equal(repeat.summary.addedSpecs, 0);
+});
+
 

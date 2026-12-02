@@ -121,11 +121,25 @@ test('buildGateAActionPlan surfaces sorting drags, unrendered flagships, and 16:
     {
       id: 'spec-flagship-1',
       channel_id: 'ch-physics-music',
+      workbench_id: 'pendwave-16-28',
       status: 'in_review',
       spec: {
+        spec_key: 'pendwave-16-28-key',
         format: { duration_sec: 28 },
         publish: { title: 'Watch Closely: 16 Pendulums Realign at Exact 28s' },
         axes: { mechanic: 'pendwave' },
+      },
+    },
+    {
+      id: 'spec-ready-2',
+      channel_id: 'ch-physics-music',
+      workbench_id: 'orbits-14-26',
+      status: 'spec_ready',
+      spec: {
+        spec_key: 'orbits-14-26-key',
+        format: { duration_sec: 26 },
+        publish: { title: '14 Orbits Align at 26s' },
+        axes: { mechanic: 'orbits' },
       },
     },
     {
@@ -133,6 +147,7 @@ test('buildGateAActionPlan surfaces sorting drags, unrendered flagships, and 16:
       channel_id: 'ch-physics-music',
       status: 'in_review',
       spec: {
+        spec_key: 'sort-128-key',
         format: { duration_sec: 15 },
         publish: { title: 'Comb Sort 128 Bars' },
         axes: { mechanic: 'sorting' },
@@ -160,8 +175,16 @@ test('buildGateAActionPlan surfaces sorting drags, unrendered flagships, and 16:
 
   assert.equal(plan.dragSeries[0]?.series, 'sorting');
   assert.equal(plan.winnerSeries[0]?.series, 'pendulum');
-  assert.equal(plan.unrenderedFlagships.length, 1);
+  assert.equal(plan.unrenderedFlagships.length, 2);
   assert.equal(plan.unrenderedFlagships[0].specId, 'spec-flagship-1');
+  assert.equal(plan.unrenderedFlagships[0].renderId, 'rnd-flag-1');
+  assert.equal(plan.unrenderedFlagships[0].workbenchId, 'pendwave-16-28');
+  assert.equal(plan.unrenderedFlagships[0].specKey, 'pendwave-16-28-key');
+  assert.equal(plan.unrenderedFlagships[0].missingReason, 'media_not_ready');
+  assert.equal(plan.unrenderedFlagships[1].specId, 'spec-ready-2');
+  assert.equal(plan.unrenderedFlagships[1].renderId, null);
+  assert.equal(plan.unrenderedFlagships[1].missingReason, 'no_render');
+  assert.ok(plan.pendingRenderItems.some((item) => item.specId === 'spec-sort-skip'));
   assert.deepEqual(
     plan.actions.map((a) => a.id),
     ['render_flagships', 'build_long_comp', 'replenish_gate_a', 'engage_comments']

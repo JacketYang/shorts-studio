@@ -487,6 +487,19 @@ export interface GateAActionItem {
   ctaLabelZh: string;
 }
 
+export interface PendingRenderOverviewItem {
+  specId: string;
+  specKey: string;
+  workbenchId: string | null;
+  renderId: string | null;
+  title: string;
+  durationSec: number;
+  engine: string;
+  status: string;
+  isFlagship: boolean;
+  missingReason: 'no_render' | 'media_not_ready';
+}
+
 export interface GateAActionPlan {
   gateA: GateEvaluation;
   diagnostics: ChannelDiagnostics;
@@ -494,14 +507,8 @@ export interface GateAActionPlan {
   winnerSeries: SeriesDiagnosticRow[];
   sweetSpot: DurationDiagnosticRow | null;
   shortBucket: DurationDiagnosticRow | null;
-  unrenderedFlagships: Array<{
-    specId: string;
-    renderId: string | null;
-    title: string;
-    durationSec: number;
-    engine: string;
-    status: string;
-  }>;
+  unrenderedFlagships: PendingRenderOverviewItem[];
+  pendingRenderItems: PendingRenderOverviewItem[];
   compilationsBuiltCount: number;
   unpostedFirstComments: number;
   inboxCommentsCount: number;
@@ -534,35 +541,50 @@ export function buildGateAActionPlan(params: {
 
   const renderBySpec = new Map<string, RenderRecord>();
   for (const r of params.renders) {
-    renderBySpec.set(r.spec_id, r);
+    if (!renderBySpec.has(r.spec_id)) {
+      renderBySpec.set(r.spec_id, r);
+    }
   }
 
-  const unrenderedFlagships = params.specs
-    .filter((s) => s.status === 'in_review' || s.status === 'spec_ready')
-    .filter((s) => {
+  const pendingRenderItems: PendingRenderOverviewItem[] = params.specs
+    .filter((s) => !['published', 'measured', 'rejected', 'qa_failed'].includes(s.status))
+    .map((s): PendingRenderOverviewItem | null => {
       const r = renderBySpec.get(s.id);
-      const isMediaMissing = !r || !r.media_ready;
+      const isNoRender = s.status === 'spec_ready' || s.status === 'idea' || !r;
+      const isWorkbenchMediaMissing = Boolean(r && r.workbench_meta && !r.media_ready);
+      if (!isNoRender && !isWorkbenchMediaMissing) {
+        return null;
+      }
       const engine = r?.workbench_meta?.engine ?? s.spec.axes.mechanic ?? '';
       const isSortDrag = engine === 'sorting' || engine === 'plinko' || engine === 'ball-sort';
-      return isMediaMissing && !isSortDrag && s.spec.format.duration_sec >= 20 && s.spec.format.duration_sec <= 36;
-    })
-    .sort((a, b) => {
-      const aRev = a.status === 'in_review' ? 0 : 1;
-      const bRev = b.status === 'in_review' ? 0 : 1;
-      if (aRev !== bRev) return aRev - bRev;
-      return Math.abs(a.spec.format.duration_sec - 27) - Math.abs(b.spec.format.duration_sec - 27);
-    })
-    .map((s) => {
-      const r = renderBySpec.get(s.id);
+      const isFlagship =
+        (s.status === 'in_review' || s.status === 'spec_ready') &&
+        !isSortDrag &&
+        s.spec.format.duration_sec >= 20 &&
+        s.spec.format.duration_sec <= 36;
       return {
         specId: s.id,
+        specKey: s.spec.spec_key,
+        workbenchId: s.workbench_id ?? null,
         renderId: r?.id ?? null,
         title: s.spec.publish.title,
         durationSec: s.spec.format.duration_sec,
-        engine: r?.workbench_meta?.engine ?? s.spec.axes.mechanic,
+        engine,
         status: s.status,
+        isFlagship,
+        missingReason: r ? 'media_not_ready' : 'no_render',
       };
+    })
+    .filter((item): item is PendingRenderOverviewItem => Boolean(item))
+    .sort((a, b) => {
+      if (a.isFlagship !== b.isFlagship) return a.isFlagship ? -1 : 1;
+      const aRev = a.status === 'in_review' ? 0 : 1;
+      const bRev = b.status === 'in_review' ? 0 : 1;
+      if (aRev !== bRev) return aRev - bRev;
+      return Math.abs(a.durationSec - 27) - Math.abs(b.durationSec - 27);
     });
+
+  const unrenderedFlagships = pendingRenderItems.filter((item) => item.isFlagship);
 
   const compilationsBuiltCount = params.compilations.length;
   const unpostedFirstComments = params.videos.filter(
@@ -643,6 +665,7 @@ export function buildGateAActionPlan(params: {
     sweetSpot,
     shortBucket,
     unrenderedFlagships,
+    pendingRenderItems,
     compilationsBuiltCount,
     unpostedFirstComments,
     inboxCommentsCount,
