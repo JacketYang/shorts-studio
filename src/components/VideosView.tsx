@@ -12,6 +12,7 @@ import {
 import type { StudioState } from '../types/ui';
 import { buildCatalog } from '../workbench/catalog/catalog';
 import { reconcileRemoteVideosToWorkbench } from '../workbench/reconcile';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 
 interface VideosViewProps {
   state: StudioState;
@@ -50,6 +51,13 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
   const [editDescription, setEditDescription] = useState('');
   const [expandedCurveId, setExpandedCurveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showExpansion, setShowExpansion] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [privacyFilter, setPrivacyFilter] = useState<'all' | 'public' | 'unlisted' | 'private'>('all');
+  const [videosPage, setVideosPage] = useState(1);
+  const [armsPage, setArmsPage] = useState(1);
+  const VIDEOS_PAGE_SIZE = 15;
+  const ARMS_PAGE_SIZE = 10;
 
   // T13：把每条 arm 对应的 arc / fx 找出来。arm 的 key 是
   // `${mechanic} · ${hook_style}`，与 bandit 里的拼法一致。
@@ -108,10 +116,35 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
     [recipes, state.remote_videos, state.specs, state.videos, state.workbench_links]
   );
 
-  const displayedVideos =
-    subTab === 'legacy'
-      ? state.remote_videos.filter((v) => v.is_legacy)
-      : state.remote_videos;
+  const displayedVideos = useMemo(() => {
+    const base =
+      subTab === 'legacy'
+        ? state.remote_videos.filter((v) => v.is_legacy)
+        : state.remote_videos;
+    const kw = searchQuery.trim().toLowerCase();
+    return base.filter((v) => {
+      if (privacyFilter !== 'all' && v.privacy !== privacyFilter) return false;
+      if (
+        kw &&
+        !v.title.toLowerCase().includes(kw) &&
+        !v.yt_video_id.toLowerCase().includes(kw) &&
+        !v.id.toLowerCase().includes(kw)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [subTab, state.remote_videos, searchQuery, privacyFilter]);
+
+  const pagedVideos = useMemo(
+    () => paginateSlice(displayedVideos, videosPage, VIDEOS_PAGE_SIZE),
+    [displayedVideos, videosPage]
+  );
+
+  const pagedArms = useMemo(
+    () => paginateSlice(state.scoreboard.arms, armsPage, ARMS_PAGE_SIZE),
+    [state.scoreboard.arms, armsPage]
+  );
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -476,7 +509,10 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSubTab(tab.id as typeof subTab)}
+              onClick={() => {
+                setSubTab(tab.id as typeof subTab);
+                setVideosPage(1);
+              }}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 subTab === tab.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -539,24 +575,30 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         </div>
       </div>
 
-      {/* Data-Driven Channel Strategy Summary & Compliant Expansion */}
-      {(() => {
+      {/* Data-Driven Channel Strategy Summary & Compliant Expansion (Collapsible details) */}
+      {(subTab === 'all' || subTab === 'legacy') && (() => {
         const active = state.remote_videos.filter((v) => !v.is_legacy && v.views > 0);
         const legacyPublicCount = state.remote_videos.filter((v) => v.is_legacy && v.privacy === 'public').length;
         const topSub = [...active].sort((a, b) => b.subs_gained - a.subs_gained || b.engaged_views - a.engaged_views)[0];
         const topStayed = [...active].filter((v) => v.views >= 300).sort((a, b) => b.stayed_to_watch_pct - a.stayed_to_watch_pct)[0];
         const lowStayedCount = active.filter((v) => v.stayed_to_watch_pct > 0 && v.stayed_to_watch_pct < 38).length;
         return (
-          <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-700 space-y-3">
+          <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                  <Layers className="h-4 w-4 text-slate-600" />
-                  基于表现数据合规扩散创作（已接入 60/30/10 配比与合规守卫）
-                </div>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  自动提取高完播/高涨粉方向、避开 &lt;38% 低迷题材与撞车开头；每条强制校验公版/CC0 音频、防重复标题与 9:16 安全区。
-                </p>
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <Layers className="h-4 w-4 text-slate-600 shrink-0" />
+                <span className="font-semibold text-slate-900">数据合规扩散创作 (60/30/10)</span>
+                {active.length > 0 && (
+                  <button
+                    type="button"
+                    aria-expanded={showExpansion}
+                    onClick={() => setShowExpansion((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    {showExpansion ? '收起数据摘要' : '展开表现摘要'}
+                    {showExpansion ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -576,7 +618,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                   className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  无 AI 数据合规扩散 ({expandCount}条)
+                  无 AI 合规扩散 ({expandCount}条)
                 </button>
                 <button
                   type="button"
@@ -585,13 +627,13 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                   className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  AI 数据驱动扩散 ({expandCount}条)
+                  AI 数据扩散 ({expandCount}条)
                 </button>
               </div>
             </div>
 
-            {active.length > 0 && (
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-3 pt-1">
+            {showExpansion && active.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-3 pt-1 border-t border-slate-100">
                 <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
                   <div className="text-[11px] text-slate-500">最高涨粉 / 主打扩产方向</div>
                   <div className="mt-0.5 font-medium text-slate-900 truncate">
@@ -683,7 +725,43 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       )}
 
       {(subTab === 'all' || subTab === 'legacy') && (
-        <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+              {[
+                { id: 'all', label: '全部可见性' },
+                { id: 'public', label: '公开' },
+                { id: 'unlisted', label: '不公开' },
+                { id: 'private', label: '私享' },
+              ].map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => {
+                    setPrivacyFilter(flt.id as typeof privacyFilter);
+                    setVideosPage(1);
+                  }}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    privacyFilter === flt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setVideosPage(1);
+              }}
+              placeholder="搜索标题或 YT ID…"
+              aria-label="搜索频道视频"
+              className="w-48 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
@@ -698,7 +776,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {displayedVideos.map((v) => {
+              {pagedVideos.items.map((v) => {
                 const isExpanded = expandedCurveId === v.id;
                 const hasCurve = (v.retention_curve?.length ?? 0) >= 2;
                 const tierMeta = performanceTierLabel(v.performance_tier);
@@ -837,8 +915,22 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                   </React.Fragment>
                 );
               })}
+              {displayedVideos.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                    当前筛选下暂无视频记录。
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
+          </div>
+          <PaginationBar
+            page={pagedVideos.page}
+            pageSize={VIDEOS_PAGE_SIZE}
+            totalItems={pagedVideos.totalItems}
+            onPageChange={setVideosPage}
+          />
         </div>
       )}
 
@@ -923,7 +1015,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                  {state.scoreboard.arms.map((arm) => (
+                  {pagedArms.items.map((arm) => (
                     <tr key={arm.arm} className="h-10">
                       <td className="py-2 pr-4 font-sans font-medium text-slate-900">{arm.arm}</td>
                       <td className="py-2 pr-4 text-right text-slate-700">{arm.count}</td>
@@ -955,6 +1047,12 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={pagedArms.page}
+              pageSize={ARMS_PAGE_SIZE}
+              totalItems={pagedArms.totalItems}
+              onPageChange={setArmsPage}
+            />
           </div>
         </div>
       )}

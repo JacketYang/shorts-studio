@@ -1351,8 +1351,8 @@ export function idempotentUploadVideo(
   if (!video) throw new Error('Video not found');
   const channel = db.channels.find((c) => c.id === video.channel_id)!;
 
-  // Idempotency check: 已经有远端 ID 的（已发布 / 已交给 YouTube 定时）不重复上传
-  if (video.yt_video_id && (video.state === 'published' || video.state === 'scheduled')) {
+  // Idempotency check: 已经有远端 ID 的（非模拟断网待恢复）一律不重复上传
+  if (video.yt_video_id && !(video.state === 'failed' && video.yt_video_id.startsWith('YT_'))) {
     return { video, alreadyExisted: true, quotaCharged: 0 };
   }
 

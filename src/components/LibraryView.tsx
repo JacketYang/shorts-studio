@@ -37,6 +37,7 @@ import {
 } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { WORKBENCH_ENGINE_LABELS } from '../workbench/bridge';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 import { WorkbenchCreativeBuilder } from './WorkbenchCreativeBuilder';
 
 type LibrarySubTab = 'specs' | 'custom' | 'ideas' | 'import' | 'templates' | 'melodies';
@@ -177,6 +178,80 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       : 'specs'
   );
   const [highlightedSpecId, setHighlightedSpecId] = useState<string | null>(null);
+  const SPECS_PAGE_SIZE = 12;
+  const IDEAS_PAGE_SIZE = 10;
+  const MELODIES_PAGE_SIZE = 12;
+  const [specsQuery, setSpecsQuery] = useState('');
+  const [specsStatusFilter, setSpecsStatusFilter] = useState<
+    'all' | 'spec_ready' | 'in_review' | 'scheduled' | 'published'
+  >('all');
+  const [specsPage, setSpecsPage] = useState(1);
+  const [ideasStatusFilter, setIdeasStatusFilter] = useState<'all' | 'pending' | 'expanded'>('all');
+  const [ideasPage, setIdeasPage] = useState(1);
+  const [melodiesQuery, setMelodiesQuery] = useState('');
+  const [melodiesPage, setMelodiesPage] = useState(1);
+
+  const filteredSpecs = useMemo(() => {
+    const kw = specsQuery.trim().toLowerCase();
+    return state.specs.filter((item) => {
+      if (
+        specsStatusFilter === 'spec_ready' &&
+        item.status !== 'idea' &&
+        item.status !== 'spec_ready' &&
+        item.status !== 'queued' &&
+        item.status !== 'rendering' &&
+        item.status !== 'rendered'
+      ) {
+        return false;
+      }
+      if (specsStatusFilter === 'in_review' && item.status !== 'in_review') return false;
+      if (specsStatusFilter === 'scheduled' && item.status !== 'approved' && item.status !== 'scheduled') return false;
+      if (specsStatusFilter === 'published' && item.status !== 'published' && item.status !== 'measured') return false;
+      if (
+        kw &&
+        !item.spec.publish.title.toLowerCase().includes(kw) &&
+        !item.id.toLowerCase().includes(kw) &&
+        !item.spec.spec_key.toLowerCase().includes(kw) &&
+        !(item.workbench_id ?? '').toLowerCase().includes(kw) &&
+        !item.spec.axes.mechanic.toLowerCase().includes(kw)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [state.specs, specsStatusFilter, specsQuery]);
+
+  const pagedSpecs = useMemo(
+    () => paginateSlice(filteredSpecs, specsPage, SPECS_PAGE_SIZE),
+    [filteredSpecs, specsPage]
+  );
+
+  const filteredIdeas = useMemo(() => {
+    if (ideasStatusFilter === 'pending') return state.ideas.filter((i) => i.status === 'pending');
+    if (ideasStatusFilter === 'expanded') return state.ideas.filter((i) => i.status !== 'pending');
+    return state.ideas;
+  }, [state.ideas, ideasStatusFilter]);
+
+  const pagedIdeas = useMemo(
+    () => paginateSlice(filteredIdeas, ideasPage, IDEAS_PAGE_SIZE),
+    [filteredIdeas, ideasPage]
+  );
+
+  const filteredMelodies = useMemo(() => {
+    const kw = melodiesQuery.trim().toLowerCase();
+    if (!kw) return state.melodies;
+    return state.melodies.filter(
+      (m) =>
+        m.title.toLowerCase().includes(kw) ||
+        m.id.toLowerCase().includes(kw) ||
+        m.composer.toLowerCase().includes(kw)
+    );
+  }, [state.melodies, melodiesQuery]);
+
+  const pagedMelodies = useMemo(
+    () => paginateSlice(filteredMelodies, melodiesPage, MELODIES_PAGE_SIZE),
+    [filteredMelodies, melodiesPage]
+  );
 
   // 外部意图变化时切换子标签（如再次点右上角按钮或从总览/工坊定位具体 Spec）
   useEffect(() => {
@@ -184,11 +259,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (initialSubTab.startsWith('spec:')) {
       const targetId = initialSubTab.slice(5);
       setSubTab('specs');
+      setSpecsQuery('');
+      setSpecsStatusFilter('all');
+      const idx = state.specs.findIndex((s) => s.id === targetId);
+      if (idx >= 0) {
+        setSpecsPage(Math.floor(idx / SPECS_PAGE_SIZE) + 1);
+      }
       setHighlightedSpecId(targetId);
       setTimeout(() => {
         const el = document.getElementById(`lib-spec-${targetId}`);
         el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 60);
+      }, 80);
       onIntentConsumed?.();
       return;
     }
@@ -196,7 +277,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       setSubTab(initialSubTab as LibrarySubTab);
     }
     onIntentConsumed?.();
-  }, [initialSubTab, onIntentConsumed]);
+  }, [initialSubTab, onIntentConsumed, state.specs]);
   const [jsonInput, setJsonInput] = useState(() =>
     JSON.stringify(
       {
@@ -695,22 +776,55 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Specs Table */}
       {subTab === 'specs' && (
-        <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-            <div className="text-xs text-slate-600">
-              共 <span className="font-semibold text-slate-900">{state.specs.length}</span> 条创作规格
-              <span className="ml-2 text-slate-400">删除创意会一并清理渲染记录与磁盘上的 MP4 / 缓存</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                {[
+                  { id: 'all', label: `全部 (${state.specs.length})` },
+                  { id: 'spec_ready', label: '待审前/已渲染' },
+                  { id: 'in_review', label: '待审核' },
+                  { id: 'scheduled', label: '已排期' },
+                  { id: 'published', label: '已发 YT' },
+                ].map((flt) => (
+                  <button
+                    key={flt.id}
+                    type="button"
+                    onClick={() => {
+                      setSpecsStatusFilter(flt.id as typeof specsStatusFilter);
+                      setSpecsPage(1);
+                    }}
+                    className={`rounded px-2 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      specsStatusFilter === flt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {flt.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                value={specsQuery}
+                onChange={(e) => {
+                  setSpecsQuery(e.target.value);
+                  setSpecsPage(1);
+                }}
+                placeholder="搜索标题、规格号或引擎…"
+                aria-label="搜索创作规格"
+                className="w-44 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+              />
             </div>
             <button
               type="button"
               disabled={busy}
               onClick={() => setConfirmDialog({ kind: 'purge_seed' })}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <Trash2 className="h-3 w-3" />
               清理内置示例数据
             </button>
           </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
@@ -723,7 +837,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {state.specs.map((item) => {
+              {pagedSpecs.items.map((item) => {
                 const pubStage = describeSpecPublishStage(item, state.videos, state.remote_videos);
                 const mel = state.melodies.find((m) => m.id === item.spec.axes.music_piece);
                 const lic = mel ? licenseLabel(mel.license) : null;
@@ -835,15 +949,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </tr>
                 );
               })}
-              {state.specs.length === 0 && (
+              {filteredSpecs.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
-                    当前频道暂无 VideoSpec，请点击「自定义制作」、「导入 JSON 与模板」或「AI 差异化补货」。
+                    {state.specs.length === 0
+                      ? '当前频道暂无 VideoSpec，请点击「自定义制作」、「导入 JSON 与模板」或「AI 差异化补货」。'
+                      : '当前筛选或搜索下没有匹配的创作规格。'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+          </div>
+          <PaginationBar
+            page={pagedSpecs.page}
+            pageSize={SPECS_PAGE_SIZE}
+            totalItems={pagedSpecs.totalItems}
+            onPageChange={setSpecsPage}
+          />
         </div>
       )}
 
@@ -1182,7 +1305,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Idea Pool (ideabatch/1) */}
       {subTab === 'ideas' && (
         <div className="space-y-3">
-          {state.ideas.map((item) => (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+            <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+              {[
+                { id: 'all', label: `全部 (${state.ideas.length})` },
+                { id: 'pending', label: `待展开 (${state.ideas.filter((i) => i.status === 'pending').length})` },
+                { id: 'expanded', label: `已展开 (${state.ideas.filter((i) => i.status !== 'pending').length})` },
+              ].map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => {
+                    setIdeasStatusFilter(flt.id as typeof ideasStatusFilter);
+                    setIdeasPage(1);
+                  }}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    ideasStatusFilter === flt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+            </div>
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              第 {pagedIdeas.page}/{pagedIdeas.totalPages} 页
+            </span>
+          </div>
+
+          {pagedIdeas.items.map((item) => (
             <div key={item.id} className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1239,9 +1389,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
           ))}
-          {state.ideas.length === 0 && (
+          {filteredIdeas.length === 0 && (
             <div className="rounded-lg border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-              创意池为空，可前往「情报与趋势」生成 ideabatch 选题。
+              {state.ideas.length === 0
+                ? '创意池为空，可前往「情报与趋势」生成 ideabatch 选题。'
+                : '当前筛选下无创意条目。'}
+            </div>
+          )}
+          {pagedIdeas.totalItems > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-white">
+              <PaginationBar
+                page={pagedIdeas.page}
+                pageSize={IDEAS_PAGE_SIZE}
+                totalItems={pagedIdeas.totalItems}
+                onPageChange={setIdeasPage}
+              />
             </div>
           )}
         </div>
@@ -1615,7 +1777,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Melody Library + Real Custom Note Composer & Audio Audition */}
       {subTab === 'melodies' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-          <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto lg:col-span-3">
+          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden lg:col-span-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
+              <span className="text-xs font-semibold text-slate-800">
+                合规旋律库 ({filteredMelodies.length} 首)
+              </span>
+              <input
+                type="search"
+                value={melodiesQuery}
+                onChange={(e) => {
+                  setMelodiesQuery(e.target.value);
+                  setMelodiesPage(1);
+                }}
+                placeholder="搜索曲名或作曲家…"
+                aria-label="搜索旋律库"
+                className="w-44 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
@@ -1626,7 +1805,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.melodies.map((m) => {
+                {pagedMelodies.items.map((m) => {
                   const lic = licenseLabel(m.license);
                   return (
                     <tr key={m.id} className="hover:bg-slate-50">
@@ -1667,6 +1846,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 })}
               </tbody>
             </table>
+            </div>
+            <PaginationBar
+              page={pagedMelodies.page}
+              pageSize={MELODIES_PAGE_SIZE}
+              totalItems={pagedMelodies.totalItems}
+              onPageChange={setMelodiesPage}
+            />
           </div>
 
           <form onSubmit={handleAddMelody} className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 lg:col-span-2">

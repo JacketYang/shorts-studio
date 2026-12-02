@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Flame, Plus, Radio, RefreshCw, Search, Sparkles } from 'lucide-react';
 import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
@@ -8,6 +8,7 @@ import {
   shortCode,
 } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 
 interface InsightsViewProps {
   state: StudioState;
@@ -40,6 +41,18 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
   const [importKind, setImportKind] = useState<'trends' | 'ref'>('trends');
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [outliersPage, setOutliersPage] = useState(1);
+  const [trendsPage, setTrendsPage] = useState(1);
+  const PAGE_SIZE = 10;
+
+  const pagedOutliers = useMemo(
+    () => paginateSlice(state.reference_videos, outliersPage, PAGE_SIZE),
+    [state.reference_videos, outliersPage]
+  );
+  const pagedTrends = useMemo(
+    () => paginateSlice(state.trend_signals, trendsPage, PAGE_SIZE),
+    [state.trend_signals, trendsPage]
+  );
 
   const handlePollRefs = async () => {
     setBusy(true);
@@ -273,7 +286,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
                   </tr>
                 </thead>
                     <tbody className="divide-y divide-slate-100">
-                  {state.reference_videos.map((rv) => (
+                  {pagedOutliers.items.map((rv) => (
                     <tr key={rv.id} className="hover:bg-slate-50">
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-1.5 mb-0.5">
@@ -310,12 +323,19 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={pagedOutliers.page}
+              pageSize={PAGE_SIZE}
+              totalItems={pagedOutliers.totalItems}
+              onPageChange={setOutliersPage}
+            />
           </div>
         </div>
       )}
 
       {subTab === 'trends' && (
-        <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
@@ -327,7 +347,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {state.trend_signals.map((tr) => (
+              {pagedTrends.items.map((tr) => (
                 <tr key={tr.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 font-mono text-slate-600">
                     <span
@@ -357,6 +377,13 @@ export const InsightsView: React.FC<InsightsViewProps> = ({ state, onRefresh, on
               ))}
             </tbody>
           </table>
+          </div>
+          <PaginationBar
+            page={pagedTrends.page}
+            pageSize={PAGE_SIZE}
+            totalItems={pagedTrends.totalItems}
+            onPageChange={setTrendsPage}
+          />
         </div>
       )}
 

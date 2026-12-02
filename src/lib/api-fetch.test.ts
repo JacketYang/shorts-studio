@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { postAiWithPolling, readJsonResponse } from './api-fetch.ts';
+import { postAiWithPolling, postUploadWithPolling, readJsonResponse } from './api-fetch.ts';
 
 test('readJsonResponse handles non-JSON sandbox timeout plain text cleanly', async () => {
   const res = new Response('The sandbox failed to respond in time.', {
@@ -97,3 +97,63 @@ test('postAiWithPolling handles 202 async task creation, running progress, and f
     globalThis.fetch = origFetch;
   }
 });
+
+test('postUploadWithPolling recovers cleanly from initial 502 gateway blip and mid-poll 502s without failing', async () => {
+  const origFetch = globalThis.fetch;
+  let pollStep = 0;
+  const phases: string[] = [];
+
+  try {
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      if (url === '/api/videos/vid-1/publish') {
+        return new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (url === '/api/upload/tasks/by-target/video%3Avid-1') {
+        return new Response(
+          JSON.stringify({
+            id: 'uptask-rec-1',
+            status: 'running',
+            phase: '正在向 YouTube 上传视频分片…',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/upload/tasks/uptask-rec-1') {
+        pollStep++;
+        if (pollStep === 1) {
+          return new Response('502 sandbox temporary unavailable', { status: 502 });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'uptask-rec-1',
+            status: 'completed',
+            result: { video: { id: 'vid-1', yt_video_id: 'ytReal999', state: 'published' } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const res = await postUploadWithPolling<{ video?: { yt_video_id?: string } }>(
+      '/api/videos/vid-1/publish',
+      { action: 'publish_now' },
+      {
+        targetKey: 'video:vid-1',
+        pollIntervalMs: 5,
+        onProgress: (p) => phases.push(p.phase),
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.data.video?.yt_video_id, 'ytReal999');
+    assert.ok(phases.length >= 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+

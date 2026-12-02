@@ -25,6 +25,7 @@ import {
   type VideoSpec as WorkbenchSpec,
 } from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 import { WorkbenchCard, type WorkbenchRenderResult } from './WorkbenchCard';
 import { WorkbenchPreviewModal } from './WorkbenchPreviewModal';
 
@@ -106,8 +107,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [hideDone, setHideDone] = useState(false);
   const [resolution, setResolution] = useState<'1080' | '720'>('1080');
   const [fps, setFps] = useState<30 | 60>(30);
-  const [limit, setLimit] = useState(36);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [showInsights, setShowInsights] = useState(false);
+  const gridTopRef = useRef<HTMLDivElement | null>(null);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pinSelectedFirst, setPinSelectedFirst] = useState(false);
@@ -687,10 +690,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, [specs, cat, statusFilter, query, hideDone, onlySelected, pinSelectedFirst, selected, isMarkedDone, statusMap]);
 
   useEffect(() => {
-    setLimit(36);
+    setPage(1);
   }, [cat, statusFilter, query, hideDone, onlySelected]);
 
-  const shown = filtered.slice(0, limit);
+  const paged = useMemo(
+    () => paginateSlice(filtered, page, pageSize),
+    [filtered, page, pageSize]
+  );
+  const shown = paged.items;
+
+  const handlePageChange = useCallback((nextPage: number) => {
+    setPage(nextPage);
+    gridTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
 
   const toggleSelect = useCallback((id: string) => {
     setSelected((prev) => {
@@ -1185,6 +1197,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
       )}
 
+      {/* Top compact pagination summary & anchor */}
+      <div ref={gridTopRef} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5">
+        <PaginationBar
+          page={paged.page}
+          pageSize={pageSize}
+          totalItems={paged.totalItems}
+          onPageChange={handlePageChange}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          pageSizeOptions={[15, 20, 30, 40]}
+          unitLabel="条"
+        />
+      </div>
+
       {/* 5-Column Light Card Grid */}
       {shown.length > 0 ? (
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
@@ -1221,15 +1249,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
       )}
 
-      {shown.length < filtered.length && (
-        <div className="py-2 text-center">
-          <button
-            type="button"
-            onClick={() => setLimit((l) => l + 36)}
-            className="rounded-md border border-slate-200 bg-white px-5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-          >
-            加载更多（{shown.length}/{filtered.length}）
-          </button>
+      {paged.totalItems > 0 && (
+        <div className="rounded-lg border border-slate-200 bg-white">
+          <PaginationBar
+            page={paged.page}
+            pageSize={pageSize}
+            totalItems={paged.totalItems}
+            onPageChange={handlePageChange}
+            onPageSizeChange={(sz) => {
+              setPageSize(sz);
+              setPage(1);
+            }}
+            pageSizeOptions={[15, 20, 30, 40]}
+            unitLabel="条"
+          />
         </div>
       )}
 

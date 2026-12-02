@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { EyeOff, Info, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import type { CommentRecord } from '../domain/types';
 import { readJsonResponse } from '../lib/api-fetch';
 import { formatUtc8DateTime, shortCode } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 
 interface CommentsViewProps {
   state: StudioState;
@@ -19,13 +20,30 @@ function commentStatusMeta(status: CommentRecord['status']): { label: string; cl
 
 export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) => {
   const [filter, setFilter] = useState<'inbox' | 'all'>('inbox');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const visibleComments =
-    filter === 'inbox' ? state.comments.filter((c) => c.status === 'inbox') : state.comments;
+  const visibleComments = useMemo(() => {
+    const base = filter === 'inbox' ? state.comments.filter((c) => c.status === 'inbox') : state.comments;
+    const kw = searchQuery.trim().toLowerCase();
+    if (!kw) return base;
+    return base.filter(
+      (c) =>
+        c.text.toLowerCase().includes(kw) ||
+        c.author.toLowerCase().includes(kw) ||
+        c.video_title.toLowerCase().includes(kw)
+    );
+  }, [state.comments, filter, searchQuery]);
+
+  const pagedComments = useMemo(
+    () => paginateSlice(visibleComments, page, PAGE_SIZE),
+    [visibleComments, page]
+  );
 
   const getDraftValue = (c: CommentRecord) => drafts[c.id] ?? c.ai_draft ?? '';
 
@@ -131,7 +149,10 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
         <div className="inline-flex flex-wrap max-w-full items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1">
           <button
             type="button"
-            onClick={() => setFilter('inbox')}
+            onClick={() => {
+              setFilter('inbox');
+              setPage(1);
+            }}
             className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
               filter === 'inbox' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
@@ -140,7 +161,10 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
           </button>
           <button
             type="button"
-            onClick={() => setFilter('all')}
+            onClick={() => {
+              setFilter('all');
+              setPage(1);
+            }}
             className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
               filter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
@@ -149,15 +173,28 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={syncing}
-          onClick={() => void handleSync()}
-          className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          同步 YouTube 频道评论
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="搜索评论内容或视频…"
+            aria-label="搜索评论"
+            className="w-44 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSync()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            同步 YouTube 频道评论
+          </button>
+        </div>
       </div>
 
       <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3.5 text-xs text-slate-600">
@@ -180,7 +217,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
       )}
 
       <div className="space-y-3">
-        {visibleComments.map((c) => {
+        {pagedComments.items.map((c) => {
           const isBusy = busyId === c.id;
           const statusMeta = commentStatusMeta(c.status);
           return (
@@ -291,6 +328,16 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
           </div>
         )}
       </div>
+      {pagedComments.totalItems > 0 && (
+        <div className="rounded-lg border border-slate-200 bg-white">
+          <PaginationBar
+            page={pagedComments.page}
+            pageSize={PAGE_SIZE}
+            totalItems={pagedComments.totalItems}
+            onPageChange={setPage}
+          />
+        </div>
+      )}
     </div>
   );
 };

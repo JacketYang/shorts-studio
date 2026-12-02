@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, CheckCircle2, Copy, Save, ShieldAlert, Shuffle, Wand2, X } from 'lucide-react';
+import { Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, Save, ShieldAlert, Shuffle, Wand2, X } from 'lucide-react';
 import {
   auditPublishMetadata,
   diversifyMetadataLocal,
@@ -410,25 +410,69 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             </span>
           )}
         </div>
-        {reviewQueue.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {reviewQueue.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                title={item.spec.publish.title}
-                onClick={() => setActiveIndex(idx)}
-                className={`rounded px-2.5 py-1 text-xs font-mono transition-colors ${
-                  idx === safeIndex
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {shortCode('规格', item.id)} · {item.spec.publish.title.slice(0, 14)}
-              </button>
-            ))}
-          </div>
-        )}
+        {reviewQueue.length > 0 && (() => {
+          const WINDOW_SIZE = 5;
+          const half = Math.floor(WINDOW_SIZE / 2);
+          let winStart = Math.max(0, safeIndex - half);
+          const winEnd = Math.min(reviewQueue.length, winStart + WINDOW_SIZE);
+          winStart = Math.max(0, winEnd - WINDOW_SIZE);
+          const windowItems = reviewQueue.slice(winStart, winEnd);
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {reviewQueue.length > 1 && (
+                <button
+                  type="button"
+                  disabled={safeIndex <= 0}
+                  onClick={() => setActiveIndex(Math.max(0, safeIndex - 1))}
+                  aria-label="上一条待审核"
+                  className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  上一条
+                </button>
+              )}
+              {winStart > 0 && (
+                <span className="px-1 font-mono text-xs text-slate-400">…</span>
+              )}
+              {windowItems.map((item, offset) => {
+                const idx = winStart + offset;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.spec.publish.title}
+                    onClick={() => setActiveIndex(idx)}
+                    className={`rounded px-2.5 py-1 text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
+                      idx === safeIndex
+                        ? 'bg-slate-900 text-white'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    #{idx + 1} · {shortCode('规格', item.id)}
+                  </button>
+                );
+              })}
+              {winEnd < reviewQueue.length && (
+                <span className="px-1 font-mono text-xs text-slate-400">…</span>
+              )}
+              {reviewQueue.length > 1 && (
+                <button
+                  type="button"
+                  disabled={safeIndex >= reviewQueue.length - 1}
+                  onClick={() => setActiveIndex(Math.min(reviewQueue.length - 1, safeIndex + 1))}
+                  aria-label="下一条待审核"
+                  className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  下一条
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <span className="ml-1 font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                第 {safeIndex + 1}/{reviewQueue.length} 条
+              </span>
+            </div>
+          );
+        })()}
       </div>
 
       {!currentRender && (

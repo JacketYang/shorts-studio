@@ -215,3 +215,213 @@ export async function postAiWithPolling<T = Record<string, unknown>>(
     },
   };
 }
+
+export interface UploadTaskProgress {
+  phase: string;
+  elapsed_ms: number;
+}
+
+/**
+ * 发起支持后台异步上传与断网/502 恢复的发布请求：
+ * 1. 服务端立即返回 202 + taskId，彻底绕开沙箱/反向代理 HTTP 超时（502/504）；
+ * 2. 若初始请求或轮询期间出现短暂 502/503/504，自动查询同目标正在进行的任务并续接轮询，
+ *    绝不误报失败导致用户重复点击把同一视频上传两次。
+ */
+export async function postUploadWithPolling<T = Record<string, unknown>>(
+  url: string,
+  body: Record<string, unknown>,
+  options?: {
+    targetKey?: string;
+    fallbackError?: string;
+    pollIntervalMs?: number;
+    maxWaitMs?: number;
+    onProgress?: (progress: UploadTaskProgress) => void;
+  }
+): Promise<SafeJsonResult<T>> {
+  const fallbackError = options?.fallbackError ?? '上传发布失败';
+  const pollIntervalMs = options?.pollIntervalMs ?? 1000;
+  const maxWaitMs = options?.maxWaitMs ?? 300_000;
+
+  let taskId: string | undefined;
+  let initialPhase = '正在提交上传请求…';
+
+  try {
+    const initRes = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, async: true }),
+    });
+
+    const initParsed = await readJsonResponse<
+      T & {
+        async?: boolean;
+        taskId?: string;
+        status?: string;
+        phase?: string;
+      }
+    >(initRes, fallbackError);
+
+    if (!initParsed.ok) {
+      const isGatewayBlip =
+        initParsed.status === 502 || initParsed.status === 503 || initParsed.status === 504;
+      if (isGatewayBlip && options?.targetKey) {
+        try {
+          const probeRes = await fetch(
+            `/api/upload/tasks/by-target/${encodeURIComponent(options.targetKey)}`,
+            { method: 'GET' }
+          );
+          if (probeRes.ok) {
+            const probeJson = (await probeRes.json()) as {
+              id?: string;
+              status?: 'running' | 'completed' | 'failed';
+              phase?: string;
+              result?: T;
+              error?: string;
+            };
+            if (probeJson.status === 'completed' && probeJson.result) {
+              return { ok: true, status: 200, data: probeJson.result as T & { error?: string } };
+            }
+            if (probeJson.status === 'running' && probeJson.id) {
+              taskId = probeJson.id;
+              initialPhase = probeJson.phase || '检测到后台上传仍在进行，已自动恢复追踪…';
+            }
+          }
+        } catch {
+          // Fall through to original gateway error if recovery probe fails
+        }
+      }
+      if (!taskId) {
+        return initParsed;
+      }
+    } else {
+      if (initParsed.status !== 202 || !initParsed.data.taskId) {
+        return initParsed;
+      }
+      taskId = initParsed.data.taskId;
+      initialPhase = initParsed.data.phase || '正在后台准备成片并上传至 YouTube…';
+    }
+  } catch (err) {
+    if (options?.targetKey) {
+      try {
+        const probeRes = await fetch(
+          `/api/upload/tasks/by-target/${encodeURIComponent(options.targetKey)}`,
+          { method: 'GET' }
+        );
+        if (probeRes.ok) {
+          const probeJson = (await probeRes.json()) as {
+            id?: string;
+            status?: 'running' | 'completed' | 'failed';
+            phase?: string;
+            result?: T;
+          };
+          if (probeJson.status === 'completed' && probeJson.result) {
+            return { ok: true, status: 200, data: probeJson.result as T & { error?: string } };
+          }
+          if (probeJson.status === 'running' && probeJson.id) {
+            taskId = probeJson.id;
+            initialPhase = probeJson.phase || '网络波动，已自动恢复后台上传追踪…';
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!taskId) {
+      return {
+        ok: false,
+        status: 0,
+        data: {
+          error: `${fallbackError}：${err instanceof Error ? err.message : '网络请求中断'}`,
+        } as T & { error?: string },
+      };
+    }
+  }
+
+  options?.onProgress?.({ phase: initialPhase, elapsed_ms: 0 });
+
+  const startedAt = Date.now();
+  let consecutiveGlitches = 0;
+
+  while (Date.now() - startedAt < maxWaitMs) {
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    try {
+      const pollRes = await fetch(`/api/upload/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'GET',
+      });
+      const pollParsed = await readJsonResponse<{
+        status?: 'running' | 'completed' | 'failed';
+        phase?: string;
+        elapsed_ms?: number;
+        result?: T;
+        error?: string;
+      }>(pollRes, fallbackError);
+
+      if (!pollParsed.ok) {
+        if (pollParsed.status === 404) {
+          return {
+            ok: false,
+            status: 404,
+            data: { error: pollParsed.data.error ?? '上传任务状态丢失，请刷新后确认是否已上传' } as T & {
+              error?: string;
+            },
+          };
+        }
+        consecutiveGlitches++;
+        if (consecutiveGlitches >= 8) {
+          return {
+            ok: false,
+            status: pollParsed.status,
+            data: { error: pollParsed.data.error ?? fallbackError } as T & { error?: string },
+          };
+        }
+        continue;
+      }
+
+      consecutiveGlitches = 0;
+      const task = pollParsed.data;
+      if (task.status === 'running') {
+        options?.onProgress?.({
+          phase: task.phase || '正在后台上传至 YouTube…',
+          elapsed_ms: task.elapsed_ms ?? Date.now() - startedAt,
+        });
+        continue;
+      }
+
+      if (task.status === 'failed') {
+        return {
+          ok: false,
+          status: 400,
+          data: { error: task.error ?? fallbackError } as T & { error?: string },
+        };
+      }
+
+      if (task.status === 'completed') {
+        return {
+          ok: true,
+          status: 200,
+          data: (task.result ?? {}) as T & { error?: string },
+        };
+      }
+    } catch (err) {
+      consecutiveGlitches++;
+      if (consecutiveGlitches >= 8) {
+        return {
+          ok: false,
+          status: 0,
+          data: {
+            error: `${fallbackError}：${err instanceof Error ? err.message : '轮询上传状态失败'}`,
+          } as T & { error?: string },
+        };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: 408,
+    data: {
+      error: `${fallbackError}：后台上传等待超时（超过 ${Math.round(maxWaitMs / 1000)} 秒），请刷新队列确认是否已上传成功，切勿重复点击。`,
+    } as T & { error?: string },
+  };
+}
+

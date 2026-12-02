@@ -24,7 +24,8 @@ import {
   utcToZonedWallTime,
   zonedWallTimeToUtc,
 } from '../domain/timezone';
-import { readJsonResponse } from '../lib/api-fetch';
+import { postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 import {
   UTC8_TZ,
   describeVideoPublishStatus,
@@ -53,6 +54,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadingVideoId, setUploadingVideoId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'uploaded' | 'failed'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
   // 定时发布弹窗：选中的视频 + 用户设定的公开时间
   const [scheduleTarget, setScheduleTarget] = useState<VideoRecord | null>(null);
   const [scheduleAt, setScheduleAt] = useState<string>('');
@@ -110,6 +116,36 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
     });
   }, [state.videos]);
 
+  const filteredVideos = useMemo(() => {
+    const kw = searchQuery.trim().toLowerCase();
+    return state.videos.filter((v) => {
+      const hasRealYt = Boolean(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_')));
+      if (statusFilter === 'pending' && (hasRealYt || v.state === 'failed' || v.state === 'withdrawn')) {
+        return false;
+      }
+      if (statusFilter === 'uploaded' && !hasRealYt) {
+        return false;
+      }
+      if (statusFilter === 'failed' && v.state !== 'failed') {
+        return false;
+      }
+      if (
+        kw &&
+        !v.title.toLowerCase().includes(kw) &&
+        !(v.yt_video_id ?? '').toLowerCase().includes(kw) &&
+        !v.id.toLowerCase().includes(kw)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [state.videos, statusFilter, searchQuery]);
+
+  const pagedVideos = useMemo(
+    () => paginateSlice(filteredVideos, page, PAGE_SIZE),
+    [filteredVideos, page]
+  );
+
   const handlePublishAction = async (
     videoId: string,
     opts: {
@@ -121,26 +157,66 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       forceSpacingOverride?: boolean;
     }
   ) => {
-    setBusy(true);
-    setStatusMsg(null);
-    try {
-      const res = await fetch(`/api/videos/${videoId}/publish`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(opts),
-      });
-      const parsed = await readJsonResponse<{ video?: VideoRecord; alreadyExisted?: boolean }>(
-        res,
-        '发布操作失败'
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const isAsyncUploadAction =
+      !opts.simulateNetworkDrop &&
+      opts.action !== 'link_manual' &&
+      (opts.action === 'upload' || opts.action === 'publish_now' || opts.action === 'schedule_publish' || !opts.action);
+
+    if (
+      isAsyncUploadAction &&
+      targetVideo?.yt_video_id &&
+      !(targetVideo.state === 'failed' && targetVideo.yt_video_id.startsWith('YT_'))
+    ) {
+      setStatusMsg(
+        `防重拦截：该视频已存在 YouTube 视频 ID (${targetVideo.yt_video_id})，请勿重复上传，可直接点「校验公开」或在 YouTube Studio 查看。`
       );
+      return;
+    }
+
+    setBusy(true);
+    if (isAsyncUploadAction) {
+      setUploadingVideoId(videoId);
+      setStatusMsg('正在后台提交 YouTube 上传任务（防超时轮询模式，切勿重复点击）…');
+    } else {
+      setStatusMsg(null);
+    }
+    try {
+      const parsed = isAsyncUploadAction
+        ? await postUploadWithPolling<{ video?: VideoRecord; alreadyExisted?: boolean }>(
+            `/api/videos/${videoId}/publish`,
+            opts as Record<string, unknown>,
+            {
+              targetKey: `video:${videoId}`,
+              fallbackError: '发布操作失败',
+              onProgress: (prog) => {
+                const sec = Math.floor(prog.elapsed_ms / 1000);
+                setStatusMsg(`${prog.phase}（已耗时 ${sec}s）`);
+              },
+            }
+          )
+        : await (async () => {
+            const res = await fetch(`/api/videos/${videoId}/publish`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(opts),
+            });
+            return readJsonResponse<{ video?: VideoRecord; alreadyExisted?: boolean }>(
+              res,
+              '发布操作失败'
+            );
+          })();
+
       if (!parsed.ok) {
         setStatusMsg(parsed.data.error ?? '发布操作失败');
       } else if (opts.simulateNetworkDrop) {
         setStatusMsg(
-          `已模拟 90% 断网：远端已记录幂等 ID (${parsed.data.video?.yt_video_id})，点击「立即发布」将自动恢复而不重复创建。`
+          `已模拟 90% 断网：远端已记录幂等 ID (${parsed.data.video?.yt_video_id})，点击「幂等恢复上传」将自动恢复而不重复创建。`
         );
       } else if (parsed.data.alreadyExisted) {
-        setStatusMsg(`幂等恢复成功：复用远端视频 ${parsed.data.video?.yt_video_id}，未重复扣除 1,600 上传配额！`);
+        setStatusMsg(
+          `防重拦截/幂等恢复成功：复用远端视频 ${parsed.data.video?.yt_video_id}，未重复上传且未重复扣除 1,600 上传配额！`
+        );
       } else {
         const pubStatus = parsed.data.video
           ? describeVideoPublishStatus(parsed.data.video, state.remote_videos).label
@@ -154,6 +230,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       setStatusMsg(err instanceof Error ? `发布请求异常：${err.message}` : '发布请求失败');
     } finally {
       setBusy(false);
+      setUploadingVideoId(null);
     }
   };
 
@@ -412,7 +489,50 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
 
       {/* Scheduled Queue Table */}
       {viewMode === 'list' && (
-        <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+              {[
+                { id: 'all', label: `全部 (${state.videos.length})` },
+                {
+                  id: 'pending',
+                  label: `待上传 (${state.videos.filter((v) => !(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_'))) && v.state !== 'failed' && v.state !== 'withdrawn').length})`,
+                },
+                {
+                  id: 'uploaded',
+                  label: `已传 YT (${state.videos.filter((v) => Boolean(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_')))).length})`,
+                },
+                { id: 'failed', label: `失败/待恢复 (${state.videos.filter((v) => v.state === 'failed').length})` },
+              ].map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(flt.id as typeof statusFilter);
+                    setPage(1);
+                  }}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    statusFilter === flt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="搜索标题或 YT ID…"
+              aria-label="搜索排期队列"
+              className="w-48 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
@@ -424,10 +544,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {state.videos.map((v) => {
+              {pagedVideos.items.map((v) => {
                 const render = state.renders.find((r) => r.id === v.render_id);
                 const isWorkbench = Boolean(render?.workbench_meta);
                 const isRenderingThis = renderingId === v.id;
+                const isUploadingThis = v.state === 'uploading' || uploadingVideoId === v.id;
+                const isLockedOnYoutube = Boolean(
+                  v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_'))
+                );
                 const pubInfo = describeVideoPublishStatus(v, state.remote_videos);
                 return (
                 <tr key={v.id} className="hover:bg-slate-50/70">
@@ -483,14 +607,30 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                     </div>
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
-                    {v.yt_video_id ?? '未上传'}
+                    {v.yt_video_id ? (
+                      !v.yt_video_id.startsWith('YT_') ? (
+                        <a
+                          href={`https://studio.youtube.com/video/${v.yt_video_id}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
+                        >
+                          {v.yt_video_id}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        v.yt_video_id
+                      )
+                    ) : (
+                      '未上传'
+                    )}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-[280px]">
                       {isWorkbench && (
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || isUploadingThis}
                           onClick={() => handleRenderWorkbenchMedia(v)}
                           className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
                         >
@@ -500,51 +640,68 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                       )}
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || isUploadingThis}
                         onClick={() => {
                           setRescheduleTarget(v);
                           setRescheduleForceSpacing(false);
                           setRescheduleIso(utcToZonedWallTime(new Date(v.scheduled_at), UTC8_TZ));
                         }}
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
                       >
                         <Clock className="h-3 w-3" />
                         改期
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handlePublishAction(v.id, { action: 'upload', simulateNetworkDrop: true })}
-                        className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                      >
-                        模拟90%断网
-                      </button>
-                      {/* 两种发布模式，定时全部由 YouTube 后台负责 */}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        title="上传为 public，立刻公开（YouTube 后台处理，服务器不设定时器）"
-                        onClick={() => handlePublishAction(v.id, { action: 'publish_now' })}
-                        className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-                      >
-                        <UploadCloud className="h-3.5 w-3.5" />
-                        {v.state === 'failed' ? '幂等恢复上传' : '立即发布'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        title="上传为 private + publishAt，到点由 YouTube 自动公开"
-                        onClick={() => {
-                          setScheduleError(null);
-                          setScheduleForceSpacing(false);
-                          setScheduleAt(utcToZonedWallTime(new Date(Date.now() + 9 * 3600_000), scheduleTz));
-                          setScheduleTarget(v);
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                      >
-                        <CalendarClock className="h-3.5 w-3.5" />
-                        定时发布
-                      </button>
+
+                      {isUploadingThis ? (
+                        <span className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-800 whitespace-nowrap shrink-0">
+                          <UploadCloud className="h-3.5 w-3.5 animate-pulse" />
+                          后台上传中…
+                        </span>
+                      ) : isLockedOnYoutube ? (
+                        <span
+                          title="已生成远端视频 ID，已启用防重锁定，禁止再次上传同一条视频"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0"
+                        >
+                          已传 YT · 防重锁定
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handlePublishAction(v.id, { action: 'upload', simulateNetworkDrop: true })}
+                            className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
+                          >
+                            模拟90%断网
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="后台异步上传为 public，立刻公开（自动防超时且严格防重）"
+                            onClick={() => handlePublishAction(v.id, { action: 'publish_now' })}
+                            className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 disabled:opacity-40"
+                          >
+                            <UploadCloud className="h-3.5 w-3.5" />
+                            {v.state === 'failed' ? '幂等恢复上传' : '立即发布'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="上传为 private + publishAt，到点由 YouTube 自动公开"
+                            onClick={() => {
+                              setScheduleError(null);
+                              setScheduleForceSpacing(false);
+                              setScheduleAt(utcToZonedWallTime(new Date(Date.now() + 9 * 3600_000), scheduleTz));
+                              setScheduleTarget(v);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
+                          >
+                            <CalendarClock className="h-3.5 w-3.5" />
+                            定时发布
+                          </button>
+                        </>
+                      )}
+
                       {v.yt_video_id && !v.yt_video_id.startsWith('YT_') && (
                         <button
                           type="button"
@@ -566,16 +723,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                               setBusy(false);
                             }
                           }}
-                          className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                          className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
                         >
                           校验公开
                         </button>
                       )}
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || isUploadingThis}
                         onClick={() => handleAddToPlaylist(v)}
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
                       >
                         <ListPlus className="h-3 w-3" />
                         入列表
@@ -583,9 +740,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                       {v.state !== 'withdrawn' && (
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || isUploadingThis}
                           onClick={() => handleWithdraw(v)}
-                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1.5 text-xs text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0 disabled:opacity-40"
                         >
                           <ShieldOff className="h-3 w-3" />
                           撤回
@@ -607,15 +764,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 </tr>
                 );
               })}
-              {state.videos.length === 0 && (
+              {filteredVideos.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
-                    暂无排期视频，请先在审核队列通过一条视频。
+                    {state.videos.length === 0
+                      ? '暂无排期视频，请先在审核队列通过一条视频。'
+                      : '当前筛选下没有匹配的排期视频，可清空搜索词或切换状态筛选。'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+          </div>
+          <PaginationBar
+            page={pagedVideos.page}
+            pageSize={PAGE_SIZE}
+            totalItems={pagedVideos.totalItems}
+            onPageChange={setPage}
+          />
         </div>
       )}
 

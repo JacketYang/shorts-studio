@@ -93,6 +93,9 @@ export default function App() {
     setActiveTab(tab as NavTab);
     setNavIntent(intent ?? null);
     setMobileMenuOpen(false);
+    if (!intent && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
   };
 
   const handleNavigateWithIntent = (tab: NavTab, intent: string) => {
@@ -216,14 +219,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:border-r md:border-slate-200 md:bg-white">
-        <div className="flex h-16 items-center border-b border-slate-200 px-6">
+      {/* Desktop Sidebar (Sticky / Floating) */}
+      <aside className="hidden md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:border-r md:border-slate-200 md:bg-white">
+        <div className="flex h-14 sm:h-16 shrink-0 items-center border-b border-slate-200 px-6">
           <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
             Shorts Studio
           </span>
         </div>
-        <nav aria-label="主导航" className="flex-1 space-y-1 p-3">
+        <nav aria-label="主导航" className="flex-1 overflow-y-auto space-y-1 p-3">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -297,8 +300,8 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar Contract: Breadcrumb / Channel Switcher / 1 Primary Action */}
-        <header className="flex h-16 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-3 sm:px-4 md:px-8">
+        {/* Top Bar Contract (Sticky / Floating): Breadcrumb / Channel Switcher / 1 Primary Action */}
+        <header className="sticky top-0 z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white/95 backdrop-blur-xs px-3 sm:px-4 md:px-8">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"

@@ -24,7 +24,7 @@ import { clampTempoScale } from '../workbench/engine/presets';
 import { renderVideo } from '../workbench/engine/render';
 import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
-import { readJsonResponse } from '../lib/api-fetch';
+import { postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
   arenaLabel,
   describeSpecPublishStage,
@@ -33,6 +33,7 @@ import {
   shortCode,
 } from '../lib/studio-display';
 import { CreativeAudioTuner } from './CreativeAudioTuner';
+import { PaginationBar, paginateSlice } from './PaginationBar';
 import { SimulationPlayer } from './SimulationPlayer';
 
 interface StudioViewProps {
@@ -139,6 +140,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const batchSectionRef = useRef<HTMLDivElement | null>(null);
   const compSectionRef = useRef<HTMLDivElement | null>(null);
 
+  const [studioTab, setStudioTab] = useState<'queue' | 'compilations'>('queue');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'unrendered' | 'ready'>('all');
+  const [queuePage, setQueuePage] = useState(1);
+  const [modeBPage, setModeBPage] = useState(1);
+  const [compListPage, setCompListPage] = useState(1);
+  const QUEUE_PAGE_SIZE = 8;
+  const MODE_B_PAGE_SIZE = 8;
+  const COMP_PAGE_SIZE = 5;
+
   const [tunerOpen, setTunerOpen] = useState(true);
   const [draftWbMeta, setDraftWbMeta] = useState<WorkbenchRecipeMeta | null>(null);
   const [draftWbTitle, setDraftWbTitle] = useState('');
@@ -163,6 +173,31 @@ export const StudioView: React.FC<StudioViewProps> = ({
     });
   }, [state.renders, state.specs]);
 
+  const filteredRenders = useMemo(() => {
+    if (queueFilter === 'unrendered') {
+      return state.renders.filter((r) => Boolean(r.workbench_meta && !r.media_ready));
+    }
+    if (queueFilter === 'ready') {
+      return state.renders.filter((r) => !r.workbench_meta || r.media_ready);
+    }
+    return state.renders;
+  }, [state.renders, queueFilter]);
+
+  const pagedRenders = useMemo(
+    () => paginateSlice(filteredRenders, queuePage, QUEUE_PAGE_SIZE),
+    [filteredRenders, queuePage]
+  );
+
+  const pagedModeBRenders = useMemo(
+    () => paginateSlice(state.renders, modeBPage, MODE_B_PAGE_SIZE),
+    [state.renders, modeBPage]
+  );
+
+  const pagedCompilations = useMemo(
+    () => paginateSlice(state.compilations, compListPage, COMP_PAGE_SIZE),
+    [state.compilations, compListPage]
+  );
+
   const nativeCompBatch = useMemo(() => {
     const excludeBaseIds = new Set<string>();
     if (nativeExcludeOffset > 0) {
@@ -177,29 +212,40 @@ export const StudioView: React.FC<StudioViewProps> = ({
   useEffect(() => {
     if (!initialIntent) return;
     if (initialIntent === 'batch_render') {
+      setStudioTab('queue');
+      setQueueFilter('all');
       if (unrenderedWbRenders[0]) {
         setSelectedRenderId(unrenderedWbRenders[0].id);
+        const idx = state.renders.findIndex((r) => r.id === unrenderedWbRenders[0].id);
+        if (idx >= 0) setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
       }
-      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       onIntentConsumed?.();
     } else if (initialIntent === 'native_16x9_comp') {
-      compSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setStudioTab('compilations');
+      setTimeout(() => compSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       onIntentConsumed?.();
     } else if (initialIntent.startsWith('render:')) {
       const targetRenderId = initialIntent.slice(7);
-      const match = state.renders.find((r) => r.id === targetRenderId);
-      if (match) {
-        setSelectedRenderId(match.id);
+      const idx = state.renders.findIndex((r) => r.id === targetRenderId);
+      setStudioTab('queue');
+      setQueueFilter('all');
+      if (idx >= 0) {
+        setSelectedRenderId(state.renders[idx].id);
+        setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
       }
-      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       onIntentConsumed?.();
     } else if (initialIntent.startsWith('spec:')) {
       const targetSpecId = initialIntent.slice(5);
-      const match = state.renders.find((r) => r.spec_id === targetSpecId);
-      if (match) {
-        setSelectedRenderId(match.id);
+      const idx = state.renders.findIndex((r) => r.spec_id === targetSpecId);
+      setStudioTab('queue');
+      setQueueFilter('all');
+      if (idx >= 0) {
+        setSelectedRenderId(state.renders[idx].id);
+        setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
       }
-      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       onIntentConsumed?.();
     }
   }, [initialIntent, onIntentConsumed, unrenderedWbRenders, state.renders]);
@@ -677,21 +723,41 @@ export const StudioView: React.FC<StudioViewProps> = ({
   };
 
   const handlePublishCompilationYoutube = async (compId: string) => {
-    setPublishingCompId(compId);
-    setCompMsg(null);
-    try {
-      const res = await fetch(`/api/compilations/${compId}/publish-youtube`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'publish_now' }),
+    const existing = state.compilations.find((c) => c.id === compId);
+    if (existing?.yt_video_id) {
+      setCompMsg({
+        ok: true,
+        text: `该合集已上传至 YouTube (ID: ${existing.yt_video_id})，已自动锁定防重，不会重复上传。`,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setCompMsg({ ok: false, text: data.error ?? '上传 YouTube 失败' });
+      return;
+    }
+    setPublishingCompId(compId);
+    setCompMsg({ ok: true, text: '正在启动后台上传合集至 YouTube，请勿重复点击…' });
+    try {
+      const parsed = await postUploadWithPolling<{
+        compilation?: { yt_video_id?: string; privacy?: string };
+        quotaCharged?: number;
+        alreadyExisted?: boolean;
+      }>(
+        `/api/compilations/${compId}/publish-youtube`,
+        { action: 'publish_now' },
+        {
+          targetKey: `comp:${compId}`,
+          fallbackError: '上传 YouTube 失败',
+          onProgress: (prog) => {
+            const sec = Math.floor(prog.elapsed_ms / 1000);
+            setCompMsg({ ok: true, text: `${prog.phase}（已耗时 ${sec}s）` });
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setCompMsg({ ok: false, text: parsed.data.error ?? '上传 YouTube 失败' });
       } else {
         setCompMsg({
           ok: true,
-          text: `合集已上传至 YouTube (ID: ${data.compilation.yt_video_id} · 状态 ${data.compilation.privacy})，消耗配额 ${data.quotaCharged} 单位。`,
+          text: parsed.data.alreadyExisted
+            ? `防重拦截：该合集已存在于 YouTube (ID: ${parsed.data.compilation?.yt_video_id})，未重复上传与扣费。`
+            : `合集已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位。`,
         });
         await onRefresh();
       }
@@ -713,13 +779,42 @@ export const StudioView: React.FC<StudioViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Studio Sub-tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap max-w-full items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setStudioTab('queue')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              studioTab === 'queue' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            确定性渲染与音画调校 ({state.renders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStudioTab('compilations')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              studioTab === 'compilations' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            16:9 长视频合集工坊 ({state.compilations.length})
+          </button>
+        </div>
+
+        <div className="font-mono text-xs text-slate-500 tabular-nums">
+          待出片 {unrenderedWbRenders.length} 条 · 已合成合集 {state.compilations.length} 条
+        </div>
+      </div>
+
+      {studioTab === 'queue' && (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Render Queue */}
         <div ref={batchSectionRef} className="space-y-4 lg:col-span-5">
           <div className="rounded-lg border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">确定性渲染队列 ({state.renders.length})</h2>
+              <h2 className="text-sm font-semibold text-slate-900">确定性渲染队列 ({filteredRenders.length})</h2>
               {unrenderedWbRenders.length > 0 && (
                 batchRendering ? (
                   <button
@@ -727,7 +822,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     onClick={() => {
                       batchCancelRef.current.cancelled = true;
                     }}
-                    className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                    className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
                   >
                     取消批量渲染
                   </button>
@@ -737,7 +832,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     data-testid="batch-render-unrendered-btn"
                     disabled={busy || nativeRendering}
                     onClick={() => void handleBatchRenderUnrendered()}
-                    className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Play className="h-3 w-3" />
                     一键渲染待出片成片 ({unrenderedWbRenders.length}条)
@@ -745,7 +840,28 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 )
               )}
             </div>
-            <p className="mt-1 text-xs text-slate-500">
+            <div className="mt-2.5 flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+              {[
+                { id: 'all', label: `全部 (${state.renders.length})` },
+                { id: 'unrendered', label: `待渲染 (${unrenderedWbRenders.length})` },
+                { id: 'ready', label: `成片已存 (${state.renders.length - unrenderedWbRenders.length})` },
+              ].map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => {
+                    setQueueFilter(flt.id as typeof queueFilter);
+                    setQueuePage(1);
+                  }}
+                  className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    queueFilter === flt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
               相同 Spec + 种子 + 模板版本输出完全一致的仿真哈希与音画事件；右侧支持随时微调节奏/曲目/音色。
             </p>
             {batchProgress && (
@@ -771,7 +887,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </div>
             )}
             <div className="mt-3 divide-y divide-slate-100">
-              {state.renders.map((rnd) => {
+              {pagedRenders.items.map((rnd) => {
                 const spec = state.specs.find((s) => s.id === rnd.spec_id);
                 const isSelected = selectedRender?.id === rnd.id;
                 const stage = spec ? describeSpecPublishStage(spec, state.videos, state.remote_videos) : null;
@@ -873,12 +989,21 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   </div>
                 );
               })}
-              {state.renders.length === 0 && (
+              {filteredRenders.length === 0 && (
                 <div className="py-8 text-center text-xs text-slate-500">
-                  暂无渲染记录，请先在创意库选择一条 Spec 点击「渲染」。
+                  {state.renders.length === 0
+                    ? '暂无渲染记录，请先在创意库选择一条 Spec 点击「渲染」。'
+                    : '当前筛选下无渲染记录，可切换到「全部」查看。'}
                 </div>
               )}
             </div>
+            <PaginationBar
+              page={pagedRenders.page}
+              pageSize={QUEUE_PAGE_SIZE}
+              totalItems={pagedRenders.totalItems}
+              onPageChange={setQueuePage}
+              compact
+            />
           </div>
 
           {/* QA & Novelty Diagnostics */}
@@ -1165,8 +1290,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Phase 4 Long-Form YPP Compilation Builder (Mode A: Native 16:9 + Mode B: Existing Renders) */}
+      {studioTab === 'compilations' && (
       <div ref={compSectionRef} className="rounded-lg border border-slate-200 bg-white p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1318,7 +1445,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
               模式 B · 从已有成片拼接 ({compRenderIds.length} 已选)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {state.renders.map((rnd) => {
+              {pagedModeBRenders.items.map((rnd) => {
                 const sp = state.specs.find((s) => s.id === rnd.spec_id);
                 const checked = compRenderIds.includes(rnd.id);
                 const needsWbRender = Boolean(rnd.workbench_meta && !rnd.media_ready);
@@ -1344,6 +1471,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 );
               })}
             </div>
+            <PaginationBar
+              page={pagedModeBRenders.page}
+              pageSize={MODE_B_PAGE_SIZE}
+              totalItems={pagedModeBRenders.totalItems}
+              onPageChange={setModeBPage}
+              compact
+            />
           </div>
 
           <div className="lg:col-span-5 flex flex-col justify-between gap-3">
@@ -1399,79 +1533,96 @@ export const StudioView: React.FC<StudioViewProps> = ({
         )}
 
         {state.compilations.length > 0 && (
-          <div className="divide-y divide-slate-100 border-t border-slate-200 pt-3">
-            {state.compilations.slice(0, 6).map((cmp) => (
-              <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      title={cmp.id}
-                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
-                    >
-                      {shortCode('合集', cmp.id)}
-                    </span>
-                    <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800">
-                      {cmp.aspect ?? '16:9'}
-                    </span>
-                    <span className="font-medium text-slate-900">
-                      {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
-                    </span>
-                    {cmp.yt_video_id && (
-                      <a
-                        href={`https://studio.youtube.com/video/${cmp.yt_video_id}/edit`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 hover:underline"
+          <div className="border-t border-slate-200 pt-3 space-y-2">
+            <div className="divide-y divide-slate-100">
+              {pagedCompilations.items.map((cmp) => {
+                const isCompLocked = Boolean(cmp.yt_video_id);
+                const isCompPublishing = publishingCompId === cmp.id;
+                return (
+                <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        title={cmp.id}
+                        className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
                       >
-                        YT 已传 ({cmp.privacy ?? 'public'}) · {cmp.yt_video_id}
-                      </a>
-                    )}
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {formatUtc8DateTime(cmp.created_at)}
-                    </span>
+                        {shortCode('合集', cmp.id)}
+                      </span>
+                      <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800">
+                        {cmp.aspect ?? '16:9'}
+                      </span>
+                      <span className="font-medium text-slate-900">
+                        {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
+                      </span>
+                      {cmp.yt_video_id && (
+                        <a
+                          href={`https://studio.youtube.com/video/${cmp.yt_video_id}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 hover:underline"
+                        >
+                          YT 已传 ({cmp.privacy ?? 'public'}) · {cmp.yt_video_id}
+                        </a>
+                      )}
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {formatUtc8DateTime(cmp.created_at)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
+                      {cmp.chapters.map((c) => `${c.timecode} ${c.title}`).join(' | ')}
+                    </div>
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
-                    {cmp.chapters.map((c) => `${c.timecode} ${c.title}`).join(' | ')}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleCopyChapters(cmp.id, cmp.description_text)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                  >
-                    <Copy className="h-3 w-3" />
-                    {copiedCompId === cmp.id ? '已复制章节' : '复制章节描述'}
-                  </button>
-                  <a
-                    href={`/api/compilations/${cmp.id}/mp4`}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    下载合集 MP4
-                  </a>
-                  {!cmp.yt_video_id && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      disabled={publishingCompId === cmp.id || !state.channel.oauth_connected}
-                      onClick={() => void handlePublishCompilationYoutube(cmp.id)}
-                      title={
-                        state.channel.oauth_connected
-                          ? '直接将 16:9 长视频合集上传至当前授权频道（含完整章节时间戳）'
-                          : '请先在「频道与设置」完成 YouTube OAuth 授权'
-                      }
-                      className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                      onClick={() => handleCopyChapters(cmp.id, cmp.description_text)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
-                      <UploadCloud className="h-3.5 w-3.5" />
-                      {publishingCompId === cmp.id ? '上传 YT 中…' : '上传至 YouTube'}
+                      <Copy className="h-3 w-3" />
+                      {copiedCompId === cmp.id ? '已复制章节' : '复制章节描述'}
                     </button>
-                  )}
+                    <a
+                      href={`/api/compilations/${cmp.id}/mp4`}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      下载合集 MP4
+                    </a>
+                    {isCompLocked ? (
+                      <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 whitespace-nowrap">
+                        已传 YT · 防重锁定
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={publishingCompId !== null || !state.channel.oauth_connected}
+                        onClick={() => void handlePublishCompilationYoutube(cmp.id)}
+                        title={
+                          state.channel.oauth_connected
+                            ? '后台异步上传 16:9 长视频合集至当前授权频道（自动防止重复上传）'
+                            : '请先在「频道与设置」完成 YouTube OAuth 授权'
+                        }
+                        className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <UploadCloud className="h-3.5 w-3.5" />
+                        {isCompPublishing ? '后台上传中…' : '上传至 YouTube'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+                );
+              })}
+            </div>
+            <PaginationBar
+              page={pagedCompilations.page}
+              pageSize={COMP_PAGE_SIZE}
+              totalItems={pagedCompilations.totalItems}
+              onPageChange={setCompListPage}
+            />
           </div>
         )}
       </div>
+      )}
 
       {deleteConfirm && (
         <div

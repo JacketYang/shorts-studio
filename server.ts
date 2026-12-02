@@ -40,6 +40,11 @@ import {
 import { missingProviderKeyMessage, resolveServerAiKey } from './src/server/ai-protocols.ts';
 import { AiTaskRunner } from './src/server/ai-tasks.ts';
 import {
+  checkRealVideoAlreadyUploaded,
+  reconcileStaleUploadingVideos,
+  UploadTaskRunner,
+} from './src/server/upload-tasks.ts';
+import {
   cleanupStorageArtifacts,
   normalizeDbConfig,
   normalizeStorageConfig,
@@ -636,11 +641,37 @@ async function startServer() {
   // AI Producers (Full-Quality Background Task Queue + Synchronous Fallback)
   // ---------------------------------------------------------------------------
   const aiTasks = new AiTaskRunner();
+  const uploadTasks = new UploadTaskRunner();
+
+  // Reconcile any stale 'uploading' states left over from prior server restarts
+  {
+    const bootDb = loadDb();
+    if (reconcileStaleUploadingVideos(bootDb) > 0) {
+      saveDb(bootDb);
+    }
+  }
 
   app.get('/api/ai/tasks/:id', (req, res) => {
     const task = aiTasks.getTask(req.params.id);
     if (!task) {
       return res.status(404).json({ error: 'AI 任务不存在或已过期，请重新发起' });
+    }
+    res.json(task);
+  });
+
+  app.get('/api/upload/tasks/by-target/:targetKey', (req, res) => {
+    const active = uploadTasks.getActiveTaskForTarget(req.params.targetKey);
+    const task = active ?? uploadTasks.getLatestTaskForTarget(req.params.targetKey);
+    if (!task) {
+      return res.status(404).json({ error: '暂无对应上传任务' });
+    }
+    res.json(task);
+  });
+
+  app.get('/api/upload/tasks/:id', (req, res) => {
+    const task = uploadTasks.getTask(req.params.id);
+    if (!task) {
+      return res.status(404).json({ error: '上传任务不存在或已过期，请刷新确认发布状态' });
     }
     res.json(task);
   });
@@ -1920,9 +1951,14 @@ async function startServer() {
         return res.status(404).json({ error: '合集本地 MP4 文件不存在，请重新构建合集后上传。' });
       }
 
-      const { action = 'publish_now', publishAt } = (req.body ?? {}) as {
+      const {
+        action = 'publish_now',
+        publishAt,
+        async: useAsync = false,
+      } = (req.body ?? {}) as {
         action?: 'publish_now' | 'schedule_publish';
         publishAt?: string;
+        async?: boolean;
       };
 
       let uploadPublishMode: import('./src/server/youtube.ts').UploadPublishMode;
@@ -1937,75 +1973,117 @@ async function startServer() {
         uploadPublishMode = { kind: 'public_now' };
       }
 
-      const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
-      const datePt = getPacificDateString();
-      db.quota_ledger.push({
-        id: `ql-cmp-${Date.now().toString(36)}`,
-        project_ref: channel.gcp_project_ref,
-        channel_id: channel.id,
-        date_pt: datePt,
-        units: YOUTUBE_QUOTA_COSTS['videos.insert'],
-        op: 'videos.insert',
-        ref: comp.id,
-        created_at: new Date().toISOString(),
-      });
+      const targetKey = `comp:${comp.id}`;
+      const existingTask = uploadTasks.getActiveTaskForTarget(targetKey);
+      if (existingTask) {
+        if (useAsync) {
+          return res.status(202).json({
+            async: true,
+            reusedInFlight: true,
+            taskId: existingTask.id,
+            status: existingTask.status,
+            phase: existingTask.phase,
+          });
+        }
+        return res.status(409).json({
+          error: '该合集正在后台上传至 YouTube，请勿重复点击。',
+          taskId: existingTask.id,
+        });
+      }
 
-      const pseudoVideo: VideoRecord = {
-        id: comp.id,
-        channel_id: channel.id,
-        spec_id: comp.id,
-        render_id: comp.id,
-        yt_video_id: null,
-        idempotency_key: `comp-${comp.id}`,
-        state: 'uploading',
-        scheduled_at:
-          uploadPublishMode.kind === 'scheduled' ? uploadPublishMode.publishAt : new Date().toISOString(),
-        published_at: null,
-        privacy: 'private',
-        title: comp.title,
-        description: comp.description_text,
-        first_comment: '',
-        first_comment_posted: false,
-        quota_deferred: false,
+      const runCompilationUpload = async (setPhase: (phase: string) => void) => {
+        setPhase('正在校验 YouTube OAuth 访问令牌…');
+        const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc!);
+        const pseudoVideo: VideoRecord = {
+          id: comp.id,
+          channel_id: channel.id,
+          spec_id: comp.id,
+          render_id: comp.id,
+          yt_video_id: null,
+          idempotency_key: `comp-${comp.id}`,
+          state: 'uploading',
+          scheduled_at:
+            uploadPublishMode.kind === 'scheduled' ? uploadPublishMode.publishAt : new Date().toISOString(),
+          published_at: null,
+          privacy: 'private',
+          title: comp.title,
+          description: comp.description_text,
+          first_comment: '',
+          first_comment_posted: false,
+          quota_deferred: false,
+        };
+
+        setPhase('正在上传 16:9 合集长视频至 YouTube…');
+        const uploaded = await resumableUploadVideoToYoutube({
+          accessToken,
+          mp4Path,
+          video: pseudoVideo,
+          tags: ['physics simulation', 'pendulum wave', 'satisfying', 'ambient music', 'study music', 'compilation'],
+          categoryId: '24',
+          madeForKids: false,
+          containsSyntheticMedia: false,
+          defaultLanguage: 'en',
+          publishMode: uploadPublishMode,
+        });
+
+        const freshDb = loadDb();
+        const freshComp = freshDb.compilations.find((c) => c.id === comp.id);
+        if (!freshComp) throw new Error('合集记录已被删除');
+        freshComp.yt_video_id = uploaded.ytVideoId;
+        freshComp.privacy = uploaded.privacyStatus;
+        freshComp.published_at = uploaded.privacyStatus === 'public' ? new Date().toISOString() : null;
+
+        const datePt = getPacificDateString();
+        freshDb.quota_ledger.push({
+          id: `ql-cmp-${Date.now().toString(36)}`,
+          project_ref: channel.gcp_project_ref,
+          channel_id: channel.id,
+          date_pt: datePt,
+          units: YOUTUBE_QUOTA_COSTS['videos.insert'],
+          op: 'videos.insert',
+          ref: freshComp.id,
+          created_at: new Date().toISOString(),
+        });
+        freshDb.audit_log.unshift({
+          id: `aud-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          actor: 'youtube_api_v3',
+          action: 'resumable_upload_completed',
+          entity: uploaded.ytVideoId,
+          payload: {
+            compilation_id: freshComp.id,
+            aspect: freshComp.aspect ?? '16:9',
+            privacy: uploaded.privacyStatus,
+            publishAt: uploaded.publishAt,
+          },
+          at: new Date().toISOString(),
+        });
+        saveDb(freshDb);
+        return {
+          compilation: freshComp,
+          realUpload: true,
+          quotaCharged: YOUTUBE_QUOTA_COSTS['videos.insert'],
+          publishAt: uploaded.publishAt,
+        };
       };
 
-      const uploaded = await resumableUploadVideoToYoutube({
-        accessToken,
-        mp4Path,
-        video: pseudoVideo,
-        tags: ['physics simulation', 'pendulum wave', 'satisfying', 'ambient music', 'study music', 'compilation'],
-        categoryId: '24',
-        madeForKids: false,
-        containsSyntheticMedia: false,
-        defaultLanguage: 'en',
-        publishMode: uploadPublishMode,
-      });
+      if (useAsync) {
+        const { task } = uploadTasks.startOrReuseTask(
+          targetKey,
+          'compilation_publish',
+          '正在准备后台上传 16:9 合集…',
+          runCompilationUpload
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          phase: task.phase,
+        });
+      }
 
-      comp.yt_video_id = uploaded.ytVideoId;
-      comp.privacy = uploaded.privacyStatus;
-      comp.published_at = uploaded.privacyStatus === 'public' ? new Date().toISOString() : null;
-
-      db.audit_log.unshift({
-        id: `aud-${Date.now().toString(36)}`,
-        channel_id: channel.id,
-        actor: 'youtube_api_v3',
-        action: 'resumable_upload_completed',
-        entity: uploaded.ytVideoId,
-        payload: {
-          compilation_id: comp.id,
-          aspect: comp.aspect ?? '16:9',
-          privacy: uploaded.privacyStatus,
-          publishAt: uploaded.publishAt,
-        },
-        at: new Date().toISOString(),
-      });
-      saveDb(db);
-      res.json({
-        compilation: comp,
-        realUpload: true,
-        quotaCharged: YOUTUBE_QUOTA_COSTS['videos.insert'],
-        publishAt: uploaded.publishAt,
-      });
+      const result = await runCompilationUpload(() => {});
+      res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '合集上传 YouTube 失败' });
     }
@@ -2090,7 +2168,8 @@ async function startServer() {
         simulateNetworkDrop = false,
         manualYoutubeUrl,
         publishAt,
-      } = req.body ?? ({} as Record<string, unknown>);
+        async: useAsync = false,
+      } = (req.body ?? {}) as Record<string, unknown>;
       const video = db.videos.find((v) => v.id === req.params.id);
       if (!video) return res.status(404).json({ error: 'Video not found' });
       const channel = db.channels.find((c) => c.id === video.channel_id)!;
@@ -2121,9 +2200,6 @@ async function startServer() {
       //
       //   publish_now      → privacyStatus: public，立刻公开
       //   schedule_publish → privacyStatus: private + publishAt，到点 YouTube 自动转 public
-      //
-      // 官方约束：publishAt 只能在 privacyStatus=private 时设置，
-      // 所以这两条路径互斥，不能合并。
       // -----------------------------------------------------------------------
       let uploadPublishMode: import('./src/server/youtube.ts').UploadPublishMode | undefined;
       let targetPublishIso: string | null = null;
@@ -2139,7 +2215,6 @@ async function startServer() {
         if (Number.isNaN(when.getTime())) {
           return res.status(400).json({ error: `发布时间格式无效：${raw}` });
         }
-        // 留 1 分钟余量，避免请求发出时已变成"过去时间"
         if (when.getTime() < Date.now() + 60_000) {
           return res.status(400).json({
             error: '发布时间必须至少晚于当前时间 1 分钟（YouTube 的 publishAt 需要未来时间）',
@@ -2150,6 +2225,226 @@ async function startServer() {
         uploadPublishMode = { kind: 'scheduled', publishAt: targetPublishIso };
       } else if (action !== 'upload') {
         return res.status(400).json({ error: `未知的发布动作：${String(action)}` });
+      }
+
+      // Real YouTube Data API v3 upload path when OAuth connected & not testing simulated 90% drop
+      if (!simulateNetworkDrop && channel.oauth_connected && channel.oauth_refresh_token_enc && specRec) {
+        // 1. 严格幂等防重：只要已存在真实 yt_video_id（包含 semi_manual_pending / scheduled / published），直接拦截并返回！
+        const alreadyGuard = checkRealVideoAlreadyUploaded(video);
+        if (alreadyGuard) {
+          return res.json({
+            video,
+            alreadyExisted: true,
+            quotaCharged: 0,
+            note: alreadyGuard.note,
+          });
+        }
+
+        // 2. 单飞去重锁：同一视频正在后台上传时，复用同一个 taskId 或返回 409，绝不并发发起第二次上传！
+        const targetKey = `video:${video.id}`;
+        const existingTask = uploadTasks.getActiveTaskForTarget(targetKey);
+        if (existingTask) {
+          if (useAsync) {
+            return res.status(202).json({
+              async: true,
+              reusedInFlight: true,
+              taskId: existingTask.id,
+              status: existingTask.status,
+              phase: existingTask.phase,
+            });
+          }
+          return res.status(409).json({
+            error: '该视频正在后台上传至 YouTube，请等待完成，切勿重复点击。',
+            taskId: existingTask.id,
+          });
+        }
+
+        if (targetPublishIso && req.body?.forceSpacingOverride !== true) {
+          const spacing = checkPublishSpacing({
+            channelId: channel.id,
+            videos: db.videos,
+            remoteVideos: db.remote_videos,
+            targetTimeIso: targetPublishIso,
+            excludeVideoId: video.id,
+          });
+          if (!spacing.ok && spacing.conflict) {
+            const conflictTime = new Date(spacing.conflict.timeIso).toLocaleString('zh-CN', {
+              timeZone: 'Asia/Shanghai',
+              hour12: false,
+            });
+            return res.status(409).json({
+              error: `防内耗间隔护栏：同频道两条 Shorts 发布间隔需 ≥ ${spacing.minSpacingHours} 小时，距「${spacing.conflict.title}」(${conflictTime} UTC+8) 仅差 ${spacing.conflict.gapHours} 小时。请延后时间或在弹窗内勾选「忽略 8 小时间隔限制」。`,
+              spacingConflict: spacing.conflict,
+            });
+          }
+        }
+
+        // 在发起实际上传前先锁定本地状态为 uploading，避免并发双点或刷新漏判
+        video.state = 'uploading';
+        video.error_message = '正在后台准备成片并上传至 YouTube…';
+        saveDb(db);
+
+        const videoId = video.id;
+        const channelId = channel.id;
+        const renderId = video.render_id;
+        const refreshEnc = channel.oauth_refresh_token_enc;
+        const specSnapshot = structuredClone(specRec.spec);
+
+        const runRealVideoUpload = async (setPhase: (phase: string) => void) => {
+          try {
+            setPhase('正在校验 YouTube OAuth 访问令牌…');
+            const accessToken = await getValidAccessTokenForChannel(channelId, refreshEnc);
+            const prepDb = loadDb();
+            const renderRec = prepDb.renders.find((r) => r.id === renderId);
+
+            setPhase('正在准备 / 校验 1080p MP4 成片…');
+            const { mp4File } = await ensureRenderedMp4(
+              renderId,
+              specSnapshot,
+              prepDb.melodies,
+              { ...prepDb.storage_config, keep_local_cache_after_upload: true },
+              renderRec
+            );
+
+            const snapshotVideo = prepDb.videos.find((v) => v.id === videoId) ?? video;
+            setPhase('正在向 YouTube 上传视频分片…');
+            const uploaded = await resumableUploadVideoToYoutube({
+              accessToken,
+              mp4Path: mp4File,
+              video: snapshotVideo,
+              tags: specSnapshot.publish.tags,
+              categoryId: specSnapshot.publish.category_id ?? '24',
+              madeForKids: specSnapshot.publish.made_for_kids,
+              containsSyntheticMedia: specSnapshot.publish.contains_synthetic_media,
+              defaultLanguage: specSnapshot.publish.default_language,
+              publishMode: uploadPublishMode,
+            });
+
+            // 关键：YouTube 已创建视频并返还 ID，立刻读取最新 DB 写死 yt_video_id（避免首评失败或慢操作覆盖状态）
+            const freshDb = loadDb();
+            const freshVideo = freshDb.videos.find((v) => v.id === videoId);
+            const freshChannel = freshDb.channels.find((c) => c.id === channelId);
+            if (!freshVideo || !freshChannel) {
+              throw new Error('视频或频道记录已不存在');
+            }
+
+            const datePt = getPacificDateString();
+            freshDb.quota_ledger.push({
+              id: `ql-${Date.now().toString(36)}`,
+              project_ref: freshChannel.gcp_project_ref,
+              channel_id: freshChannel.id,
+              date_pt: datePt,
+              units: YOUTUBE_QUOTA_COSTS['videos.insert'],
+              op: 'videos.insert',
+              ref: freshVideo.idempotency_key,
+              created_at: new Date().toISOString(),
+            });
+
+            freshVideo.yt_video_id = uploaded.ytVideoId;
+            freshVideo.privacy = uploaded.privacyStatus;
+
+            if (uploaded.privacyStatus === 'public') {
+              freshVideo.state = 'published';
+              freshVideo.published_at = new Date().toISOString();
+              freshVideo.error_message = null;
+            } else if (uploaded.publishAt) {
+              freshVideo.state = 'scheduled';
+              freshVideo.privacy = 'private';
+              freshVideo.published_at = null;
+              freshVideo.error_message = `已上传为定时发布，YouTube 将于 ${uploaded.publishAt} 自动公开。`;
+            } else {
+              freshVideo.state = 'semi_manual_pending';
+              freshVideo.published_at = null;
+              freshVideo.error_message =
+                '已真实上传至 YouTube（私享待公开）。请点击「校验公开」确认视频可否公开。';
+            }
+
+            freshDb.audit_log.unshift({
+              id: `aud-${Date.now().toString(36)}`,
+              channel_id: freshChannel.id,
+              actor: 'youtube_api_v3',
+              action: 'resumable_upload_completed',
+              entity: uploaded.ytVideoId,
+              payload: { video_id: freshVideo.id, privacy: uploaded.privacyStatus },
+              at: new Date().toISOString(),
+            });
+            saveDb(freshDb);
+
+            if (freshVideo.state !== 'scheduled' && freshVideo.first_comment && !freshVideo.first_comment_posted) {
+              setPhase('正在发布置顶提问式首评…');
+              try {
+                await postFirstCommentOnYoutube({
+                  accessToken,
+                  ytChannelId: freshChannel.yt_channel_id,
+                  ytVideoId: uploaded.ytVideoId,
+                  text: freshVideo.first_comment,
+                });
+                const cmtDb = loadDb();
+                const cmtVideo = cmtDb.videos.find((v) => v.id === videoId);
+                if (cmtVideo) {
+                  cmtVideo.first_comment_posted = true;
+                  cmtDb.quota_ledger.push({
+                    id: `ql-fc-${Date.now().toString(36)}`,
+                    project_ref: freshChannel.gcp_project_ref,
+                    channel_id: freshChannel.id,
+                    date_pt: datePt,
+                    units: YOUTUBE_QUOTA_COSTS['commentThreads.insert'],
+                    op: 'commentThreads.insert',
+                    ref: uploaded.ytVideoId,
+                    created_at: new Date().toISOString(),
+                  });
+                  saveDb(cmtDb);
+                }
+              } catch {
+                // Non-fatal while YouTube processes the video
+              }
+            }
+
+            const finalDb = loadDb();
+            const finalVideo = finalDb.videos.find((v) => v.id === videoId) ?? freshVideo;
+            return {
+              video: finalVideo,
+              alreadyExisted: false,
+              quotaCharged: YOUTUBE_QUOTA_COSTS['videos.insert'],
+              realUpload: true,
+            };
+          } catch (err: unknown) {
+            const errDb = loadDb();
+            const errChannel = errDb.channels.find((c) => c.id === channelId);
+            const errVideo = errDb.videos.find((v) => v.id === videoId);
+            if (err instanceof YoutubeAuthError && err.code === 'invalid_grant' && errChannel) {
+              errChannel.status = 'reauth_required';
+            }
+            if (errVideo && !errVideo.yt_video_id) {
+              errVideo.state = 'failed';
+              errVideo.error_message = err instanceof Error ? err.message : '真实上传失败';
+            }
+            saveDb(errDb);
+            throw err;
+          }
+        };
+
+        if (useAsync) {
+          const { task } = uploadTasks.startOrReuseTask(
+            targetKey,
+            'video_publish',
+            '正在启动后台上传任务…',
+            runRealVideoUpload
+          );
+          return res.status(202).json({
+            async: true,
+            taskId: task.id,
+            status: task.status,
+            phase: task.phase,
+          });
+        }
+
+        try {
+          const result = await runRealVideoUpload(() => {});
+          return res.json(result);
+        } catch (err: unknown) {
+          return res.status(400).json({ error: err instanceof Error ? err.message : '真实上传失败' });
+        }
       }
 
       if (targetPublishIso && req.body?.forceSpacingOverride !== true) {
@@ -2169,129 +2464,6 @@ async function startServer() {
             error: `防内耗间隔护栏：同频道两条 Shorts 发布间隔需 ≥ ${spacing.minSpacingHours} 小时，距「${spacing.conflict.title}」(${conflictTime} UTC+8) 仅差 ${spacing.conflict.gapHours} 小时。请延后时间或在弹窗内勾选「忽略 8 小时间隔限制」。`,
             spacingConflict: spacing.conflict,
           });
-        }
-      }
-
-      // Real YouTube Data API v3 upload path when OAuth connected & not testing simulated 90% drop
-      if (!simulateNetworkDrop && channel.oauth_connected && channel.oauth_refresh_token_enc && specRec) {
-        // 已经有远端 ID 的（已发布或已交给 YouTube 定时）不要重复上传，
-        // 否则每点一次就烧掉 1600 units 配额。
-        if (video.yt_video_id && (video.state === 'published' || video.state === 'scheduled')) {
-          return res.json({
-            video,
-            alreadyExisted: true,
-            quotaCharged: 0,
-            note:
-              video.state === 'scheduled'
-                ? `该视频已交给 YouTube 定时发布（${video.scheduled_at}），无需重复上传`
-                : undefined,
-          });
-        }
-        try {
-          const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
-          const renderRec = db.renders.find((r) => r.id === video.render_id);
-          const { mp4File } = await ensureRenderedMp4(
-            video.render_id,
-            specRec.spec,
-            db.melodies,
-            { ...db.storage_config, keep_local_cache_after_upload: true },
-            renderRec
-          );
-          const datePt = getPacificDateString();
-          db.quota_ledger.push({
-            id: `ql-${Date.now().toString(36)}`,
-            project_ref: channel.gcp_project_ref,
-            channel_id: channel.id,
-            date_pt: datePt,
-            units: YOUTUBE_QUOTA_COSTS['videos.insert'],
-            op: 'videos.insert',
-            ref: video.idempotency_key,
-            created_at: new Date().toISOString(),
-          });
-
-          const uploaded = await resumableUploadVideoToYoutube({
-            accessToken,
-            mp4Path: mp4File,
-            video,
-            tags: specRec.spec.publish.tags,
-            categoryId: specRec.spec.publish.category_id ?? '24',
-            madeForKids: specRec.spec.publish.made_for_kids,
-            containsSyntheticMedia: specRec.spec.publish.contains_synthetic_media,
-            defaultLanguage: specRec.spec.publish.default_language,
-            publishMode: uploadPublishMode,
-          });
-
-          video.yt_video_id = uploaded.ytVideoId;
-          video.privacy = uploaded.privacyStatus;
-
-          // 真正的判据是 YouTube 返回的隐私状态，而不是本地的 api_audit_verified。
-          // 官方文档明确：未经审计的项目上传的视频不受 private 限制，
-          // 所以不能再用"能不能公开"来反推审计状态。
-          if (uploaded.privacyStatus === 'public') {
-            video.state = 'published';
-            video.published_at = new Date().toISOString();
-            video.error_message = null;
-          } else if (uploaded.publishAt) {
-            // 已交给 YouTube 定时，到点自动转公开
-            video.state = 'scheduled';
-            video.privacy = 'private';
-            video.published_at = null;
-            video.error_message = `已上传为定时发布，YouTube 将于 ${uploaded.publishAt} 自动公开。`;
-          } else {
-            video.state = 'semi_manual_pending';
-            video.published_at = null;
-            video.error_message =
-              '已真实上传至 YouTube（私享待公开）。请点击「验证公开权限」确认视频可否公开。';
-          }
-
-          // 定时发布的视频在到点前是私享，提前发首评会挂在一条看不见的视频下。
-          // 与 store.ts 的模拟路径保持一致：scheduled 不发首评。
-          if (video.state !== 'scheduled' && video.first_comment && !video.first_comment_posted) {
-            try {
-              await postFirstCommentOnYoutube({
-                accessToken,
-                ytChannelId: channel.yt_channel_id,
-                ytVideoId: uploaded.ytVideoId,
-                text: video.first_comment,
-              });
-              video.first_comment_posted = true;
-              db.quota_ledger.push({
-                id: `ql-fc-${Date.now().toString(36)}`,
-                project_ref: channel.gcp_project_ref,
-                channel_id: channel.id,
-                date_pt: datePt,
-                units: YOUTUBE_QUOTA_COSTS['commentThreads.insert'],
-                op: 'commentThreads.insert',
-                ref: uploaded.ytVideoId,
-                created_at: new Date().toISOString(),
-              });
-            } catch {
-              // Comment may fail if video is still processing; non-fatal
-            }
-          }
-
-          db.audit_log.unshift({
-            id: `aud-${Date.now().toString(36)}`,
-            channel_id: channel.id,
-            actor: 'youtube_api_v3',
-            action: 'resumable_upload_completed',
-            entity: uploaded.ytVideoId,
-            payload: { video_id: video.id, privacy: uploaded.privacyStatus },
-            at: new Date().toISOString(),
-          });
-          saveDb(db);
-          return res.json({
-            video,
-            alreadyExisted: false,
-            quotaCharged: YOUTUBE_QUOTA_COSTS['videos.insert'],
-            realUpload: true,
-          });
-        } catch (err: unknown) {
-          if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {
-            channel.status = 'reauth_required';
-            saveDb(db);
-          }
-          return res.status(400).json({ error: err instanceof Error ? err.message : '真实上传失败' });
         }
       }
 
