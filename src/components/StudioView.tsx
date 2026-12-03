@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
   Film,
   MonitorPlay,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
@@ -14,6 +17,8 @@ import {
   SlidersHorizontal,
   Trash2,
   UploadCloud,
+  Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react';
 import type { VideoSpec, WorkbenchRecipeMeta } from '../domain/types';
@@ -22,6 +27,7 @@ import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
 import { buildCatalog } from '../workbench/catalog/catalog';
 import { computeEngineBoostsFromRemote, pickCompilationRecipeBatch } from '../workbench/diversity';
 import { clampTempoScale } from '../workbench/engine/presets';
+import { drawStill, startPreview } from '../workbench/engine/preview';
 import { renderVideo } from '../workbench/engine/render';
 import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
@@ -130,11 +136,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   // Native 16:9 compilation state
   const [nativeCompCount, setNativeCompCount] = useState<6 | 8 | 10>(8);
-  const [nativeCompRes, setNativeCompRes] = useState<'720' | '1080'>('720');
+  const [nativeCompRes, setNativeCompRes] = useState<'720' | '1080'>('1080');
   const [nativeCompTitle, setNativeCompTitle] = useState(
     'Satisfying Physics & Pendulum Music Compilation (16:9 No-Ads Loop)'
   );
   const [nativeExcludeOffset, setNativeExcludeOffset] = useState(0);
+  const [previewChIdx, setPreviewChIdx] = useState(0);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewSound, setPreviewSound] = useState(true);
+  const [previewTime, setPreviewTime] = useState(7.5);
+  const nativePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [nativeRendering, setNativeRendering] = useState(false);
   const [nativeProgress, setNativeProgress] = useState<{
     idx: number;
@@ -351,6 +362,49 @@ export const StudioView: React.FC<StudioViewProps> = ({
       analyticsBoost,
     });
   }, [catalogRecipes, nativeCompCount, nativeExcludeOffset, analyticsBoost]);
+
+  const activePreviewIdx = Math.min(previewChIdx, Math.max(0, nativeCompBatch.picks.length - 1));
+  const activePreviewChapter = nativeCompBatch.picks[activePreviewIdx] ?? null;
+
+  useEffect(() => {
+    setPreviewPlaying(false);
+  }, [activePreviewIdx, nativeExcludeOffset, nativeCompCount]);
+
+  const activePreviewBuilt = useMemo(() => {
+    if (!activePreviewChapter) return null;
+    try {
+      const scene = buildScene(activePreviewChapter.spec, LANDSCAPE_LAYOUT);
+      const theme = themeOf(activePreviewChapter.spec);
+      return { scene, theme, ch: activePreviewChapter };
+    } catch {
+      return null;
+    }
+  }, [activePreviewChapter]);
+
+  useEffect(() => {
+    if (studioTab !== 'compilations') return;
+    const canvas = nativePreviewCanvasRef.current;
+    if (!canvas || !activePreviewBuilt) return;
+    const { scene, theme, ch } = activePreviewBuilt;
+    const badge = {
+      index: activePreviewIdx + 1,
+      total: nativeCompBatch.picks.length,
+    };
+    if (previewPlaying) {
+      const handle = startPreview(canvas, scene, theme, ch.spec.hook, previewSound, LANDSCAPE_LAYOUT, badge);
+      return () => handle.stop();
+    }
+    const t = Math.min(previewTime, Math.max(0.1, scene.duration - 0.2));
+    drawStill(canvas, scene, theme, ch.spec.hook, t, LANDSCAPE_LAYOUT, badge);
+  }, [
+    studioTab,
+    activePreviewBuilt,
+    activePreviewIdx,
+    nativeCompBatch.picks.length,
+    previewPlaying,
+    previewSound,
+    previewTime,
+  ]);
 
   useEffect(() => {
     if (!initialIntent) return;
@@ -822,6 +876,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
           height,
           fps: 30,
           bitrate,
+          chapter: { index: i + 1, total: picks.length },
           token: nativeCancelRef.current,
           onProgress: (p, stage) => {
             setNativeProgress({ idx: i + 1, total: picks.length, title: ch.spec.title, stage, p });
@@ -1543,7 +1598,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 模式 A · 推荐
               </span>
               <span className="text-xs font-semibold text-slate-900">
-                原生 16:9 横版章节合集一键合成（自动屏蔽 sorting/plinko/galton/sieve/race）
+                原生 16:9 横屏双栏/全景工坊合成（全 22 引擎原生重构 + 0.6s 平滑叠化转场）
               </span>
             </div>
             <span className="font-mono text-xs text-slate-600 tabular-nums">
@@ -1582,15 +1637,106 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 onChange={(e) => setNativeCompRes(e.target.value as '720' | '1080')}
                 className="mt-1 w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
               >
+                <option value="1080">1920×1080 (1080p 旗舰全高清)</option>
                 <option value="720">1280×720 (720p 快速合成)</option>
-                <option value="1080">1920×1080 (1080p 旗舰)</option>
               </select>
             </label>
           </div>
 
+          {/* Interactive 16:9 Chapter Preview Monitor */}
+          {activePreviewBuilt && (
+            <div
+              data-testid="native-16x9-preview-monitor"
+              className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-2">
+                  <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shrink-0">
+                    16:9 实时预览
+                  </span>
+                  <span className="truncate text-xs font-semibold text-slate-900">
+                    #{activePreviewIdx + 1} · {activePreviewBuilt.ch.spec.title}
+                  </span>
+                  <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
+                    ({activePreviewBuilt.ch.spec.engine} · {activePreviewBuilt.theme.labelZh})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="上一章"
+                    onClick={() =>
+                      setPreviewChIdx((idx) => (idx - 1 + nativeCompBatch.picks.length) % nativeCompBatch.picks.length)
+                    }
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="native-16x9-preview-play-btn"
+                    onClick={() => setPreviewPlaying((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                  >
+                    {previewPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    {previewPlaying ? '暂停' : '试播章节'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={previewSound ? '静音' : '开启声音'}
+                    onClick={() => setPreviewSound((s) => !s)}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                  >
+                    {previewSound ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="下一章"
+                    onClick={() => setPreviewChIdx((idx) => (idx + 1) % nativeCompBatch.picks.length)}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-950">
+                <canvas
+                  ref={nativePreviewCanvasRef}
+                  data-testid="native-16x9-preview-canvas"
+                  width={960}
+                  height={540}
+                  className="aspect-video w-full block"
+                />
+              </div>
+
+              <div className="flex items-center gap-3 text-[11px] text-slate-600">
+                <span className="font-mono tabular-nums shrink-0">
+                  {previewPlaying
+                    ? '实时播放中'
+                    : `${Math.min(previewTime, activePreviewBuilt.scene.duration).toFixed(1)}s / ${activePreviewBuilt.scene.duration.toFixed(1)}s`}
+                </span>
+                <input
+                  type="range"
+                  aria-label="拖动章节预览进度"
+                  min={0.1}
+                  max={Math.max(1, Number((activePreviewBuilt.scene.duration - 0.1).toFixed(1)))}
+                  step={0.1}
+                  value={Math.min(previewTime, activePreviewBuilt.scene.duration - 0.1)}
+                  onChange={(e) => {
+                    setPreviewPlaying(false);
+                    setPreviewTime(Number(e.target.value));
+                  }}
+                  className="h-1.5 flex-1 accent-slate-900 cursor-pointer"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
             {nativeCompBatch.picks.map((ch, idx) => {
               const chState = nativeRendering ? nativeChapterStates[idx] : undefined;
+              const isSelectedPreview = idx === activePreviewIdx;
               const statusLabel =
                 chState?.status === 'done'
                   ? '已完成'
@@ -1612,9 +1758,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       ? 'border-rose-200 bg-rose-50 text-rose-700'
                       : 'border-slate-200 bg-slate-50 text-slate-500';
               return (
-                <div
+                <button
+                  type="button"
                   key={ch.recipeId}
-                  className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                  onClick={() => setPreviewChIdx(idx)}
+                  className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                    isSelectedPreview
+                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="font-mono text-[10px] text-slate-500">
@@ -1629,7 +1781,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       {statusLabel}
                     </span>
                   )}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -1760,7 +1912,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   onChange={(e) => setCompAspect(e.target.value as '16:9' | '9:16')}
                   className="mt-1 w-full rounded border border-slate-200 px-3 py-1.5 text-xs"
                 >
-                  <option value="16:9">16:9 横版长片（自动居中补边，满足 Gate A）</option>
+                  <option value="16:9">16:9 横版长片（模糊背景居中自适应 + 叠化转场，满足 Gate A）</option>
                   <option value="9:16">9:16 竖屏合集</option>
                 </select>
               </div>

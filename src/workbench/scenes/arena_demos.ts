@@ -1,6 +1,6 @@
 import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
-import { TAU, clamp, hsl, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
+import { TAU, clamp, drawHudCard, hsl, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
 import { ALGOS, runAlgo } from './sorting.ts';
 
 /* ==========================================================================
@@ -357,7 +357,7 @@ export const buildCanon: Builder = (c, p) => {
     if (isLand) {
       return {
         x: 240 + frac * 1440,
-        y: 710 - frac * 310,
+        y: 725 - frac * 270,
       };
     }
     return {
@@ -366,7 +366,7 @@ export const buildCanon: Builder = (c, p) => {
     };
   });
   const keyW = isLand ? 118 : 84;
-  const keyH = isLand ? 140 : 120;
+  const keyH = isLand ? 136 : 120;
 
   return {
     duration: dur,
@@ -469,11 +469,11 @@ export const buildCanon: Builder = (c, p) => {
         t >= 0.08 + (startAtBeat + v * delayBeats) * beatSec ? v + 1 : 0
       ).filter(Boolean).length;
 
-      const bannerY = isLand ? 205 : 405;
+      const bannerY = isLand ? 185 : 405;
       if (t >= endT - 0.2) {
         const a = clamp((t - (endT - 0.2)) / 0.5, 0, 1);
-        text(ctx, `That's a canon.`, layout.w / 2, bannerY, isLand ? 54 : 62, theme.successInk, { alpha: a });
-        text(ctx, `1 melody · ${voicesCount} voices · zero extra notes`, layout.w / 2, bannerY + 62, 32, theme.ink, { alpha: a, weight: 600 });
+        text(ctx, `That's a canon.`, layout.w / 2, bannerY, isLand ? 50 : 62, theme.successInk, { alpha: a });
+        text(ctx, `1 melody · ${voicesCount} voices · zero extra notes`, layout.w / 2, bannerY + 54, 30, theme.ink, { alpha: a, weight: 600 });
       } else if (entryBanner) {
         text(ctx, entryBanner, layout.w / 2, bannerY, isLand ? 42 : 46, theme.accentInk, { weight: 800 });
       } else {
@@ -756,9 +756,9 @@ export const buildRps: Builder = (c, p) => {
     }
   }
 
-  const arenaSize = isLand ? 720 : 900;
-  const arenaX = isLand ? 600 : 90;
-  const arenaY = isLand ? 210 : 480;
+  const arenaSize = isLand ? 684 : 900;
+  const arenaX = isLand ? 618 : 90;
+  const arenaY = isLand ? 192 : 480;
   const tokenR = (3.2 / 100) * arenaSize * 0.9;
   const fColors = [
     theme.accent[0] ?? FACTIONS[0].color,
@@ -778,7 +778,7 @@ export const buildRps: Builder = (c, p) => {
       // Stacked faction bar
       const barW = arenaSize;
       const barX = arenaX;
-      const barY = isLand ? 162 : 395;
+      const barY = isLand ? 148 : 395;
       const barH = 26;
       ctx.save();
       rrect(ctx, barX, barY, barW, barH, 13);
@@ -792,18 +792,41 @@ export const buildRps: Builder = (c, p) => {
       }
       ctx.restore();
 
-      // Faction live counts
-      FACTIONS.forEach((fac, fi) => {
-        const tx = isLand
-          ? fi === 0
-            ? 300
-            : fi === 1
-              ? 1620
-              : 300
-          : barX + (barW / 6) * (fi * 2 + 1);
-        const ty = isLand ? (fi < 2 ? 420 : 620) : 445;
-        text(ctx, `${fac.label}: ${cnt[fi]}`, tx, ty, isLand ? 34 : 30, fColors[fi], { weight: 800 });
-      });
+      if (isLand) {
+        // Left & Right widescreen faction HUD cards
+        drawHudCard(ctx, theme, 90, 220, 460, 620, 'FACTION STANDINGS');
+        FACTIONS.forEach((fac, fi) => {
+          const fy = 335 + fi * 165;
+          const pct = cnt[fi] / total;
+          ctx.fillStyle = fColors[fi];
+          ctx.beginPath();
+          ctx.arc(136, fy, 16, 0, TAU);
+          ctx.fill();
+          text(ctx, fac.label, 168, fy, 30, theme.ink, { align: 'left', weight: 800 });
+          text(ctx, `${cnt[fi]}`, 510, fy, 42, fColors[fi], { align: 'right', weight: 800 });
+          ctx.fillStyle = theme.muted;
+          rrect(ctx, 130, fy + 34, 380, 18, 9);
+          ctx.fill();
+          if (cnt[fi] > 0) {
+            ctx.fillStyle = fColors[fi];
+            rrect(ctx, 130, fy + 34, Math.max(14, 380 * pct), 18, 9);
+            ctx.fill();
+          }
+        });
+
+        drawHudCard(ctx, theme, 1370, 220, 460, 620, 'ARENA RULES');
+        text(ctx, 'ROCK beats SCISSORS', 1600, 345, 28, fColors[0], { weight: 800 });
+        text(ctx, 'SCISSORS beats PAPER', 1600, 420, 28, fColors[2], { weight: 800 });
+        text(ctx, 'PAPER beats ROCK', 1600, 495, 28, fColors[1], { weight: 800 });
+        text(ctx, `TOTAL AGENTS`, 1600, 610, 22, theme.subInk, { weight: 700 });
+        text(ctx, `${total}`, 1600, 675, 58, theme.ink, { weight: 800 });
+        text(ctx, `${perFaction} per faction`, 1600, 745, 24, theme.subInk, { weight: 600 });
+      } else {
+        FACTIONS.forEach((fac, fi) => {
+          const tx = barX + (barW / 6) * (fi * 2 + 1);
+          text(ctx, `${fac.label}: ${cnt[fi]}`, tx, 445, 30, fColors[fi], { weight: 800 });
+        });
+      }
 
       // Arena Frame
       ctx.save();
@@ -822,15 +845,15 @@ export const buildRps: Builder = (c, p) => {
         drawRpsToken(ctx, px, py, tokenR, k, fColors[k], theme.isLight);
       }
 
-      const bottomY = isLand ? 975 : 1525;
+      const bottomY = isLand ? 926 : 1525;
       if (t >= best.winT) {
         const alpha = clamp((t - best.winT) / 0.35, 0, 1);
         const winFac = FACTIONS[best.winner];
-        text(ctx, `${winFac.label} CONQUERS ALL ${total}!`, layout.w / 2, bottomY, isLand ? 44 : 56, fColors[best.winner], { alpha });
-        text(ctx, `Pick your winner before replay`, layout.w / 2, bottomY + 64, 32, theme.subInk, { alpha, weight: 600 });
+        text(ctx, `${winFac.label} CONQUERS ALL ${total}!`, layout.w / 2, bottomY, isLand ? 42 : 56, fColors[best.winner], { alpha });
+        text(ctx, `Pick your winner before replay`, layout.w / 2, bottomY + (isLand ? 48 : 64), isLand ? 26 : 32, theme.subInk, { alpha, weight: 600 });
       } else {
-        text(ctx, `R > S · S > P · P > R`, layout.w / 2, bottomY, isLand ? 34 : 42, theme.ink, { weight: 700 });
-        text(ctx, `${total} bouncing agents · who survives?`, layout.w / 2, bottomY + 58, 30, theme.subInk, { weight: 600 });
+        text(ctx, `R > S · S > P · P > R`, layout.w / 2, bottomY, isLand ? 32 : 42, theme.ink, { weight: 700 });
+        text(ctx, `${total} bouncing agents · who survives?`, layout.w / 2, bottomY + (isLand ? 46 : 58), isLand ? 26 : 30, theme.subInk, { weight: 600 });
       }
     },
   };

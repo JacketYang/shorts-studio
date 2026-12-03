@@ -1,7 +1,8 @@
 import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { planNotes } from '../engine/music.ts';
 import type { Plan } from '../engine/music.ts';
-import { TAU, ball, clamp, easeOut, halo, hash, hsl, lastLE, lerp, pal, rrect, text } from '../engine/util.ts';
+import { TAU, ball, clamp, drawHudCard, easeOut, halo, hash, hsl, lastLE, lerp, pal, rrect, text } from '../engine/util.ts';
 
 function ranks(plan: Plan) {
   const fs = [...new Set(plan.notes.map((n) => Math.round(n.f * 100)))].sort((a, b) => a - b);
@@ -17,26 +18,54 @@ function noteColor(theme: Theme, i: number, total: number, glow = 0): string {
   return hsl(hue, theme.isLight ? 74 : 82, theme.isLight ? 44 + glow * 12 : 48 + glow * 22);
 }
 
-function labels(ctx: Ctx, plan: Plan, name: string, t: number, tt: number[], theme: Theme) {
-  text(ctx, '♪ ' + name, 540, 1650, 50, theme.ink, { alpha: 0.88, weight: 700 });
+function labels(
+  ctx: Ctx,
+  plan: Plan,
+  name: string,
+  t: number,
+  tt: number[],
+  theme: Theme,
+  isLand = false
+) {
   const k = Math.max(0, lastLE(tt, t));
-  if (plan.rounds > 1 && plan.notes[plan.notes.length - 1].speed !== 1) {
-    const nn = plan.notes[k];
-    text(ctx, `ROUND ${nn.round + 1}/${plan.rounds}  ·  ${nn.speed.toFixed(1)}× SPEED`, 540, 1575, 42, theme.accentInk);
-  } else if (plan.notes.length > 0) {
-    const hitCount = tt[0] <= t ? k + 1 : 0;
-    text(ctx, `${hitCount} / ${plan.notes.length} NOTES`, 540, 1575, 38, theme.accentInk, { alpha: 0.9 });
+  const hitCount = tt.length > 0 && tt[0] <= t ? k + 1 : 0;
+  const speedText =
+    plan.rounds > 1 && plan.notes[plan.notes.length - 1].speed !== 1
+      ? `ROUND ${plan.notes[k].round + 1}/${plan.rounds} · ${plan.notes[k].speed.toFixed(1)}× SPEED`
+      : `${hitCount} / ${plan.notes.length} NOTES`;
+
+  if (isLand) {
+    drawHudCard(ctx, theme, 120, 916, 1680, 96);
+    text(ctx, '♪ ' + name, 160, 964, 34, theme.ink, { align: 'left', alpha: 0.92, weight: 800 });
+    text(ctx, speedText, 1760, 964, 32, theme.accentInk, { align: 'right', weight: 800 });
+    // Mini horizontal progress meter inside bottom bar
+    const p = plan.notes.length > 0 ? clamp(hitCount / plan.notes.length, 0, 1) : 0;
+    ctx.save();
+    ctx.fillStyle = theme.muted;
+    rrect(ctx, 810, 958, 300, 12, 6);
+    ctx.fill();
+    ctx.fillStyle = theme.accentInk;
+    rrect(ctx, 810, 958, Math.max(12, 300 * p), 12, 6);
+    ctx.fill();
+    ctx.restore();
+    return;
   }
+
+  text(ctx, '♪ ' + name, 540, 1650, 50, theme.ink, { alpha: 0.88, weight: 700 });
+  text(ctx, speedText, 540, 1575, plan.rounds > 1 ? 42 : 38, theme.accentInk, { alpha: 0.92 });
 }
 
 /* ---------- 1. Ball hops across xylophone bars ---------- */
 export const buildHop: Builder = (c, p) => {
   const theme = c.theme;
+  const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layoutSpec.kind === 'landscape';
   const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
-  const R = p.ballR ?? 30;
+  const R = p.ballR ?? (isLand ? 26 : 30);
   const layout = (p.layout ?? 'flat') as 'flat' | 'stairs' | 'arc' | 'wave';
+  const cxStage = layoutSpec.w / 2;
   interface Bar { x: number; y: number; a: number; len: number; w: number; col: string; cx: number; cy: number }
   const bars: Bar[] = [];
   for (let i = 0; i < n; i++) {
@@ -44,17 +73,27 @@ export const buildHop: Builder = (c, p) => {
     let x = 0, y = 0, a = 0, len = 0, w = 0;
     if (layout === 'arc') {
       a = ((-72 + 144 * k) * Math.PI) / 180;
-      x = 540 + 470 * Math.sin(a);
-      y = 1250 - 470 * Math.cos(a);
-      len = 300;
-      w = Math.min(78, (2 * Math.PI * 470 * 0.4) / n - 8);
+      const radArc = isLand ? 540 : 470;
+      const cyArc = isLand ? 785 : 1250;
+      x = cxStage + radArc * Math.sin(a);
+      y = cyArc - radArc * Math.cos(a);
+      len = isLand ? 205 : 300;
+      w = Math.min(isLand ? 88 : 78, (2 * Math.PI * radArc * 0.4) / n - 8);
     } else {
-      const sp = 920 / n;
-      x = 80 + sp * (i + 0.5);
-      w = Math.min(90, sp - 8);
-      if (layout === 'flat') { y = 820; len = 640 - k * 400; }
-      else if (layout === 'wave') { y = 960 - Math.sin(k * Math.PI * 1.8) * 260; len = 1480 - y; }
-      else { y = 1330 - k * 640; len = 1500 - y; }
+      const xLeft = isLand ? 140 : 80;
+      const spanW = isLand ? 1640 : 920;
+      const sp = spanW / n;
+      x = xLeft + sp * (i + 0.5);
+      w = Math.min(isLand ? 105 : 90, sp - 10);
+      if (isLand) {
+        if (layout === 'flat') { y = 485; len = 375 - k * 225; }
+        else if (layout === 'wave') { y = 550 - Math.sin(k * Math.PI * 1.8) * 140; len = 875 - y; }
+        else { y = 740 - k * 330; len = 880 - y; }
+      } else {
+        if (layout === 'flat') { y = 820; len = 640 - k * 400; }
+        else if (layout === 'wave') { y = 960 - Math.sin(k * Math.PI * 1.8) * 260; len = 1480 - y; }
+        else { y = 1330 - k * 640; len = 1500 - y; }
+      }
     }
     bars.push({ x, y, a, len, w, col: noteColor(theme, i, n), cx: x + Math.sin(a) * R, cy: y - Math.cos(a) * R });
   }
@@ -63,18 +102,19 @@ export const buildHop: Builder = (c, p) => {
   const ballAt = (t: number): [number, number] => {
     if (t <= tt[0]) {
       const s = clamp(t / tt[0], 0, 1);
-      const startX = lerp(540, ctr[0].cx, 0.45);
-      return [lerp(startX, ctr[0].cx, s), lerp(420, ctr[0].cy, s * s)];
+      const startX = lerp(cxStage, ctr[0].cx, 0.45);
+      return [lerp(startX, ctr[0].cx, s), lerp(isLand ? 210 : 420, ctr[0].cy, s * s)];
     }
     const k = lastLE(tt, t);
     if (k >= notes.length - 1) return [ctr[k].cx, ctr[k].cy];
     const T = tt[k + 1] - tt[k];
     const s = (t - tt[k]) / T;
-    const lift = clamp(70 + 520 * T, 70, 420);
+    const lift = clamp(65 + (isLand ? 390 : 520) * T, 65, isLand ? 280 : 420);
     return [lerp(ctr[k].cx, ctr[k + 1].cx, s), lerp(ctr[k].cy, ctr[k + 1].cy, s) - lift * 4 * s * (1 - s)];
   };
   const voice = p.voice ?? 'marimba';
-  const audio: AudioEvent[] = notes.map((x) => ({ t: x.t, f: x.f, voice, v: 0.9, pan: (ctr[x.idx].x - 540) / 700 }));
+  const panHalf = isLand ? 960 : 700;
+  const audio: AudioEvent[] = notes.map((x) => ({ t: x.t, f: x.f, voice, v: 0.9, pan: clamp((ctr[x.idx].x - cxStage) / panHalf, -0.85, 0.85) }));
   const duration = plan.end + 1.0;
   return {
     duration,
@@ -146,7 +186,7 @@ export const buildHop: Builder = (c, p) => {
       ctx.scale(1 + 0.22 * sq, 1 - 0.22 * sq);
       ball(ctx, 0, 0, R, ballCol, 1.8, theme.isLight);
       ctx.restore();
-      labels(ctx, plan, p.song.name, t, tt, theme);
+      labels(ctx, plan, p.song.name, t, tt, theme, isLand);
     },
   };
 };
@@ -154,19 +194,31 @@ export const buildHop: Builder = (c, p) => {
 /* ---------- 2. Rain of balls on piano-like keys ---------- */
 export const buildRain: Builder = (c, p) => {
   const theme = c.theme;
+  const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layoutSpec.kind === 'landscape';
   const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
-  const sp = 920 / n;
-  const kw = Math.min(80, sp - 6);
-  const R = Math.min(28, kw / 2 - 2);
-  const xs = Array.from({ length: n }, (_, i) => 80 + sp * (i + 0.5));
+  const xLeft = isLand ? 140 : 80;
+  const spanW = isLand ? 1640 : 920;
+  const sp = spanW / n;
+  const kw = Math.min(isLand ? 96 : 80, sp - 8);
+  const R = Math.min(isLand ? 24 : 28, kw / 2 - 2);
+  const xs = Array.from({ length: n }, (_, i) => xLeft + sp * (i + 0.5));
   const tt = notes.map((x) => x.t);
   const Tf = Math.min(p.fall ?? 0.68, 0.72);
-  const hitY = 1240;
-  const top = 340;
+  const hitY = isLand ? 715 : 1240;
+  const top = isLand ? 165 : 340;
+  const keyH = isLand ? 168 : 268;
   const voice = p.voice ?? 'celesta';
-  const audio: AudioEvent[] = notes.map((x) => ({ t: x.t, f: x.f, voice, v: 0.85, pan: (xs[rankOf(x.f)] - 540) / 700 }));
+  const cxStage = layoutSpec.w / 2;
+  const audio: AudioEvent[] = notes.map((x) => ({
+    t: x.t,
+    f: x.f,
+    voice,
+    v: 0.85,
+    pan: clamp((xs[rankOf(x.f)] - cxStage) / (isLand ? 960 : 700), -0.85, 0.85),
+  }));
   return {
     duration: plan.end + 1.0,
     audio,
@@ -191,10 +243,10 @@ export const buildRain: Builder = (c, p) => {
         ctx.fillRect(xs[i] - kw / 2, top, kw, hitY - top);
         ctx.restore();
 
-        const ky = hitY + 6 + dep[i] * 11;
+        const ky = hitY + 6 + dep[i] * 10;
         if (!theme.isLight && glow[i] > 0) halo(ctx, xs[i], hitY, kw * 1.25, baseCol, glow[i] * 0.65);
         ctx.fillStyle = baseCol;
-        rrect(ctx, xs[i] - kw / 2, ky, kw, 268, 16);
+        rrect(ctx, xs[i] - kw / 2, ky, kw, keyH, 16);
         ctx.fill();
         if (theme.isLight) {
           ctx.strokeStyle = theme.muted;
@@ -218,11 +270,11 @@ export const buildRain: Builder = (c, p) => {
           ctx.save();
           ctx.globalAlpha = theme.isLight ? 0.18 : 0.3;
           ctx.fillStyle = col;
-          ctx.fillRect(xs[r] - R * 0.55, y - 110 * s, R * 1.1, 110 * s);
+          ctx.fillRect(xs[r] - R * 0.55, y - 90 * s, R * 1.1, 90 * s);
           ctx.restore();
         } else {
           const u = clamp(dt / 0.4, 0, 1);
-          y = hitY - R - 4 * 58 * u * (1 - u);
+          y = hitY - R - 4 * 52 * u * (1 - u);
           alpha = 1 - clamp((dt - 0.35) / 0.45, 0, 1);
           if (dt < 0.28) {
             const rp = dt / 0.28;
@@ -231,7 +283,7 @@ export const buildRain: Builder = (c, p) => {
             ctx.strokeStyle = col;
             ctx.lineWidth = 4 * (1 - rp) + 1.5;
             ctx.beginPath();
-            ctx.arc(xs[r], hitY, R + 58 * easeOut(rp), Math.PI, TAU);
+            ctx.arc(xs[r], hitY, R + 52 * easeOut(rp), Math.PI, TAU);
             ctx.stroke();
             ctx.restore();
           }
@@ -240,7 +292,7 @@ export const buildRain: Builder = (c, p) => {
         ball(ctx, xs[r], y, R, col, 1.8, theme.isLight);
         ctx.globalAlpha = 1;
       }
-      labels(ctx, plan, p.song.name, t, tt, theme);
+      labels(ctx, plan, p.song.name, t, tt, theme, isLand);
     },
   };
 };
@@ -248,17 +300,21 @@ export const buildRain: Builder = (c, p) => {
 /* ---------- 3. Ball inside a ring draws a star while playing ---------- */
 export const buildRing: Builder = (c, p) => {
   const theme = c.theme;
+  const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layoutSpec.kind === 'landscape';
   const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
-  const CX = 540, CY = 900, RR = 420;
+  const CX = isLand ? 620 : 540;
+  const CY = isLand ? 565 : 900;
+  const RR = isLand ? 360 : 420;
   const step = (TAU * p.k) / p.m + (p.drift ?? 0);
   const tt = notes.map((x) => x.t);
   const P = notes.map((_, j) => {
     const a = -Math.PI / 2 + j * step;
     return { x: CX + RR * Math.cos(a), y: CY + RR * Math.sin(a), a };
   });
-  const startX = CX + 170 * Math.cos(P[0].a + 1.25);
-  const startY = CY + 170 * Math.sin(P[0].a + 1.25);
+  const startX = CX + (isLand ? 140 : 170) * Math.cos(P[0].a + 1.25);
+  const startY = CY + (isLand ? 140 : 170) * Math.sin(P[0].a + 1.25);
   const pos = (t: number): [number, number] => {
     if (t <= tt[0]) { const s = clamp(t / tt[0], 0, 1); return [lerp(startX, P[0].x, s), lerp(startY, P[0].y, s)]; }
     const k = lastLE(tt, t);
@@ -268,6 +324,7 @@ export const buildRing: Builder = (c, p) => {
   };
   const voice = p.voice ?? 'kalimba';
   const audio: AudioEvent[] = notes.map((x, j) => ({ t: x.t, f: x.f, voice, v: 0.85, pan: (P[j].x - CX) / 600 }));
+  const { n: rankCount, rankOf } = ranks(plan);
   return {
     duration: plan.end + 1.1,
     audio,
@@ -319,8 +376,35 @@ export const buildRing: Builder = (c, p) => {
         ctx.stroke();
         ctx.restore();
       }
-      ball(ctx, bx, by, 26, noteColor(theme, Math.max(0, k), 12), 1.8, theme.isLight);
-      labels(ctx, plan, p.song.name, t, tt, theme);
+      ball(ctx, bx, by, isLand ? 22 : 26, noteColor(theme, Math.max(0, k), 12), 1.8, theme.isLight);
+
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'POLYGON STAR CAVITY');
+        const hitCount = tt[0] <= t ? Math.max(0, k) + 1 : 0;
+        text(ctx, `${hitCount} / ${notes.length}`, rcx, ry + 180, 96, theme.ink, { weight: 800 });
+        text(ctx, 'CHORD IMPACTS', rcx, ry + 255, 28, theme.accentInk, { weight: 800 });
+        text(ctx, `Step Ratio: ${p.k} / ${p.m}${p.drift ? ' + drift' : ''}`, rcx, ry + 325, 30, theme.subInk, { weight: 600 });
+        // Mini pitch resonance bars
+        const barCount = Math.min(14, rankCount);
+        const bw = (rw - 120) / Math.max(1, barCount);
+        const curRank = k >= 0 ? rankOf(notes[k].f) : -1;
+        for (let bi = 0; bi < barCount; bi++) {
+          const active = bi === curRank;
+          const bh = active ? 110 : 32 + ((bi * 19 + hitCount) % 45);
+          ctx.fillStyle = active ? noteColor(theme, bi, barCount, 0.8) : theme.muted;
+          rrect(ctx, rx + 60 + bi * bw + 4, ry + 515 - bh, Math.max(8, bw - 8), bh, 6);
+          ctx.fill();
+        }
+        text(ctx, '♪ ' + p.song.name, rcx, ry + 595, 38, theme.ink, { weight: 800 });
+        const statusStr =
+          plan.rounds > 1 && plan.notes[plan.notes.length - 1].speed !== 1 && k >= 0
+            ? `ROUND ${notes[k].round + 1}/${plan.rounds} · ${notes[k].speed.toFixed(1)}× SPEED`
+            : `Voice: ${voice.toUpperCase()}`;
+        text(ctx, statusStr, rcx, ry + 655, 26, theme.subInk, { weight: 700 });
+      } else {
+        labels(ctx, plan, p.song.name, t, tt, theme, false);
+      }
     },
   };
 };
@@ -328,12 +412,16 @@ export const buildRing: Builder = (c, p) => {
 /* ---------- 4. Every bounce adds a ball (and a note) ---------- */
 export const buildMultiply: Builder = (c, p) => {
   const theme = c.theme;
+  const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layoutSpec.kind === 'landscape';
   const D: number = p.duration ?? 22;
   const cap: number = p.cap ?? 70;
   const g: number = p.gravity ?? 0;
-  const R0 = 430, CX = 540, CY = 900;
-  const br: number = p.ballR ?? 19;
-  const speed: number = p.speed ?? 680;
+  const R0 = isLand ? 360 : 430;
+  const CX = isLand ? 620 : 540;
+  const CY = isLand ? 565 : 900;
+  const br: number = p.ballR ?? (isLand ? 16 : 19);
+  const speed: number = (p.speed ?? 680) * (isLand ? 0.86 : 1);
   const plan = planNotes(p.song, { target: 21.5, rounds: 1, transpose: p.transpose ?? 0 });
   const fs = plan.notes.map((n) => n.f);
   const rng = c.rng;
@@ -343,7 +431,7 @@ export const buildMultiply: Builder = (c, p) => {
   const spawn = (x: number, y: number, a: number) => {
     bx.push(x); by.push(y); vx.push(Math.cos(a) * speed); vy.push(Math.sin(a) * speed);
   };
-  spawn(CX + 210, CY - 240, -0.55 + (rng() - 0.5) * 0.45);
+  spawn(CX + R0 * 0.48, CY - R0 * 0.54, -0.55 + (rng() - 0.5) * 0.45);
   const frames: Float32Array[] = [];
   const hitsT: number[] = [];
   const hitsA: number[] = [];
@@ -435,9 +523,28 @@ export const buildMultiply: Builder = (c, p) => {
         }
       }
       for (let b = 0; b < count; b++) ball(ctx, cur[b * 2], cur[b * 2 + 1], br, noteColor(theme, b, 12), 1.6, theme.isLight);
-      text(ctx, '×' + count, 540, 1470, 165, theme.ink, { alpha: 0.95 });
-      text(ctx, 'BALLS', 540, 1590, 44, theme.accentInk);
-      text(ctx, '♪ ' + p.song.name, 540, 1690, 42, theme.subInk, { weight: 600 });
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'CHAIN MULTIPLIER');
+        text(ctx, '×' + count, rcx, ry + 205, 148, theme.ink, { alpha: 0.96 });
+        text(ctx, `ACTIVE BALLS  (CAP ${cap})`, rcx, ry + 320, 32, theme.accentInk, { weight: 800 });
+        ctx.save();
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, rx + 70, ry + 380, rw - 140, 18, 9);
+        ctx.fill();
+        ctx.fillStyle = count >= cap ? theme.successInk : theme.accentInk;
+        rrect(ctx, rx + 70, ry + 380, Math.max(18, (rw - 140) * clamp(count / cap, 0, 1)), 18, 9);
+        ctx.fill();
+        ctx.restore();
+        text(ctx, `${Math.max(0, hk + 1)} wall impacts`, rcx, ry + 465, 32, theme.subInk, { weight: 700 });
+        text(ctx, '♪ ' + p.song.name, rcx, ry + 575, 40, theme.ink, { weight: 800 });
+        text(ctx, g > 0 ? `Gravity g = ${g} · ${voice}` : `Zero-gravity cavity · ${voice}`, rcx, ry + 645, 26, theme.subInk, { weight: 600 });
+      } else {
+        text(ctx, '×' + count, 540, 1470, 165, theme.ink, { alpha: 0.95 });
+        text(ctx, 'BALLS', 540, 1590, 44, theme.accentInk);
+        text(ctx, '♪ ' + p.song.name, 540, 1690, 42, theme.subInk, { weight: 600 });
+      }
     },
   };
 };
+

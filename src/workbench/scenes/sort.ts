@@ -1,5 +1,6 @@
 import type { AudioEvent, BuildCtx, Builder, Scene } from '../engine/types.ts';
-import { TAU, ball, clamp, halo, lastLE, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
+import { TAU, ball, clamp, drawHudCard, halo, lastLE, mulberry32, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
 
 type PegLayout = 'grid' | 'stagger' | 'funnel' | 'diamond';
 
@@ -7,31 +8,47 @@ type PegLayout = 'grid' | 'stagger' | 'funnel' | 'diamond';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 580 : 540;
+  const boardW = isLand ? 840 : 880;
+  const boardLeft = cx - boardW / 2;
+  const boardRight = cx + boardW / 2;
   const n: number = p.balls ?? 16;
   const nb: number = p.bins ?? 4;
   const rng = c.rng;
-  const R = clamp(880 / n / 2 - 1, 14, 26);
-  const pr = 9;
-  const G = 2000;
+  const R = clamp(boardW / n / 2 - 1, isLand ? 11 : 14, isLand ? 21 : 26);
+  const pr = isLand ? 7 : 9;
+  const G = isLand ? 1850 : 2000;
   const gap: number = p.gap ?? 0.42;
-  const bTop = 1300, floorY = 1500, bw = 880 / nb;
+  const startY = isLand ? 195 : 430;
+  const pegY0 = isLand ? 255 : 495;
+  const rowStepY = isLand ? 68 : 95;
+  const steerY = isLand ? 310 : 560;
+  const bTop = isLand ? 745 : 1300;
+  const floorY = isLand ? 945 : 1500;
+  const landThresholdY = bTop + (floorY - bTop) * 0.45;
+  const bw = boardW / nb;
   const pegs: [number, number][] = [];
   const rows = p.rows ?? 7;
   const pegLayout = (p.pegLayout ?? 'stagger') as PegLayout;
+  const dxPeg = isLand ? 96 : 110;
+  const pegMinX = isLand ? boardLeft + 12 : 90;
+  const pegMaxX = isLand ? boardRight - 12 : 990;
 
   for (let r = 0; r < rows; r++) {
-    const y = 495 + r * 95;
+    const y = pegY0 + r * rowStepY;
     if (pegLayout === 'grid') {
-      for (let x = 115; x <= 965; x += 110) pegs.push([x, y]);
+      for (let x = isLand ? pegMinX + 22 : 115; x <= (isLand ? pegMaxX - 22 : 965); x += dxPeg) pegs.push([x, y]);
     } else if (pegLayout === 'funnel') {
-      const margin = Math.abs(r - (rows - 1) / 2) * 58;
-      for (let x = 90 + margin; x <= 990 - margin; x += 110) pegs.push([x, y]);
+      const margin = Math.abs(r - (rows - 1) / 2) * (isLand ? 48 : 58);
+      for (let x = pegMinX + margin; x <= pegMaxX - margin; x += dxPeg) pegs.push([x, y]);
     } else if (pegLayout === 'diamond') {
-      const halfSpan = 160 + (rows / 2 - Math.abs(r - (rows - 1) / 2)) * 92;
-      for (let x = Math.max(95, 540 - halfSpan); x <= Math.min(985, 540 + halfSpan); x += 108) pegs.push([x, y]);
+      const halfSpan = (isLand ? 140 : 160) + (rows / 2 - Math.abs(r - (rows - 1) / 2)) * (isLand ? 80 : 92);
+      for (let x = Math.max(isLand ? pegMinX : 95, cx - halfSpan); x <= Math.min(isLand ? pegMaxX : 985, cx + halfSpan); x += dxPeg - 2) pegs.push([x, y]);
     } else {
-      const off = r % 2 ? 55 : 0;
-      for (let x = 90 + off; x <= 990; x += 110) pegs.push([x, y]);
+      const off = r % 2 ? dxPeg / 2 : 0;
+      for (let x = pegMinX + off; x <= pegMaxX; x += dxPeg) pegs.push([x, y]);
     }
   }
 
@@ -44,9 +61,9 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   const slotOrder = keys.map((_, i) => i).sort((a, b) => keys[a] - keys[b]);
   const slotOf = new Array(n).fill(0);
   slotOrder.forEach((bIdx, k) => { slotOf[bIdx] = k; });
-  const x = Array.from({ length: n }, (_, i) => 90 + (slotOf[i] + 0.5) * (900 / n));
+  const x = Array.from({ length: n }, (_, i) => (isLand ? boardLeft : 90) + (slotOf[i] + 0.5) * ((isLand ? boardW : 900) / n));
   // Ensure the very first ball dropped hits a row-0 peg directly for instant <0.25s audio/visual hook
-  const row0Pegs = pegs.filter(([, py]) => py < 510);
+  const row0Pegs = pegs.filter(([, py]) => py < pegY0 + 18);
   if (row0Pegs.length > 0) {
     let bestBall = 0;
     let bestDist = Infinity;
@@ -65,7 +82,7 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
     }
   }
   const tr = order.map((o) => 0.03 + o * gap);
-  const y = new Array(n).fill(430);
+  const y = new Array(n).fill(startY);
   const vx = new Array(n).fill(0), vy = new Array(n).fill(300);
   const landed = new Array(n).fill(false);
   const scaleIdx: number = p.scale ?? 0;
@@ -79,7 +96,9 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
   const lastHit = new Array(n).fill(-1);
   let tAll = -1;
   let cnt = 0;
-  const binX = (b: number) => 100 + (b + 0.5) * bw;
+  const binX = (b: number) => boardLeft + (b + 0.5) * bw;
+  const wallLeft = isLand ? boardLeft - 24 : 70;
+  const wallRight = isLand ? boardRight + 24 : 1010;
   for (let s = 0; s <= total * 240; s++) {
     const t = s * dt;
     if (s % 4 === 0) {
@@ -91,8 +110,8 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
     for (let i = 0; i < n; i++) {
       if (t < tr[i]) continue;
       vy[i] += G * dt;
-      if (y[i] > 560 && !landed[i]) {
-        const w = clamp((y[i] - 560) / 200, 0, 1) * (y[i] > bTop ? 0.6 : 1);
+      if (y[i] > steerY && !landed[i]) {
+        const w = clamp((y[i] - steerY) / (isLand ? 160 : 200), 0, 1) * (y[i] > bTop ? 0.6 : 1);
         const des = clamp((binX(colors[i]) - x[i]) * 7, -1100, 1100);
         vx[i] += (des - vx[i]) * Math.min(1, w * 14 * dt);
       }
@@ -115,17 +134,17 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
             vx[i] += (rng() - 0.5) * 50;
             if (-vn > 140 && t - lastHit[i] > 0.04) {
               lastHit[i] = t;
-              const col = Math.round((px - 90) / 55);
-              audio.push({ t, f: scale[clamp(col, 0, scale.length - 1)], voice, v: clamp(-vn / 900, 0.12, 0.6), pan: (px - 540) / 600 });
+              const col = Math.round((px - pegMinX) / (dxPeg / 2));
+              audio.push({ t, f: scale[clamp(col, 0, scale.length - 1)], voice, v: clamp(-vn / 900, 0.12, 0.6), pan: (px - cx) / 600 });
             }
           }
         }
       }
-      if (x[i] < 70 + R) { x[i] = 70 + R; vx[i] = Math.abs(vx[i]) * 0.5; }
-      if (x[i] > 1010 - R) { x[i] = 1010 - R; vx[i] = -Math.abs(vx[i]) * 0.5; }
+      if (x[i] < wallLeft + R) { x[i] = wallLeft + R; vx[i] = Math.abs(vx[i]) * 0.5; }
+      if (x[i] > wallRight - R) { x[i] = wallRight - R; vx[i] = -Math.abs(vx[i]) * 0.5; }
       if (y[i] > bTop - R) {
         for (let k = 0; k <= nb; k++) {
-          const xd = 100 + k * bw;
+          const xd = boardLeft + k * bw;
           const cy = clamp(y[i], bTop, floorY);
           const dx = x[i] - xd, dy = y[i] - cy;
           const d = Math.hypot(dx, dy);
@@ -143,11 +162,11 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
         vy[i] = Math.abs(vy[i]) < 80 ? 0 : -vy[i] * 0.25;
         vx[i] *= 0.88;
       }
-      if (!landed[i] && y[i] > 1390) {
+      if (!landed[i] && y[i] > landThresholdY) {
         landed[i] = true;
         cnt++;
         landedAt.push(t);
-        audio.push({ t, f: scale[colors[i] * 2 + 2], voice: 'celesta', v: 0.7, pan: (x[i] - 540) / 600 });
+        audio.push({ t, f: scale[(colors[i] * 2 + 2) % scale.length], voice: 'celesta', v: 0.7, pan: (x[i] - cx) / 600 });
         audio.push({ t, f: 110, voice: 'thud', v: 0.45 });
         if (cnt === n) tAll = t;
       }
@@ -171,7 +190,7 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
       }
     }
   }
-  const ok = cnt === n && colors.every((cl, i) => Math.floor((x[i] - 100) / bw) === cl && y[i] > 1300);
+  const ok = cnt === n && colors.every((cl, i) => Math.floor((x[i] - boardLeft) / bw) === cl && y[i] > bTop);
   const duration = tAll > 0 ? Math.min(total, tAll + 1.6) : total;
   const chord = [0, 2, 4, 6].map((k) => scale[k + 2] * 2);
   chord.forEach((f, k) => audio.push({ t: (tAll > 0 ? tAll : total - 1.5) + 0.35 + k * 0.08, f, voice: 'celesta', v: 0.55 }));
@@ -185,10 +204,10 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
         ctx.save();
         ctx.globalAlpha = theme.isLight ? 0.14 : 0.2;
         ctx.strokeStyle = binCols[b];
-        ctx.lineWidth = 14;
+        ctx.lineWidth = isLand ? 12 : 14;
         ctx.beginPath();
-        ctx.moveTo(540, 640);
-        ctx.bezierCurveTo(540, 1000, binX(b), 1000, binX(b), bTop);
+        ctx.moveTo(cx, isLand ? 390 : 640);
+        ctx.bezierCurveTo(cx, isLand ? 580 : 1000, binX(b), isLand ? 580 : 1000, binX(b), bTop);
         ctx.stroke();
         ctx.restore();
       }
@@ -198,29 +217,70 @@ function plinkoOnce(c: BuildCtx, p: any): { scene: Scene; ok: boolean } {
       for (const [px, py] of pegs) { ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill(); }
       ctx.restore();
       ctx.fillStyle = theme.muted;
-      rrect(ctx, 70, 430 + R + 4, 940, 10, 5);
+      rrect(ctx, wallLeft, startY + R + 4, wallRight - wallLeft, 9, 4.5);
       ctx.fill();
       for (let b = 0; b < nb; b++) {
         ctx.save();
         ctx.globalAlpha = theme.isLight ? 0.12 : 0.18;
         ctx.fillStyle = binCols[b];
-        rrect(ctx, 100 + b * bw + 6, bTop, bw - 12, floorY - bTop + 6, 14);
+        rrect(ctx, boardLeft + b * bw + 6, bTop, bw - 12, floorY - bTop + 6, 14);
         ctx.fill();
         ctx.restore();
         ctx.strokeStyle = binCols[b];
-        ctx.lineWidth = 5;
-        rrect(ctx, 100 + b * bw + 6, bTop, bw - 12, floorY - bTop + 6, 14);
+        ctx.lineWidth = 4.5;
+        rrect(ctx, boardLeft + b * bw + 6, bTop, bw - 12, floorY - bTop + 6, 14);
         ctx.stroke();
       }
       const lk = lastLE(landedAt, t);
       if (!theme.isLight && lk >= 0 && t - landedAt[lk] < 0.4) {
-        halo(ctx, 540, 1400, 460, theme.ink, 0.1 * (1 - (t - landedAt[lk]) / 0.4));
+        halo(ctx, cx, (bTop + floorY) / 2, isLand ? 340 : 460, theme.ink, 0.1 * (1 - (t - landedAt[lk]) / 0.4));
       }
-      for (let i = 0; i < n; i++) ball(ctx, cur[i * 2], cur[i * 2 + 1], R, binCols[colors[i]], 1.4, theme.isLight);
+      const binCounts = new Array(nb).fill(0);
+      for (let i = 0; i < n; i++) {
+        const bx = cur[i * 2], by = cur[i * 2 + 1];
+        if (by > landThresholdY) {
+          const bi = clamp(Math.floor((bx - boardLeft) / bw), 0, nb - 1);
+          binCounts[bi]++;
+        }
+        ball(ctx, bx, by, R, binCols[colors[i]], 1.4, theme.isLight);
+      }
       const done = cur[n * 2];
       const allDone = done === n && tAll > 0 && t > tAll + 0.5;
-      text(ctx, allDone ? '✓ ALL SORTED' : `${done} / ${n} SORTED`, 540, 1620, 62, allDone ? theme.successInk : theme.ink);
-      text(ctx, `${n} spheres · ${nb} bins · ${pegLayout} matrix`, 540, 1700, 36, theme.subInk, { weight: 600 });
+      if (isLand) {
+        const hx = 1100, hy = 195, hw = 730, hh = 760;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'PLINKO COLOR SORTER');
+        text(ctx, allDone ? '✓ ALL SORTED' : `${done} / ${n} SORTED`, hx + 36, hy + 135, 52, allDone ? theme.successInk : theme.ink, { align: 'left' });
+        text(ctx, `${n} spheres · ${nb} target bins · ${pegLayout} pegs`, hx + 36, hy + 195, 26, theme.subInk, { align: 'left', weight: 600 });
+
+        const perBinTarget = Math.max(1, Math.ceil(n / nb));
+        for (let b = 0; b < nb; b++) {
+          const ry = hy + 285 + b * Math.min(92, Math.floor(380 / nb));
+          const frac = clamp(binCounts[b] / perBinTarget, 0, 1);
+          ctx.fillStyle = binCols[b];
+          rrect(ctx, hx + 36, ry - 14, 28, 28, 8);
+          ctx.fill();
+          text(ctx, `BIN ${b + 1}`, hx + 80, ry, 26, theme.ink, { align: 'left', weight: 800 });
+          text(ctx, `${binCounts[b]} / ${perBinTarget}`, hx + hw - 36, ry, 26, binCounts[b] >= perBinTarget ? theme.successInk : theme.subInk, { align: 'right', weight: 800 });
+          ctx.fillStyle = theme.muted;
+          rrect(ctx, hx + 190, ry - 11, hw - 330, 22, 11);
+          ctx.fill();
+          ctx.fillStyle = binCols[b];
+          rrect(ctx, hx + 190, ry - 11, Math.max(12, (hw - 330) * frac), 22, 11);
+          ctx.fill();
+        }
+
+        const totalPct = clamp(done / n, 0, 1);
+        text(ctx, `COMPLETION`, hx + 36, hy + 675, 22, theme.subInk, { align: 'left', weight: 700 });
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, hx + 36, hy + 704, hw - 72, 18, 9);
+        ctx.fill();
+        ctx.fillStyle = allDone ? theme.successInk : theme.accentInk;
+        rrect(ctx, hx + 36, hy + 704, Math.max(12, (hw - 72) * totalPct), 18, 9);
+        ctx.fill();
+      } else {
+        text(ctx, allDone ? '✓ ALL SORTED' : `${done} / ${n} SORTED`, 540, 1620, 62, allDone ? theme.successInk : theme.ink);
+        text(ctx, `${n} spheres · ${nb} bins · ${pegLayout} matrix`, 540, 1700, 36, theme.subInk, { weight: 600 });
+      }
     },
   };
   return { scene, ok };

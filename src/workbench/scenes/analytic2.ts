@@ -1,9 +1,8 @@
 import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
-import { TAU, ambient, ball, clamp, halo, hsl, pal, scaleFreqs, text } from '../engine/util.ts';
+import { TAU, ambient, ball, clamp, drawHudCard, halo, hsl, pal, rrect, scaleFreqs, text } from '../engine/util.ts';
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
-const CX = 540, CY = 880;
 
 function strokePath(
   ctx: Ctx,
@@ -49,35 +48,41 @@ function musicEvents(times: number[], voice: AudioEvent['voice'], root = 261.63,
 /* ---------- Spirograph (hypotrochoid) & rose curves ---------- */
 export const buildSpiro: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 620 : 540;
+  const cy = isLand ? 565 : 880;
   const dur: number = p.dur ?? 24;
   const mode: 'hypo' | 'rose' = p.mode ?? 'hypo';
   const xs: number[] = [], ys: number[] = [];
   let deco: (ctx: Ctx, u: number) => void;
   const evT: number[] = [];
   let label = '';
+  let paramFormula = '';
   if (mode === 'hypo') {
     const R: number = p.R, r: number = p.r, dd: number = p.d * r;
     const g = gcd(R, r);
     const tEnd = (TAU * r) / g;
     const lobes = R / g;
-    const sc = 420 / Math.max(R, R - r + dd);
+    const sc = (isLand ? 355 : 420) / Math.max(R, R - r + dd);
     const M = clamp(Math.ceil(tEnd * (R / r) * 30), 1500, 9000);
     const pt = (t: number): [number, number] => [
-      CX + sc * ((R - r) * Math.cos(t) + dd * Math.cos(((R - r) / r) * t)),
-      CY + sc * ((R - r) * Math.sin(t) - dd * Math.sin(((R - r) / r) * t)),
+      cx + sc * ((R - r) * Math.cos(t) + dd * Math.cos(((R - r) / r) * t)),
+      cy + sc * ((R - r) * Math.sin(t) - dd * Math.sin(((R - r) / r) * t)),
     ];
     for (let i = 0; i <= M; i++) { const [x, y] = pt((i / M) * tEnd); xs.push(x); ys.push(y); }
     const sub = Math.max(1, Math.ceil(30 / lobes));
     for (let j = 0; j < lobes * sub; j++) evT.push(0.08 + (j / (lobes * sub)) * (dur - 0.12));
     label = `${lobes} petals`;
+    paramFormula = `R = ${R}  ·  r = ${r}  ·  d/r = ${Number(p.d).toFixed(2)}`;
     deco = (ctx, u) => {
       const t = u * tEnd;
       ctx.strokeStyle = theme.muted;
       ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.arc(CX, CY, R * sc, 0, TAU);
+      ctx.arc(cx, cy, R * sc, 0, TAU);
       ctx.stroke();
-      const gx = CX + sc * (R - r) * Math.cos(t), gy = CY + sc * (R - r) * Math.sin(t);
+      const gx = cx + sc * (R - r) * Math.cos(t), gy = cy + sc * (R - r) * Math.sin(t);
       ctx.save();
       ctx.globalAlpha = 0.65;
       ctx.strokeStyle = theme.subInk;
@@ -99,12 +104,14 @@ export const buildSpiro: Builder = (c, p) => {
     const k = nn / d;
     const thEnd = (nn * d) % 2 === 1 ? Math.PI * d : TAU * d;
     const petals = (nn * d) % 2 === 1 ? nn : 2 * nn;
+    const radScale = isLand ? 360 : 430;
     const M = clamp(Math.ceil(thEnd * 260), 2000, 9000);
-    const pt = (th: number): [number, number] => { const rho = Math.cos(k * th); return [CX + 430 * rho * Math.cos(th), CY + 430 * rho * Math.sin(th)]; };
+    const pt = (th: number): [number, number] => { const rho = Math.cos(k * th); return [cx + radScale * rho * Math.cos(th), cy + radScale * rho * Math.sin(th)]; };
     for (let i = 0; i <= M; i++) { const [x, y] = pt((i / M) * thEnd); xs.push(x); ys.push(y); }
     const sub = Math.max(1, Math.ceil(30 / petals));
     for (let j = 0; j < petals * sub; j++) evT.push(0.08 + (j / (petals * sub)) * (dur - 0.12));
     label = `${petals} petals`;
+    paramFormula = `r = cos(${p.n}/${p.dn} · θ)`;
     deco = (ctx, u) => {
       const [px, py] = pt(u * thEnd);
       ctx.save();
@@ -112,7 +119,7 @@ export const buildSpiro: Builder = (c, p) => {
       ctx.strokeStyle = theme.subInk;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(CX, CY);
+      ctx.moveTo(cx, cy);
       ctx.lineTo(px, py);
       ctx.stroke();
       ctx.restore();
@@ -137,13 +144,31 @@ export const buildSpiro: Builder = (c, p) => {
       const upto = Math.floor(u * M);
       if (!theme.isLight) {
         ctx.globalAlpha = 0.2;
-        strokePath(ctx, theme, xs, ys, upto, t * 14, 320, 22, 60);
+        strokePath(ctx, theme, xs, ys, upto, t * 14, 320, isLand ? 18 : 22, 60);
         ctx.globalAlpha = 1;
       }
-      strokePath(ctx, theme, xs, ys, upto, t * 14, 320, theme.isLight ? 8 : 10, 36);
+      strokePath(ctx, theme, xs, ys, upto, t * 14, 320, theme.isLight ? 7.5 : 9, 36);
       deco(ctx, u);
-      if (u >= 1) text(ctx, label.toUpperCase(), 540, 1560, 86, theme.ink, { alpha: clamp((t - dur) / 0.5, 0, 1) });
-      else text(ctx, mode === 'hypo' ? `R = ${p.R}   r = ${p.r}` : `r = cos(${p.n}/${p.dn} · θ)`, 540, 1560, 52, theme.accentInk);
+
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, mode === 'hypo' ? 'HYPOTROCHOID GEAR' : 'POLAR ROSE CURVE');
+        text(ctx, `${Math.round(u * 100)}%`, rcx, ry + 185, 118, theme.ink, { alpha: 0.95 });
+        text(ctx, u >= 1 ? label.toUpperCase() : 'CURVE COMPLETION', rcx, ry + 282, u >= 1 ? 52 : 28, u >= 1 ? theme.successInk : theme.accentInk, { weight: 800 });
+        ctx.save();
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, rx + 70, ry + 350, rw - 140, 16, 8);
+        ctx.fill();
+        ctx.fillStyle = u >= 1 ? theme.successInk : theme.accentInk;
+        rrect(ctx, rx + 70, ry + 350, Math.max(16, (rw - 140) * u), 16, 8);
+        ctx.fill();
+        ctx.restore();
+        text(ctx, paramFormula, rcx, ry + 455, 34, theme.ink, { weight: 700 });
+        text(ctx, `${label} symmetry · ${voice}`, rcx, ry + 530, 28, theme.subInk, { weight: 600 });
+      } else {
+        if (u >= 1) text(ctx, label.toUpperCase(), 540, 1560, 86, theme.ink, { alpha: clamp((t - dur) / 0.5, 0, 1) });
+        else text(ctx, mode === 'hypo' ? `R = ${p.R}   r = ${p.r}` : `r = cos(${p.n}/${p.dn} · θ)`, 540, 1560, 52, theme.accentInk);
+      }
     },
   };
 };
@@ -153,6 +178,12 @@ const INTERVALS: Record<string, string> = { '1:2': 'octave', '2:3': 'perfect fif
 
 export const buildLissa: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 620 : 540;
+  const cy = isLand ? 565 : 880;
+  const rxAmp = isLand ? 360 : 410;
+  const ryAmp = isLand ? 355 : 440;
   const a: number = p.a, b: number = p.b;
   const dur: number = p.dur ?? 24;
   const layers: number = p.layers ?? 2;
@@ -173,8 +204,8 @@ export const buildLissa: Builder = (c, p) => {
         const xs: number[] = [], ys: number[] = [];
         for (let i = 0; i <= M; i++) {
           const th = (i / M) * TAU;
-          xs.push(CX + 410 * Math.sin(a * th + delta + L * 0.35));
-          ys.push(CY + 440 * Math.sin(b * th));
+          xs.push(cx + rxAmp * Math.sin(a * th + delta + L * 0.35));
+          ys.push(cy + ryAmp * Math.sin(b * th));
         }
         if (!theme.isLight) {
           ctx.globalAlpha = 0.16;
@@ -183,8 +214,19 @@ export const buildLissa: Builder = (c, p) => {
         }
         strokePath(ctx, theme, xs, ys, M, t * 18 + L * 90, 200, theme.isLight ? 5.5 : 6, 100);
       }
-      text(ctx, `${a} : ${b}`, 540, 1560, 145, theme.ink, { alpha: 0.95 });
-      text(ctx, INTERVALS[key] ? `frequency ratio = ${INTERVALS[key]}` : 'frequency ratio', 540, 1670, 40, theme.accentInk, { weight: 600 });
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'LISSAJOUS HARMONIC RATIO');
+        text(ctx, `${a} : ${b}`, rcx, ry + 195, 134, theme.ink, { alpha: 0.96 });
+        text(ctx, INTERVALS[key] ? `${INTERVALS[key].toUpperCase()}` : 'HARMONIC RATIO', rcx, ry + 305, 36, theme.accentInk, { weight: 800 });
+        const deg = Math.round(((delta % TAU) * 180) / Math.PI);
+        text(ctx, `Phase Drift δ = ${deg}°`, rcx, ry + 405, 32, theme.ink, { weight: 700 });
+        text(ctx, `x(t) = sin(${a}θ + δ)  ·  y(t) = sin(${b}θ)`, rcx, ry + 485, 26, theme.subInk, { weight: 600 });
+        text(ctx, `${layers} phase layers · ${voice}`, rcx, ry + 565, 26, theme.subInk, { weight: 600 });
+      } else {
+        text(ctx, `${a} : ${b}`, 540, 1560, 145, theme.ink, { alpha: 0.95 });
+        text(ctx, INTERVALS[key] ? `frequency ratio = ${INTERVALS[key]}` : 'frequency ratio', 540, 1670, 40, theme.accentInk, { weight: 600 });
+      }
     },
   };
 };
@@ -208,6 +250,10 @@ const SHAPES: Record<string, Shape> = {
 
 export const buildEpicycle: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const CX = isLand ? 620 : 540;
+  const CY = isLand ? 565 : 880;
   const dur: number = p.dur ?? 26;
   const keep: number = p.terms ?? 70;
   const shape = SHAPES[p.shape];
@@ -219,7 +265,7 @@ export const buildEpicycle: Builder = (c, p) => {
   cx /= M0; cy /= M0;
   let mx = 0;
   pts.forEach(([x, y]) => { mx = Math.max(mx, Math.abs(x - cx), Math.abs(y - cy)); });
-  const sc = 400 / mx;
+  const sc = (isLand ? 345 : 400) / mx;
   const terms: { k: number; re: number; im: number; amp: number }[] = [];
   for (let k = -M0 / 2; k < M0 / 2; k++) {
     let re = 0, im = 0;
@@ -254,6 +300,7 @@ export const buildEpicycle: Builder = (c, p) => {
     { t: dur, f: finSc[0] * 2, voice: 'celesta', v: 0.52 } as AudioEvent,
     { t: dur + 0.04, f: finSc[2] * 2, voice: 'celesta', v: 0.48 } as AudioEvent,
   ];
+  const maxAmp = Math.max(1, use[0]?.amp ?? 1);
   return {
     duration: dur + 2.0,
     audio,
@@ -295,10 +342,28 @@ export const buildEpicycle: Builder = (c, p) => {
         });
         ball(ctx, px, py, 12, theme.accentInk, 2.0, theme.isLight);
       } else if (!theme.isLight) {
-        halo(ctx, CX, CY, 480, theme.accent[0], 0.1 * clamp((t - dur) / 1.2, 0, 1));
+        halo(ctx, CX, CY, isLand ? 380 : 480, theme.accent[0], 0.1 * clamp((t - dur) / 1.2, 0, 1));
       }
-      text(ctx, `${use.length} rotating circles`, 540, 1600, 54, theme.ink, { alpha: 0.9 });
-      text(ctx, 'Fourier series reconstruction', 540, 1690, 36, theme.accentInk, { weight: 600 });
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'FOURIER EPICYCLE SYNTHESIS');
+        text(ctx, `${use.length}`, rcx, ry + 175, 118, theme.ink, { weight: 800 });
+        text(ctx, 'ROTATING HARMONIC CIRCLES', rcx, ry + 260, 28, theme.accentInk, { weight: 800 });
+        // Top-10 harmonic spectrum bars
+        const topBars = Math.min(10, use.length);
+        const bw = (rw - 140) / topBars;
+        for (let bi = 0; bi < topBars; bi++) {
+          const bh = Math.max(12, (use[bi].amp / maxAmp) * 145);
+          ctx.fillStyle = pal(theme, bi);
+          rrect(ctx, rx + 70 + bi * bw + 4, ry + 485 - bh, Math.max(10, bw - 8), bh, 6);
+          ctx.fill();
+        }
+        text(ctx, u >= 1 ? `✓ ${String(p.shape).toUpperCase()} RECONSTRUCTED` : `Curve Trace ${Math.round(u * 100)}%`, rcx, ry + 565, 34, u >= 1 ? theme.successInk : theme.ink, { weight: 800 });
+        text(ctx, 'Σ c_k · e^(i·2π·k·t)', rcx, ry + 635, 26, theme.subInk, { weight: 600 });
+      } else {
+        text(ctx, `${use.length} rotating circles`, 540, 1600, 54, theme.ink, { alpha: 0.9 });
+        text(ctx, 'Fourier series reconstruction', 540, 1690, 36, theme.accentInk, { weight: 600 });
+      }
     },
   };
 };
@@ -313,9 +378,9 @@ export const buildTimes: Builder = (c, p) => {
   const k1: number = p.k1 ?? 10;
   const dur: number = p.dur ?? 26;
   const loopMode = Boolean(p.loop);
-  const cx = isLand ? 680 : CX;
-  const cy = isLand ? 545 : CY;
-  const R = isLand ? 330 : 430;
+  const cx = isLand ? 620 : 540;
+  const cy = isLand ? 565 : 880;
+  const R = isLand ? 355 : 430;
   const P = (i: number): [number, number] => {
     const a = -Math.PI / 2 + (i / N) * TAU;
     return [cx + R * Math.cos(a), cy + R * Math.sin(a)];
@@ -325,7 +390,6 @@ export const buildTimes: Builder = (c, p) => {
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
 
   if (loopMode) {
-    // Seamless 2 -> k1 -> 2 cosine sweep with integer cusp milestone chimes
     audio.push({ t: 0.08, f: sc[0], voice, v: 0.55 });
     audio.push({ t: 0.1, f: 98, voice: 'pad', d: dur - 0.2, v: 0.36 });
     audio.push({ t: 0.1, f: 147, voice: 'pad', d: dur - 0.2, v: 0.3 });
@@ -389,11 +453,25 @@ export const buildTimes: Builder = (c, p) => {
             ? 'NEPHROID'
             : `${rk - 1} CUSPS`
         : `${N} points · i → k·i`;
-      const tx = isLand ? 1420 : 540;
-      const ty = isLand ? 500 : 1520;
-      const subY = isLand ? 610 : 1650;
-      text(ctx, `× ${k.toFixed(2)}`, tx, ty, isLand ? 120 : 136, theme.ink);
-      text(ctx, cuspText, tx, subY, isLand ? 44 : 48, near ? theme.successInk : theme.accentInk);
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'MODULAR MULTIPLICATION');
+        text(ctx, `× ${k.toFixed(2)}`, rcx, ry + 205, 132, theme.ink);
+        text(ctx, cuspText, rcx, ry + 325, 42, near ? theme.successInk : theme.accentInk, { weight: 800 });
+        ctx.save();
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, rx + 70, ry + 410, rw - 140, 16, 8);
+        ctx.fill();
+        ctx.fillStyle = near ? theme.successInk : theme.accentInk;
+        rrect(ctx, rx + 70, ry + 410, Math.max(16, (rw - 140) * clamp((k - k0) / Math.max(1, k1 - k0), 0, 1)), 16, 8);
+        ctx.fill();
+        ctx.restore();
+        text(ctx, `${N} vertices on circle · sweep ${k0} → ${k1}`, rcx, ry + 505, 28, theme.subInk, { weight: 600 });
+        text(ctx, loopMode ? 'Symmetric Ping-Pong Loop' : 'Continuous Sweep', rcx, ry + 575, 26, theme.subInk, { weight: 600 });
+      } else {
+        text(ctx, `× ${k.toFixed(2)}`, 540, 1520, 136, theme.ink);
+        text(ctx, cuspText, 540, 1650, 48, near ? theme.successInk : theme.accentInk);
+      }
     },
   };
 };
@@ -401,13 +479,17 @@ export const buildTimes: Builder = (c, p) => {
 /* ---------- Phyllotaxis / golden angle ---------- */
 export const buildPhyllo: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 620 : 540;
+  const cy = isLand ? 565 : 880;
   const N: number = p.n ?? 1400;
   const dur: number = p.dur ?? 24;
   const mode: 'grow' | 'sweep' = p.mode ?? 'grow';
   const a0: number = p.a0 ?? 137.3;
   const a1: number = p.a1 ?? 137.7;
   const GOLD = 137.50776405;
-  const cr = 430 / Math.sqrt(N);
+  const cr = (isLand ? 360 : 430) / Math.sqrt(N);
   const voice: AudioEvent['voice'] = p.voice ?? 'pizzicato';
   const audio = ambient(c.rng, dur + 2, 2.2, 261.63, voice, p.scale ?? 4);
   if (mode === 'grow') {
@@ -426,21 +508,45 @@ export const buildPhyllo: Builder = (c, p) => {
       for (let n = 1; n <= nVis; n++) {
         const r = cr * Math.sqrt(n);
         const th = n * ar;
-        const rad = 2.2 + 5.5 * Math.sqrt(n / N);
+        const rad = (isLand ? 2.0 : 2.2) + (isLand ? 4.6 : 5.5) * Math.sqrt(n / N);
         ctx.fillStyle = usePal
           ? pal(theme, Math.floor((n / 34) % theme.accent.length))
           : hsl(n * 0.28 + t * 18, theme.isLight ? 72 : 86, theme.isLight ? 42 : 60);
         ctx.beginPath();
-        ctx.arc(CX + r * Math.cos(th), CY + r * Math.sin(th), rad, 0, TAU);
+        ctx.arc(cx + r * Math.cos(th), cy + r * Math.sin(th), rad, 0, TAU);
         ctx.fill();
       }
-      if (mode === 'grow') {
-        text(ctx, String(nVis), 540, 1520, 126, theme.ink);
-        text(ctx, 'seeds · 137.508° golden step', 540, 1640, 44, theme.accentInk);
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'BOTANICAL PHYLLOTAXIS');
+        if (mode === 'grow') {
+          text(ctx, String(nVis), rcx, ry + 195, 126, theme.ink);
+          text(ctx, 'SEEDS · 137.508° GOLDEN STEP', rcx, ry + 305, 30, theme.accentInk, { weight: 800 });
+        } else {
+          const isGolden = Math.abs(alpha - GOLD) < 0.03;
+          text(ctx, `${alpha.toFixed(3)}°`, rcx, ry + 195, 118, theme.ink);
+          text(ctx, isGolden ? '✓ THE GOLDEN ANGLE' : 'DIVERGENCE ANGLE', rcx, ry + 305, 34, isGolden ? theme.successInk : theme.accentInk, { weight: 800 });
+        }
+        ctx.save();
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, rx + 70, ry + 390, rw - 140, 16, 8);
+        ctx.fill();
+        ctx.fillStyle = theme.accentInk;
+        rrect(ctx, rx + 70, ry + 390, Math.max(16, (rw - 140) * u), 16, 8);
+        ctx.fill();
+        ctx.restore();
+        text(ctx, 'Fibonacci parastichies: 13 · 21 · 34 · 55', rcx, ry + 485, 28, theme.ink, { weight: 700 });
+        text(ctx, 'φ = (1 + √5) / 2 ≈ 1.61803', rcx, ry + 555, 28, theme.subInk, { weight: 600 });
       } else {
-        text(ctx, `${alpha.toFixed(3)}°`, 540, 1520, 126, theme.ink);
-        text(ctx, Math.abs(alpha - GOLD) < 0.03 ? 'THE GOLDEN ANGLE' : 'angle between seeds', 540, 1640, 48, Math.abs(alpha - GOLD) < 0.03 ? theme.successInk : theme.accentInk);
+        if (mode === 'grow') {
+          text(ctx, String(nVis), 540, 1520, 126, theme.ink);
+          text(ctx, 'seeds · 137.508° golden step', 540, 1640, 44, theme.accentInk);
+        } else {
+          text(ctx, `${alpha.toFixed(3)}°`, 540, 1520, 126, theme.ink);
+          text(ctx, Math.abs(alpha - GOLD) < 0.03 ? 'THE GOLDEN ANGLE' : 'angle between seeds', 540, 1640, 48, Math.abs(alpha - GOLD) < 0.03 ? theme.successInk : theme.accentInk);
+        }
       }
     },
   };
 };
+

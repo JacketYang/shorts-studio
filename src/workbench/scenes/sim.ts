@@ -1,16 +1,19 @@
-import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
-import { TAU, ambient, ball, clamp, halo, hsl, lastLE, lerp, pal, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
-
-const CX = 540;
+import type { AudioEvent, Builder, Ctx } from '../engine/types.ts';
+import { PORTRAIT_LAYOUT } from '../engine/types.ts';
+import { TAU, ambient, ball, clamp, drawHudCard, halo, hsl, lastLE, lerp, pal, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
 /* ---------- Double pendulums with nearly identical starts ---------- */
 export const buildDPend: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 610 : 540;
+  const PY = isLand ? 485 : 790;
+  const L = isLand ? 168 : 235;
   const N: number = p.n ?? 40;
   const dur: number = p.dur ?? 30;
   const mode: 'lines' | 'tips' = p.mode ?? 'lines';
   const eps: number = p.eps ?? 1e-5;
-  const L = 235, PY = 790;
   const g = 9.81;
   const th1 = Array.from({ length: N }, (_, i) => 2.3 + i * eps);
   const th2 = Array.from({ length: N }, () => 2.5);
@@ -29,7 +32,7 @@ export const buildDPend: Builder = (c, p) => {
     if (s % 8 === 0) {
       const f = new Float32Array(N * 4);
       for (let i = 0; i < N; i++) {
-        const x1 = CX + L * Math.sin(th1[i]), y1 = PY + L * Math.cos(th1[i]);
+        const x1 = cx + L * Math.sin(th1[i]), y1 = PY + L * Math.cos(th1[i]);
         f[i * 4] = x1; f[i * 4 + 1] = y1;
         f[i * 4 + 2] = x1 + L * Math.sin(th2[i]); f[i * 4 + 3] = y1 + L * Math.cos(th2[i]);
       }
@@ -53,6 +56,7 @@ export const buildDPend: Builder = (c, p) => {
   const audio = ambient(c.rng, dur + 0.8, 2.2, 220, voice, p.scale ?? 3);
   const spreadPx = new Float32Array(frames.length);
   let tSplit = -1;
+  let maxSpread = 1;
   for (let fi = 0; fi < frames.length; fi++) {
     const cur = frames[fi];
     let minX = cur[2], maxX = cur[2], minY = cur[3], maxY = cur[3];
@@ -63,7 +67,8 @@ export const buildDPend: Builder = (c, p) => {
     }
     const sp = Math.hypot(maxX - minX, maxY - minY);
     spreadPx[fi] = sp;
-    if (tSplit < 0 && sp >= 48) tSplit = fi / 60;
+    if (sp > maxSpread) maxSpread = sp;
+    if (tSplit < 0 && sp >= (isLand ? 34 : 48)) tSplit = fi / 60;
   }
   if (tSplit > 0) {
     const sc = scaleFreqs(p.scale ?? 3, 440, 6);
@@ -77,16 +82,27 @@ export const buildDPend: Builder = (c, p) => {
     draw(ctx, t) {
       const f = clamp(Math.floor(t * 60), 0, frames.length - 1);
       const cur = frames[f];
+      if (isLand) {
+        ctx.save();
+        ctx.strokeStyle = theme.muted;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([8, 10]);
+        ctx.beginPath();
+        ctx.arc(cx, PY, L * 2, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       if (mode === 'lines') {
-        ctx.lineWidth = 4;
+        ctx.lineWidth = isLand ? 3.2 : 4;
         for (let i = 0; i < N; i++) {
           ctx.save();
           ctx.globalAlpha = theme.isLight ? 0.48 : 0.4;
           ctx.strokeStyle = seriesColor(theme, i, N);
           ctx.beginPath();
-          ctx.moveTo(CX, PY);
+          ctx.moveTo(cx, PY);
           ctx.lineTo(cur[i * 4], cur[i * 4 + 1]);
           ctx.lineTo(cur[i * 4 + 2], cur[i * 4 + 3]);
           ctx.stroke();
@@ -99,7 +115,7 @@ export const buildDPend: Builder = (c, p) => {
         ctx.save();
         ctx.globalAlpha = mode === 'tips' ? 0.65 : 0.45;
         ctx.strokeStyle = col;
-        ctx.lineWidth = mode === 'tips' ? 4 : 3;
+        ctx.lineWidth = mode === 'tips' ? (isLand ? 3.2 : 4) : (isLand ? 2.4 : 3);
         ctx.beginPath();
         const f0 = Math.max(0, f - tl);
         for (let k = f0; k <= f; k++) {
@@ -108,24 +124,54 @@ export const buildDPend: Builder = (c, p) => {
         }
         ctx.stroke();
         ctx.restore();
-        ball(ctx, cur[i * 4 + 2], cur[i * 4 + 3], mode === 'tips' ? 10 : 8, col, 1.4, theme.isLight);
+        ball(ctx, cur[i * 4 + 2], cur[i * 4 + 3], mode === 'tips' ? (isLand ? 8 : 10) : (isLand ? 6.5 : 8), col, 1.4, theme.isLight);
       }
       ctx.fillStyle = theme.ink;
       ctx.beginPath();
-      ctx.arc(CX, PY, 9, 0, TAU);
+      ctx.arc(cx, PY, isLand ? 8 : 9, 0, TAU);
       ctx.fill();
+
       const splitDone = tSplit > 0 && t >= tSplit;
-      text(ctx, `${N} double pendulums`, 540, 1520, 60, theme.ink);
-      text(
-        ctx,
-        splitDone ? `CHAOS SPLIT AT ${tSplit.toFixed(1)}s!` : `offset ${deg < 0.001 ? deg.toExponential(1) : deg.toFixed(4)}° · watch for split`,
-        540,
-        1612,
-        40,
-        splitDone ? theme.successInk : theme.accentInk,
-        { weight: 700 }
-      );
-      text(ctx, `${t.toFixed(1)} s`, 540, 1700, 52, theme.subInk);
+      const offsetStr = deg < 0.001 ? deg.toExponential(1) : deg.toFixed(4);
+      if (isLand) {
+        const hx = 1120, hy = 205, hw = 700, hh = 720;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'DOUBLE PENDULUM CHAOS');
+        text(ctx, `${N} PENDULUMS`, hx + 36, hy + 130, 52, theme.ink, { align: 'left' });
+        text(ctx, `Initial offset: Δθ₀ = ${offsetStr}°`, hx + 36, hy + 195, 28, theme.subInk, { align: 'left', weight: 600 });
+        text(
+          ctx,
+          splitDone ? `CHAOS SPLIT AT ${tSplit.toFixed(1)}s!` : 'Divergence building…',
+          hx + 36,
+          hy + 280,
+          34,
+          splitDone ? theme.successInk : theme.accentInk,
+          { align: 'left', weight: 800 }
+        );
+        const curSpread = spreadPx[f];
+        const frac = clamp(curSpread / Math.max(48, maxSpread * 0.9), 0, 1);
+        text(ctx, `TIP DIVERGENCE · ${Math.round(curSpread)} px`, hx + 36, hy + 368, 22, theme.subInk, { align: 'left', weight: 700 });
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, hx + 36, hy + 402, hw - 72, 24, 12);
+        ctx.fill();
+        ctx.fillStyle = splitDone ? theme.successInk : theme.accentInk;
+        rrect(ctx, hx + 36, hy + 402, Math.max(18, (hw - 72) * frac), 24, 12);
+        ctx.fill();
+        text(ctx, `ELAPSED TIME`, hx + 36, hy + 505, 22, theme.subInk, { align: 'left', weight: 700 });
+        text(ctx, `${t.toFixed(1)} s`, hx + 36, hy + 568, 56, theme.ink, { align: 'left' });
+        text(ctx, `Mode: ${mode === 'tips' ? 'Tip trails only' : 'Full articulated arms'}`, hx + 36, hy + 655, 24, theme.subInk, { align: 'left', weight: 600 });
+      } else {
+        text(ctx, `${N} double pendulums`, 540, 1520, 60, theme.ink);
+        text(
+          ctx,
+          splitDone ? `CHAOS SPLIT AT ${tSplit.toFixed(1)}s!` : `offset ${offsetStr}° · watch for split`,
+          540,
+          1612,
+          40,
+          splitDone ? theme.successInk : theme.accentInk,
+          { weight: 700 }
+        );
+        text(ctx, `${t.toFixed(1)} s`, 540, 1700, 52, theme.subInk);
+      }
     },
   };
 };
@@ -133,8 +179,12 @@ export const buildDPend: Builder = (c, p) => {
 /* ---------- Lorenz attractor butterflies ---------- */
 export const buildLorenz: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 610 : 540;
   const N: number = p.n ?? 10;
   const dur: number = p.dur ?? 23;
+  const eps: number = p.eps ?? 2e-4;
   const sps = 240;
   const warmup = 220;
   const total = Math.floor(dur * sps) + 2 + warmup;
@@ -148,7 +198,7 @@ export const buildLorenz: Builder = (c, p) => {
     { t: 0.1, f: 110, voice: 'pad', d: dur, v: 0.42 },
   ];
   for (let i = 0; i < N; i++) {
-    let x = 1 + i * (p.eps ?? 2e-4), y = 1, z = 1;
+    let x = 1 + i * eps, y = 1, z = 1;
     const xa = new Float32Array(total), ya = new Float32Array(total), za = new Float32Array(total);
     for (let s = 0; s < total; s++) {
       xa[s] = x; ya[s] = y; za[s] = z;
@@ -171,7 +221,10 @@ export const buildLorenz: Builder = (c, p) => {
       const idx = clamp(warmup + Math.floor(t * sps), warmup, total - 1);
       const ph = 0.22 * t;
       const cs = Math.cos(ph), sn = Math.sin(ph);
-      const proj = (x: number, y: number, z: number): [number, number] => [CX + (x * cs - y * sn) * 19.5, 1420 - z * 18.5];
+      const proj = (x: number, y: number, z: number): [number, number] =>
+        isLand
+          ? [cx + (x * cs - y * sn) * 16.5, 920 - z * 13.8]
+          : [cx + (x * cs - y * sn) * 19.5, 1420 - z * 18.5];
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       const tl = 420;
@@ -193,10 +246,44 @@ export const buildLorenz: Builder = (c, p) => {
           ctx.restore();
         }
         const [hx, hy] = proj(X[i][idx], Y[i][idx], Z[i][idx]);
-        ball(ctx, hx, hy, 9, col, 1.6, theme.isLight);
+        ball(ctx, hx, hy, isLand ? 8 : 9, col, 1.6, theme.isLight);
       }
-      text(ctx, `${N} copies · start apart by 0.0002`, 540, 1560, 46, theme.ink);
-      text(ctx, 'the Lorenz attractor · chaos', 540, 1650, 38, theme.accentInk, { weight: 600 });
+      if (isLand) {
+        const hx = 1120, hy = 205, hw = 700, hh = 720;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'LORENZ STRANGE ATTRACTOR');
+        text(ctx, `${N} BUTTERFLY ORBITS`, hx + 36, hy + 130, 48, theme.ink, { align: 'left' });
+        text(ctx, `Start Δx₀ = ${eps} · σ=10 ρ=28 β=8/3`, hx + 36, hy + 190, 26, theme.subInk, { align: 'left', weight: 600 });
+
+        const x0 = X[0][idx], y0 = Y[0][idx], z0 = Z[0][idx];
+        const lobe = x0 >= 0 ? 'RIGHT LOBE (+X)' : 'LEFT LOBE (-X)';
+        text(ctx, lobe, hx + 36, hy + 266, 30, theme.accentInk, { align: 'left', weight: 800 });
+
+        const coords: Array<{ k: string; val: number; norm: number }> = [
+          { k: 'X(t)', val: x0, norm: (x0 + 25) / 50 },
+          { k: 'Y(t)', val: y0, norm: (y0 + 30) / 60 },
+          { k: 'Z(t)', val: z0, norm: z0 / 52 },
+        ];
+        coords.forEach((row, ri) => {
+          const ry = hy + 340 + ri * 78;
+          text(ctx, `${row.k}`, hx + 36, ry, 24, theme.subInk, { align: 'left', weight: 700 });
+          text(ctx, row.val.toFixed(1), hx + hw - 36, ry, 24, theme.ink, { align: 'right', weight: 800 });
+          ctx.fillStyle = theme.muted;
+          rrect(ctx, hx + 130, ry - 9, hw - 260, 18, 9);
+          ctx.fill();
+          ctx.fillStyle = pal(theme, ri);
+          rrect(ctx, hx + 130, ry - 9, Math.max(14, (hw - 260) * clamp(row.norm, 0, 1)), 18, 9);
+          ctx.fill();
+        });
+
+        const dist = N > 1
+          ? Math.hypot(X[N - 1][idx] - x0, Y[N - 1][idx] - y0, Z[N - 1][idx] - z0)
+          : 0;
+        text(ctx, `ORBIT SPREAD (1 vs ${N})`, hx + 36, hy + 595, 22, theme.subInk, { align: 'left', weight: 700 });
+        text(ctx, `${dist.toFixed(1)} units`, hx + 36, hy + 650, 44, dist > 8 ? theme.successInk : theme.ink, { align: 'left' });
+      } else {
+        text(ctx, `${N} copies · start apart by ${eps}`, 540, 1560, 46, theme.ink);
+        text(ctx, 'the Lorenz attractor · chaos', 540, 1650, 38, theme.accentInk, { weight: 600 });
+      }
     },
   };
 };
@@ -204,13 +291,25 @@ export const buildLorenz: Builder = (c, p) => {
 /* ---------- Galton board ---------- */
 export const buildGalton: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const cx = isLand ? 610 : 540;
   const rows: number = p.rows ?? 12;
   const B: number = p.balls ?? 250;
   const rng = c.rng;
-  const dx = 60, pegY0 = 520, rowH = 55, pr = 7, rad = 8, floorY = 1430, ballTau = 0.12;
-  const pegX = (r: number, j: number) => CX + (j - r / 2) * dx;
+  const dx = isLand ? 44 : 60;
+  const pegY0 = isLand ? 245 : 520;
+  const rowH = isLand ? 38 : 55;
+  const pr = isLand ? 5.5 : 7;
+  const rad = isLand ? 6 : 8;
+  const floorY = isLand ? 935 : 1430;
+  const binDivH = isLand ? 225 : 330;
+  const stackStepY = isLand ? 11 : 15;
+  const stackSpreadX = isLand ? 12 : 17;
+  const ballTau = 0.12;
+  const pegX = (r: number, j: number) => cx + (j - r / 2) * dx;
   const pegY = (r: number) => pegY0 + r * rowH;
-  const binX = (k: number) => CX + (k - rows / 2) * dx;
+  const binX = (k: number) => cx + (k - rows / 2) * dx;
   const cnt = new Array(rows + 1).fill(0);
   const sc = scaleFreqs(p.scale ?? 0, 392, 12);
   const voice: AudioEvent['voice'] = p.voice ?? 'tick';
@@ -227,14 +326,14 @@ export const buildGalton: Builder = (c, p) => {
     }
     const bin = j;
     const n = cnt[bin]++;
-    const ex = binX(bin) + ((n % 3) - 1) * 17;
-    const ey = floorY - rad - Math.floor(n / 3) * 15;
+    const ex = binX(bin) + ((n % 3) - 1) * stackSpreadX;
+    const ey = floorY - rad - Math.floor(n / 3) * stackStepY;
     const hit0 = tRel + 0.14;
     const lastHit = hit0 + (rows - 1) * ballTau;
     const lastY = pegY(rows - 1) - pr - rad;
     const tLand = lastHit + Math.sqrt((2 * Math.max(10, ey - lastY)) / 3500) + 0.04;
     balls.push({ tRel, js, bin, tLand, ex, ey, hit0 });
-    for (let r = 0; r < rows; r += 2) audio.push({ t: hit0 + r * ballTau, f: sc[(js[r] + r) % sc.length], voice, v: 0.12, pan: (pegX(r, js[r]) - CX) / 500 });
+    for (let r = 0; r < rows; r += 2) audio.push({ t: hit0 + r * ballTau, f: sc[(js[r] + r) % sc.length], voice, v: 0.12, pan: (pegX(r, js[r]) - cx) / 500 });
     audio.push({ t: tLand, f: 520 + bin * 40, voice, v: 0.16 });
     tRel += Math.max(0.028, 0.25 * Math.pow(0.955, i));
   }
@@ -242,8 +341,9 @@ export const buildGalton: Builder = (c, p) => {
   audio.push({ t: 0.08, f: 98, voice: 'pad', d: tEnd + 2.0, v: 0.35 });
   const binom = (n: number, k: number) => { let r = 1; for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i; return r; };
   const landedT = balls.map((b) => b.tLand).sort((a, b) => a - b);
+  const maxTheoreticalBin = (B * binom(rows, Math.floor(rows / 2))) / Math.pow(2, rows);
   const pos = (b: Ball, t: number): [number, number] => {
-    const topX = CX, topY = 450;
+    const topX = cx, topY = isLand ? 185 : 450;
     const p0y = pegY(0) - pr - rad;
     if (t < b.hit0) { const s = clamp((t - b.tRel) / 0.14, 0, 1); return [topX, lerp(topY, p0y, s * s)]; }
     const r = Math.floor((t - b.hit0) / ballTau);
@@ -251,7 +351,7 @@ export const buildGalton: Builder = (c, p) => {
       const s = (t - b.hit0 - r * ballTau) / ballTau;
       const ax = pegX(r, b.js[r]), ay = pegY(r) - pr - rad;
       const bx = pegX(r + 1, b.js[r + 1]), by = pegY(r + 1) - pr - rad;
-      return [lerp(ax, bx, s), lerp(ay, by, s) - 14 * 4 * s * (1 - s)];
+      return [lerp(ax, bx, s), lerp(ay, by, s) - (isLand ? 10 : 14) * 4 * s * (1 - s)];
     }
     const lastHit = b.hit0 + (rows - 1) * ballTau;
     const ax = pegX(rows - 1, b.js[rows - 1]), ay = pegY(rows - 1) - pr - rad;
@@ -269,22 +369,24 @@ export const buildGalton: Builder = (c, p) => {
       for (let r = 0; r < rows; r++) for (let j = 0; j <= r; j++) { ctx.beginPath(); ctx.arc(pegX(r, j), pegY(r), pr, 0, TAU); ctx.fill(); }
       ctx.restore();
       ctx.strokeStyle = theme.muted;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = isLand ? 2.5 : 3;
       for (let k = 0; k <= rows + 1; k++) {
-        const x = CX + (k - 0.5 - rows / 2) * dx;
+        const x = cx + (k - 0.5 - rows / 2) * dx;
         ctx.beginPath();
-        ctx.moveTo(x, floorY - 330);
+        ctx.moveTo(x, floorY - binDivH);
         ctx.lineTo(x, floorY);
         ctx.stroke();
       }
       ctx.beginPath();
-      ctx.moveTo(CX + (-0.5 - rows / 2) * dx, floorY);
-      ctx.lineTo(CX + (rows + 0.5 - rows / 2) * dx, floorY);
+      ctx.moveTo(cx + (-0.5 - rows / 2) * dx, floorY);
+      ctx.lineTo(cx + (rows + 0.5 - rows / 2) * dx, floorY);
       ctx.stroke();
       let released = 0;
+      const liveBins = new Array(rows + 1).fill(0);
       for (const b of balls) {
         if (t < b.tRel) continue;
         released++;
+        if (t >= b.tLand) liveBins[b.bin]++;
         const [x, y] = pos(b, t);
         ctx.fillStyle = seriesColor(theme, b.bin, rows + 1);
         ctx.beginPath();
@@ -295,13 +397,13 @@ export const buildGalton: Builder = (c, p) => {
       if (a > 0) {
         ctx.save();
         ctx.globalAlpha = 0.85 * a;
-        ctx.setLineDash([14, 12]);
+        ctx.setLineDash([12, 10]);
         ctx.strokeStyle = theme.ink;
-        ctx.lineWidth = 5;
+        ctx.lineWidth = isLand ? 4 : 5;
         ctx.beginPath();
         for (let k = 0; k <= rows; k++) {
           const e = (B * binom(rows, k)) / Math.pow(2, rows);
-          const h = (e / 3) * 15 + rad * 2;
+          const h = (e / 3) * stackStepY + rad * 2;
           const x = binX(k), y = floorY - h;
           if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y);
         }
@@ -310,8 +412,51 @@ export const buildGalton: Builder = (c, p) => {
         ctx.restore();
       }
       const landed = lastLE(landedT, t) + 1;
-      text(ctx, String(Math.min(released, B)), 540, 1560, 96, theme.ink);
-      text(ctx, a > 0.6 ? 'THE BELL CURVE EMERGES' : `${landed} landed · ${rows} rows of pegs`, 540, 1670, a > 0.6 ? 50 : 38, a > 0.6 ? theme.successInk : theme.accentInk);
+      if (isLand) {
+        const hx = 1120, hy = 205, hw = 700, hh = 720;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'BINOMIAL DISTRIBUTION');
+        text(ctx, `${Math.min(released, B)}`, hx + 36, hy + 138, 72, theme.ink, { align: 'left' });
+        text(ctx, `/ ${B} BALLS`, hx + 185, hy + 148, 28, theme.subInk, { align: 'left', weight: 700 });
+        text(
+          ctx,
+          a > 0.6 ? 'THE BELL CURVE EMERGES' : `${landed} landed · ${rows} peg rows`,
+          hx + 36,
+          hy + 220,
+          30,
+          a > 0.6 ? theme.successInk : theme.accentInk,
+          { align: 'left', weight: 800 }
+        );
+
+        // Live Histogram Chart inside HUD Card
+        const chartX = hx + 44, chartY = hy + 300, chartW = hw - 88, chartH = 310;
+        const binW = chartW / (rows + 1);
+        const yMax = Math.max(maxTheoreticalBin * 1.15, ...liveBins, 1);
+        for (let k = 0; k <= rows; k++) {
+          const bh = (liveBins[k] / yMax) * chartH;
+          ctx.fillStyle = seriesColor(theme, k, rows + 1);
+          rrect(ctx, chartX + k * binW + 3, chartY + chartH - bh, Math.max(4, binW - 6), Math.max(2, bh), 6);
+          ctx.fill();
+        }
+        // Ideal Binomial overlay curve
+        ctx.save();
+        ctx.setLineDash([8, 6]);
+        ctx.strokeStyle = theme.ink;
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let k = 0; k <= rows; k++) {
+          const e = (B * binom(rows, k)) / Math.pow(2, rows);
+          const tx = chartX + (k + 0.5) * binW;
+          const ty = chartY + chartH - (e / yMax) * chartH;
+          if (k === 0) ctx.moveTo(tx, ty); else ctx.lineTo(tx, ty);
+        }
+        ctx.stroke();
+        ctx.restore();
+        text(ctx, `LIVE BIN COUNTS VS IDEAL B(${rows}, 0.5)`, hx + 36, hy + 658, 22, theme.subInk, { align: 'left', weight: 700 });
+      } else {
+        text(ctx, String(Math.min(released, B)), 540, 1560, 96, theme.ink);
+        text(ctx, a > 0.6 ? 'THE BELL CURVE EMERGES' : `${landed} landed · ${rows} rows of pegs`, 540, 1670, a > 0.6 ? 50 : 38, a > 0.6 ? theme.successInk : theme.accentInk);
+      }
     },
   };
 };
@@ -329,13 +474,17 @@ function solveCycloid(ratio: number) {
   return (lo + hi) / 2;
 }
 
-function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[]; drop?: number; tCyc?: number; voice?: AudioEvent['voice'] }) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function raceBrachi(c: Parameters<Builder>[0], p: any) {
   const theme = c.theme;
-  const A: [number, number] = [130, 680];
-  const dx = 820, dy = (p.drop ?? 0.45) * dx;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
+  const A: [number, number] = isLand ? [130, 260] : [130, 680];
+  const dx = isLand ? 900 : 820;
+  const dy = isLand ? Math.min(540, (p.drop ?? 0.5) * dx) : (p.drop ?? 0.45) * dx;
   const Bp: [number, number] = [A[0] + dx, A[1] + dy];
   const M = 600;
-  const curves = p.curves;
+  const curves: string[] = p.curves;
   const thB = solveCycloid(dy / dx);
   const rC = dx / (thB - Math.sin(thB));
   const gen = (name: string, u: number): [number, number] => {
@@ -345,7 +494,7 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
       case 'steep': return [A[0] + dx * u, A[1] + dy * (1 - Math.pow(1 - u, 3))];
       case 'sag': return [A[0] + dx * u, A[1] + dy * Math.pow(u, 3)];
       case 'parab': return [A[0] + dx * u, A[1] + dy * (1 - Math.pow(1 - u, 2))];
-      default: return [A[0] + dx * u, A[1] + dy * u + 150 * Math.sin(Math.PI * u)];
+      default: return [A[0] + dx * u, A[1] + dy * u + (isLand ? 130 : 150) * Math.sin(Math.PI * u)];
     }
   };
   const raw = curves.map((nm) => {
@@ -392,11 +541,11 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
       ctx.strokeStyle = theme.ink;
       ctx.lineWidth = 6;
       ctx.beginPath();
-      ctx.moveTo(Bp[0] + 36, Bp[1] - 90);
-      ctx.lineTo(Bp[0] + 36, Bp[1] + 40);
+      ctx.moveTo(Bp[0] + 30, Bp[1] - 80);
+      ctx.lineTo(Bp[0] + 30, Bp[1] + 40);
       ctx.stroke();
-      text(ctx, 'START', A[0], A[1] - 60, 28, theme.subInk);
-      text(ctx, 'FINISH', Bp[0] + 36, Bp[1] - 118, 28, theme.subInk);
+      text(ctx, 'START', A[0] + 20, A[1] - 46, 26, theme.subInk);
+      text(ctx, 'FINISH', Bp[0] + 20, Bp[1] - 104, 26, theme.subInk);
       const ts = t - tStart;
       curves.forEach((_nm, i) => {
         const r = raw[i];
@@ -404,30 +553,62 @@ function raceBrachi(c: { theme: Theme; rng: () => number }, p: { curves: string[
         const s = k >= M ? 0 : (ts - r.T[k]) / (r.T[k + 1] - r.T[k]);
         const x = lerp(r.xs[k], r.xs[Math.min(M, k + 1)], clamp(s, 0, 1));
         const y = lerp(r.ys[k], r.ys[Math.min(M, k + 1)], clamp(s, 0, 1));
-        ball(ctx, x, y - 22, 22, colOf(i), 1.8, theme.isLight);
+        ball(ctx, x, y - (isLand ? 18 : 22), isLand ? 18 : 22, colOf(i), 1.8, theme.isLight);
       });
       const order = curves.map((_, i) => i).sort((a, b) => fin[a] - fin[b]);
-      order.forEach((i, row) => {
-        const y = 1420 + row * 56;
-        const done = t >= fin[i];
-        ctx.fillStyle = colOf(i);
-        ctx.beginPath();
-        ctx.arc(190, y, 15, 0, TAU);
-        ctx.fill();
-        text(ctx, CURVE_NAMES[curves[i]], 225, y, 36, theme.ink, { align: 'left', alpha: done ? 1 : 0.45, weight: 700 });
-        text(ctx, done ? `#${rank[i] + 1}  ${(fin[i] - tStart).toFixed(2)} s` : 'racing…', 900, y, 36, done ? theme.accentInk : theme.subInk, { align: 'right', alpha: done ? 1 : 0.55 });
-      });
+      if (isLand) {
+        const hx = 1140, hy = 205, hw = 690, hh = 720;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'BRACHISTOCHRONE LEADERBOARD');
+        const maxFin = Math.max(...fin) - tStart;
+        order.forEach((i, row) => {
+          const ry = hy + 135 + row * 98;
+          const done = t >= fin[i];
+          const frac = done ? (fin[i] - tStart) / Math.max(0.1, maxFin) : clamp(ts / Math.max(0.1, fin[i] - tStart), 0, 1);
+          ctx.fillStyle = colOf(i);
+          ctx.beginPath();
+          ctx.arc(hx + 46, ry, 14, 0, TAU);
+          ctx.fill();
+          text(ctx, CURVE_NAMES[curves[i]] ?? curves[i], hx + 76, ry, 30, theme.ink, { align: 'left', alpha: done ? 1 : 0.65, weight: 700 });
+          text(ctx, done ? `#${rank[i] + 1}  ${(fin[i] - tStart).toFixed(2)}s` : 'racing…', hx + hw - 36, ry, 28, done && rank[i] === 0 ? theme.successInk : done ? theme.accentInk : theme.subInk, { align: 'right', weight: 800 });
+          ctx.fillStyle = theme.muted;
+          rrect(ctx, hx + 76, ry + 24, hw - 112, 10, 5);
+          ctx.fill();
+          ctx.fillStyle = colOf(i);
+          rrect(ctx, hx + 76, ry + 24, Math.max(10, (hw - 112) * frac), 10, 5);
+          ctx.fill();
+        });
+        text(ctx, 'Fastest descent between A and B', hx + 36, hy + hh - 42, 24, theme.subInk, { align: 'left', weight: 600 });
+      } else {
+        order.forEach((i, row) => {
+          const y = 1420 + row * 56;
+          const done = t >= fin[i];
+          ctx.fillStyle = colOf(i);
+          ctx.beginPath();
+          ctx.arc(190, y, 15, 0, TAU);
+          ctx.fill();
+          text(ctx, CURVE_NAMES[curves[i]], 225, y, 36, theme.ink, { align: 'left', alpha: done ? 1 : 0.45, weight: 700 });
+          text(ctx, done ? `#${rank[i] + 1}  ${(fin[i] - tStart).toFixed(2)} s` : 'racing…', 900, y, 36, done ? theme.accentInk : theme.subInk, { align: 'right', alpha: done ? 1 : 0.55 });
+        });
+      }
     },
   };
 }
 
-function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scale?: number; voice?: AudioEvent['voice'] }) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function raceTauto(c: Parameters<Builder>[0], p: any) {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const N = p.n ?? 8;
   const Tp = 3.6;
   const t0 = 0.22;
-  const rC = 140, topC = 520;
-  const Lc = 600, arcCY = 680;
+  const cycCX = isLand ? 520 : 540;
+  const arcCX = isLand ? 1400 : 540;
+  const rC = isLand ? 116 : 140;
+  const topC = isLand ? 315 : 520;
+  const Lc = isLand ? 460 : 600;
+  const arcCY = isLand ? 115 : 680;
+  const arcSpanX = isLand ? 355 : 440;
   const dur = t0 + Tp * 3.5 + 1.0;
   const fr = Array.from({ length: N }, (_, i) => ((i - (N - 1) / 2) / (N / 2)) * 0.9);
   const w0 = TAU / Tp;
@@ -463,7 +644,7 @@ function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scal
     const s0 = fr[i] * 4 * rC * 0.99;
     const s = s0 * Math.cos(w0 * Math.max(0, ts));
     const th2 = 2 * Math.asin(clamp(s / (4 * rC), -1, 1));
-    return [CX + rC * (th2 + Math.sin(th2)), topC + rC * (1 + Math.cos(th2))];
+    return [cycCX + rC * (th2 + Math.sin(th2)), topC + rC * (1 + Math.cos(th2))];
   };
   const cycTrackCol = theme.accent[0];
   const arcTrackCol = theme.accent[1] ?? theme.accent[2];
@@ -480,16 +661,16 @@ function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scal
       ctx.beginPath();
       for (let i = -100; i <= 100; i++) {
         const th2 = (i / 100) * Math.PI;
-        const x = CX + rC * (th2 + Math.sin(th2)), y = topC + rC * (1 + Math.cos(th2));
+        const x = cycCX + rC * (th2 + Math.sin(th2)), y = topC + rC * (1 + Math.cos(th2));
         if (i === -100) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.stroke();
       ctx.strokeStyle = arcTrackCol;
       ctx.beginPath();
-      const pm = Math.asin(440 / Lc);
+      const pm = Math.asin(arcSpanX / Lc);
       for (let i = -100; i <= 100; i++) {
         const a = (i / 100) * pm;
-        const x = CX + Lc * Math.sin(a), y = arcCY + Lc * Math.cos(a);
+        const x = arcCX + Lc * Math.sin(a), y = arcCY + Lc * Math.cos(a);
         if (i === -100) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.stroke();
@@ -503,8 +684,8 @@ function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scal
         ctx.strokeStyle = theme.successInk;
         ctx.lineWidth = 6;
         ctx.beginPath();
-        ctx.moveTo(CX, topC + 2 * rC + 30);
-        ctx.lineTo(CX, topC - 30);
+        ctx.moveTo(cycCX, topC + 2 * rC + 30);
+        ctx.lineTo(cycCX, topC - 30);
         ctx.stroke();
         ctx.restore();
       }
@@ -512,13 +693,25 @@ function raceTauto(c: { theme: Theme; rng: () => number }, p: { n?: number; scal
       for (let i = 0; i < N; i++) {
         const col = seriesColor(theme, i, N);
         const [x, y] = cycPos(i, ts);
-        ball(ctx, x, y - 20, 20, col, 1.8, theme.isLight);
+        ball(ctx, x, y - (isLand ? 16 : 20), isLand ? 16 : 20, col, 1.8, theme.isLight);
         const a = ts <= 0 ? phi0[i] : arc[af][i];
-        ball(ctx, CX + Lc * Math.sin(a), arcCY + Lc * Math.cos(a) - 20, 20, col, 1.8, theme.isLight);
+        ball(ctx, arcCX + Lc * Math.sin(a), arcCY + Lc * Math.cos(a) - (isLand ? 16 : 20), isLand ? 16 : 20, col, 1.8, theme.isLight);
       }
-      text(ctx, 'CYCLOID BOWL · all arrive together', 540, 880, 38, theme.accentInk);
-      text(ctx, 'CIRCULAR BOWL · they drift apart', 540, 1385, 38, theme.subInk);
-      text(ctx, ts < 0 ? 'release from different heights…' : 'same time, any height', 540, 1520, 50, theme.ink, { alpha: 0.9 });
+      if (isLand) {
+        drawHudCard(ctx, theme, 130, 660, 780, 200, 'LEFT · CYCLOID BOWL');
+        text(ctx, 'All spheres arrive together', 520, 765, 36, theme.accentInk, { weight: 800 });
+        text(ctx, `Period T = ${Tp.toFixed(1)}s (independent of height)`, 520, 818, 24, theme.subInk, { weight: 600 });
+
+        drawHudCard(ctx, theme, 1010, 660, 780, 200, 'RIGHT · CIRCULAR BOWL');
+        text(ctx, 'Outer spheres lag behind', 1400, 765, 36, theme.ink, { weight: 800 });
+        text(ctx, 'Period increases with drop amplitude', 1400, 818, 24, theme.subInk, { weight: 600 });
+
+        text(ctx, ts < 0 ? 'Release from different heights…' : 'Same arrival time from ANY height', layout.w / 2, 950, 40, theme.ink, { alpha: 0.92 });
+      } else {
+        text(ctx, 'CYCLOID BOWL · all arrive together', 540, 880, 38, theme.accentInk);
+        text(ctx, 'CIRCULAR BOWL · they drift apart', 540, 1385, 38, theme.subInk);
+        text(ctx, ts < 0 ? 'release from different heights…' : 'same time, any height', 540, 1520, 50, theme.ink, { alpha: 0.9 });
+      }
     },
   };
 }
@@ -528,11 +721,14 @@ export const buildRace: Builder = (c, p) => (p.mode === 'tauto' ? raceTauto(c, p
 /* ---------- Sieve of Eratosthenes ---------- */
 export const buildSieve: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 100;
   const cols: number = p.cols ?? 10;
   const rows = Math.ceil(N / cols);
-  const cell = Math.min(96, 900 / rows, 960 / cols);
-  const gx = 540 - (cols * cell) / 2, gy = 860 - (rows * cell) / 2;
+  const cell = isLand ? Math.min(78, 760 / rows, 880 / cols) : Math.min(96, 900 / rows, 960 / cols);
+  const gx = (isLand ? 580 : 540) - (cols * cell) / 2;
+  const gy = (isLand ? 575 : 860) - (rows * cell) / 2;
   const crossedAt = new Array(N + 1).fill(Infinity);
   const crossBy = new Array(N + 1).fill(0);
   const comp = new Array(N + 1).fill(false);
@@ -556,7 +752,7 @@ export const buildSieve: Builder = (c, p) => {
     t += 0.48;
     for (let m = q * q; m <= N; m += q) {
       if (!comp[m]) { comp[m] = true; crossedAt[m] = t; crossBy[m] = pi; }
-      audio.push({ t, f: sc[pi * 2 + 7 + ((m / q) % 3)], voice: 'blip', v: 0.35, pan: ((m % cols) / cols - 0.5) });
+      audio.push({ t, f: sc[pi * 2 + 7 + ((m / q) % 3)], voice, v: 0.35, pan: ((m % cols) / cols - 0.5) });
       t += dm;
     }
     t += 0.22;
@@ -575,10 +771,12 @@ export const buildSieve: Builder = (c, p) => {
     draw(ctx, tm) {
       const sk = lastLE(stepT, tm);
       const cur = sk >= 0 && tm < tReveal ? steps[sk] : null;
+      let crossedCount = 0;
       for (let n = 1; n <= N; n++) {
         const [x, y] = cellXY(n);
         const ca = crossedAt[n];
         const isCrossed = ca <= tm;
+        if (isCrossed && n > 1) crossedCount++;
         const isPrime = n > 1 && !comp[n];
         const pop = isCrossed ? clamp((tm - ca) / 0.18, 0, 1) : 0;
         let fill = uncrossedTile;
@@ -605,13 +803,51 @@ export const buildSieve: Builder = (c, p) => {
           alpha = 1;
         }
         ctx.fillStyle = fill;
-        rrect(ctx, x + 3, y + 3, cell - 6, cell - 6, 10);
+        rrect(ctx, x + 3, y + 3, cell - 6, cell - 6, isLand ? 8 : 10);
         ctx.fill();
         text(ctx, String(n), x + cell / 2, y + cell / 2, cell * 0.38, col, { alpha });
         if (!theme.isLight && isCrossed && pop < 1 && n > 1) halo(ctx, x + cell / 2, y + cell / 2, cell * 0.85, theme.ink, 0.45 * (1 - pop));
       }
-      const label = tm >= tReveal ? `${primeList.length} PRIMES UNDER ${N}` : cur ? `cross out every multiple of ${cur.p}` : 'the sieve of Eratosthenes';
-      text(ctx, label, 540, gy + rows * cell + 90, 50, tm >= tReveal ? theme.accentInk : theme.ink);
+      const label = tm >= tReveal ? `${primeList.length} PRIMES UNDER ${N}` : cur ? `Eliminating multiples of ${cur.p}` : 'Sieve of Eratosthenes';
+      if (isLand) {
+        const hx = 1100, hy = 195, hw = 730, hh = 760;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'SIEVE OF ERATOSTHENES');
+        text(ctx, cur ? `ACTIVE FACTOR: ${cur.p}` : tm >= tReveal ? `${primeList.length} PRIMES FOUND` : 'INITIALIZING GRID', hx + 36, hy + 130, 44, tm >= tReveal ? theme.successInk : theme.accentInk, { align: 'left' });
+        text(ctx, label, hx + 36, hy + 188, 26, theme.subInk, { align: 'left', weight: 600 });
+
+        const compTotal = Math.max(1, N - 1 - primeList.length);
+        const pct = clamp(crossedCount / compTotal, 0, 1);
+        text(ctx, `COMPOSITES CROSSED: ${crossedCount} / ${compTotal}`, hx + 36, hy + 258, 22, theme.subInk, { align: 'left', weight: 700 });
+        ctx.fillStyle = theme.muted;
+        rrect(ctx, hx + 36, hy + 288, hw - 72, 20, 10);
+        ctx.fill();
+        ctx.fillStyle = tm >= tReveal ? theme.successInk : theme.accentInk;
+        rrect(ctx, hx + 36, hy + 288, Math.max(16, (hw - 72) * pct), 20, 10);
+        ctx.fill();
+
+        text(ctx, 'REVEALED PRIMES', hx + 36, hy + 362, 22, theme.subInk, { align: 'left', weight: 700 });
+        const maxShow = Math.min(primeList.length, 30);
+        const pillCols = 6;
+        const pw = (hw - 72 - (pillCols - 1) * 10) / pillCols;
+        const ph = 46;
+        for (let i = 0; i < maxShow; i++) {
+          const pn = primeList[i];
+          const revealed = tm >= tReveal + i * 0.075 || (cur ? pn <= cur.p : false);
+          const colIdx = i % pillCols;
+          const rowIdx = Math.floor(i / pillCols);
+          const px = hx + 36 + colIdx * (pw + 10);
+          const py = hy + 392 + rowIdx * (ph + 10);
+          ctx.fillStyle = revealed ? theme.accentInk : theme.muted;
+          rrect(ctx, px, py, pw, ph, 10);
+          ctx.fill();
+          text(ctx, String(pn), px + pw / 2, py + ph / 2, 22, revealed ? (theme.isLight ? '#ffffff' : '#0f172a') : theme.subInk, { weight: 800, alpha: revealed ? 1 : 0.45 });
+        }
+        if (primeList.length > maxShow) {
+          text(ctx, `+ ${primeList.length - maxShow} more primes up to ${primeList[primeList.length - 1]}`, hx + 36, hy + 706, 22, theme.subInk, { align: 'left', weight: 600 });
+        }
+      } else {
+        text(ctx, label, 540, gy + rows * cell + 90, 50, tm >= tReveal ? theme.accentInk : theme.ink);
+      }
     },
   };
 };

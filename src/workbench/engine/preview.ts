@@ -1,4 +1,4 @@
-import { drawFrame } from './frame.ts';
+import { drawFrame, type FrameChapterBadge } from './frame.ts';
 import { makeAudioBuffer } from './audio.ts';
 import type { LayoutSpec, Scene, Theme } from './types.ts';
 import { PORTRAIT_LAYOUT } from './types.ts';
@@ -14,7 +14,8 @@ export function startPreview(
   theme: Theme,
   hook: string,
   withSound: boolean,
-  layout: LayoutSpec = PORTRAIT_LAYOUT
+  layout: LayoutSpec = PORTRAIT_LAYOUT,
+  chapter?: FrameChapterBadge
 ): PreviewHandle {
   const ctx = canvas.getContext('2d')!;
   let stopped = false;
@@ -49,7 +50,7 @@ export function startPreview(
     }
     ctx.setTransform(canvas.width / layout.w, 0, 0, canvas.height / layout.h, 0, 0);
     ctx.save();
-    drawFrame(ctx, scene, theme, hook, Math.min(t, scene.duration), layout);
+    drawFrame(ctx, scene, theme, hook, Math.min(t, scene.duration), layout, chapter);
     ctx.restore();
     requestAnimationFrame(loop);
   };
@@ -71,11 +72,12 @@ export function drawStill(
   theme: Theme,
   hook: string,
   t: number,
-  layout: LayoutSpec = PORTRAIT_LAYOUT
+  layout: LayoutSpec = PORTRAIT_LAYOUT,
+  chapter?: FrameChapterBadge
 ) {
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(canvas.width / layout.w, 0, 0, canvas.height / layout.h, 0, 0);
   ctx.save();
-  drawFrame(ctx, scene, theme, hook, t, layout);
+  drawFrame(ctx, scene, theme, hook, t, layout, chapter);
   ctx.restore();
 }

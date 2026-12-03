@@ -1657,38 +1657,54 @@ async function startServer() {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  async function probeMediaFile(filePath: string): Promise<{ durationSec: number; hasAudio: boolean }> {
+  async function probeMediaFile(
+    filePath: string
+  ): Promise<{ durationSec: number; hasAudio: boolean; width: number; height: number }> {
     try {
       const { stdout } = await execFileAsync(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', filePath],
+        ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', filePath],
         { timeout: 15_000 }
       );
       const parsed = JSON.parse(stdout) as {
         format?: { duration?: string };
-        streams?: Array<{ codec_type?: string }>;
+        streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
       };
       const dur = Number(parsed.format?.duration ?? 0);
+      const vStream = parsed.streams?.find((s) => s.codec_type === 'video');
       const hasAudio = Boolean(parsed.streams?.some((s) => s.codec_type === 'audio'));
       return {
         durationSec: Number.isFinite(dur) && dur > 0 ? dur : 0,
         hasAudio,
+        width: Number(vStream?.width ?? 0) || 0,
+        height: Number(vStream?.height ?? 0) || 0,
       };
     } catch {
-      return { durationSec: 0, hasAudio: true };
+      return { durationSec: 0, hasAudio: true, width: 0, height: 0 };
     }
   }
 
+  function computeCompilationFadeSec(inputs: Array<{ durationSec: number }>): number {
+    if (inputs.length < 2) return 0;
+    const minDur = Math.min(...inputs.map((x) => x.durationSec || 0));
+    return minDur >= 3.0 ? 0.6 : 0;
+  }
+
   async function stitchNormalizedCompilation(params: {
-    inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }>;
+    inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width?: number; height?: number }>;
     outMp4Path: string;
     aspect: '16:9' | '9:16';
     resolution?: '720' | '1080';
+    fadeSec?: number;
   }): Promise<void> {
     const isLand = params.aspect === '16:9';
     const is1080 = params.resolution === '1080';
     const width = isLand ? (is1080 ? 1920 : 1280) : is1080 ? 1080 : 720;
     const height = isLand ? (is1080 ? 1080 : 720) : is1080 ? 1920 : 1280;
+    const fadeSec =
+      typeof params.fadeSec === 'number'
+        ? params.fadeSec
+        : computeCompilationFadeSec(params.inputs);
 
     const args: string[] = ['-y'];
     for (const inp of params.inputs) {
@@ -1698,12 +1714,23 @@ async function startServer() {
     const filterParts: string[] = [];
     const concatRefs: string[] = [];
     params.inputs.forEach((inp, i) => {
-      filterParts.push(
-        `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1020,setsar=1,fps=30,format=yuv420p[v${i}]`
-      );
+      const needsAmbientBlur =
+        isLand && inp.width && inp.height && inp.width > 0 && inp.height > 0 && inp.width / inp.height < 1.25;
+      if (needsAmbientBlur) {
+        filterParts.push(
+          `[${i}:v]split=2[bg${i}][fg${i}];` +
+            `[bg${i}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=28,eq=brightness=-0.16[bgb${i}];` +
+            `[fg${i}]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs${i}];` +
+            `[bgb${i}][fgs${i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
+        );
+      } else {
+        filterParts.push(
+          `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1020,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
+        );
+      }
       if (inp.hasAudio) {
         filterParts.push(
-          `[${i}:a]aresample=44100:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
+          `[${i}:a]aresample=44100:async=1,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
         );
       } else {
         const dur = Math.max(1, inp.durationSec || 22);
@@ -1714,7 +1741,30 @@ async function startServer() {
       concatRefs.push(`[v${i}][a${i}]`);
     });
 
-    filterParts.push(`${concatRefs.join('')}concat=n=${params.inputs.length}:v=1:a=1[outv][outa]`);
+    const canXfade = fadeSec > 0 && params.inputs.length >= 2 && params.inputs.every((x) => x.durationSec >= fadeSec * 3);
+    if (canXfade) {
+      let curV = '[v0]';
+      let curA = '[a0]';
+      let accDur = Math.max(1, params.inputs[0].durationSec);
+      for (let i = 1; i < params.inputs.length; i++) {
+        const isLast = i === params.inputs.length - 1;
+        const offset = Math.max(0.1, accDur - fadeSec);
+        const outV = isLast ? '[outv_raw]' : `[vx${i}]`;
+        const outA = isLast ? '[outa]' : `[ax${i}]`;
+        filterParts.push(
+          `${curV}[v${i}]xfade=transition=fade:duration=${fadeSec.toFixed(3)}:offset=${offset.toFixed(3)}${outV}`
+        );
+        filterParts.push(
+          `${curA}[a${i}]acrossfade=d=${fadeSec.toFixed(3)}:c1=tri:c2=tri${outA}`
+        );
+        curV = outV;
+        curA = outA;
+        accDur += Math.max(1, params.inputs[i].durationSec) - fadeSec;
+      }
+      filterParts.push(`[outv_raw]format=yuv420p[outv]`);
+    } else {
+      filterParts.push(`${concatRefs.join('')}concat=n=${params.inputs.length}:v=1:a=1[outv][outa]`);
+    }
 
     args.push(
       '-filter_complex',
@@ -1728,7 +1778,7 @@ async function startServer() {
       '-preset',
       'veryfast',
       '-crf',
-      '21',
+      '20',
       '-c:a',
       'aac',
       '-b:a',
@@ -1813,9 +1863,8 @@ async function startServer() {
       const runBuildFromChapters = async (setPhase: (phase: string) => void) => {
         const curDb = loadDb();
         const curDirs = resolveMediaDirectories(curDb.storage_config);
-        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
-        const chapters: CompilationChapter[] = [];
-        let cursorSec = 0;
+        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width: number; height: number }> = [];
+        const rawMeta: Array<{ ch: (typeof rawChapters)[number]; safeName: string; dur: number }> = [];
 
         setPhase(`正在校验 ${rawChapters.length} 个 16:9 章节切片…`);
         for (const ch of rawChapters) {
@@ -1826,25 +1875,33 @@ async function startServer() {
           }
           const probed = await probeMediaFile(fullPath);
           const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(5, Number(ch.duration_sec ?? 24));
-          inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio });
+          inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height });
+          rawMeta.push({ ch, safeName, dur });
+        }
+
+        const fadeSec = computeCompilationFadeSec(inputs);
+        const chapters: CompilationChapter[] = [];
+        let cursorSec = 0;
+        rawMeta.forEach(({ ch, safeName, dur }, idx) => {
           chapters.push({
             timecode: formatTimecode(cursorSec),
-            title: String(ch.title || `Chapter ${chapters.length + 1}`).trim().slice(0, 100),
-            spec_id: String(ch.spec_id || `wb-${chapters.length + 1}`),
+            title: String(ch.title || `Chapter ${idx + 1}`).trim().slice(0, 100),
+            spec_id: String(ch.spec_id || `wb-${idx + 1}`),
             render_id: safeName,
             duration_sec: Math.round(dur),
           });
-          cursorSec += dur;
-        }
+          cursorSec += idx < rawMeta.length - 1 ? Math.max(1, dur - fadeSec) : dur;
+        });
 
         const compId = `cmp-${Date.now().toString(36)}`;
         const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
-        setPhase(`正在用 ffmpeg 拼接 ${chapters.length} 章为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 成片（约 ${Math.round(cursorSec)}s）…`);
+        setPhase(`正在用 ffmpeg 平滑叠化拼接 ${chapters.length} 章为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 成片（约 ${Math.round(cursorSec)}s）…`);
         await stitchNormalizedCompilation({
           inputs,
           outMp4Path,
           aspect: '16:9',
           resolution: resolution === '1080' ? '1080' : '720',
+          fadeSec,
         });
 
         for (const inp of inputs) {
@@ -1945,8 +2002,9 @@ async function startServer() {
   app.post('/api/compilations/build', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, renderIds, title, aspect = '16:9', async: useAsync = false } = req.body ?? {};
+      const { channelId, renderIds, title, aspect = '16:9', resolution = '720', async: useAsync = false } = req.body ?? {};
       const targetAspect: '16:9' | '9:16' = aspect === '9:16' ? '9:16' : '16:9';
+      const targetRes: '720' | '1080' = resolution === '1080' ? '1080' : '720';
       if (!Array.isArray(renderIds) || renderIds.length < 2) {
         return res.status(400).json({ error: '合集至少需要勾选 2 条已完成的渲染任务' });
       }
@@ -1961,9 +2019,8 @@ async function startServer() {
         const curDb = loadDb();
         const curDirs = resolveMediaDirectories(curDb.storage_config);
         const compId = `cmp-${Date.now().toString(36)}`;
-        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
-        const chapters: CompilationChapter[] = [];
-        let cursorSec = 0;
+        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width: number; height: number }> = [];
+        const rawMeta: Array<{ specRec: (typeof curDb.specs)[number]; rnd: (typeof selectedRenders)[number]; dur: number }> = [];
 
         setPhase(`正在准备 ${selectedRenders.length} 条已渲染片段…`);
         for (const rnd of selectedRenders) {
@@ -1986,7 +2043,14 @@ async function startServer() {
           }
           const probed = await probeMediaFile(mp4File);
           const dur = probed.durationSec > 0 ? probed.durationSec : specRec.spec.format.duration_sec;
-          inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio });
+          inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height });
+          rawMeta.push({ specRec, rnd, dur });
+        }
+
+        const fadeSec = computeCompilationFadeSec(inputs);
+        const chapters: CompilationChapter[] = [];
+        let cursorSec = 0;
+        rawMeta.forEach(({ specRec, rnd, dur }, idx) => {
           chapters.push({
             timecode: formatTimecode(cursorSec),
             title: specRec.spec.publish.title,
@@ -1994,16 +2058,17 @@ async function startServer() {
             render_id: rnd.id,
             duration_sec: Math.round(dur),
           });
-          cursorSec += dur;
-        }
+          cursorSec += idx < rawMeta.length - 1 ? Math.max(1, dur - fadeSec) : dur;
+        });
 
         const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
-        setPhase(`正在用 ffmpeg 拼接 ${chapters.length} 条片段为 ${targetAspect} 合集…`);
+        setPhase(`正在用 ffmpeg 叠化拼接 ${chapters.length} 条片段为 ${targetAspect} 合集…`);
         await stitchNormalizedCompilation({
           inputs,
           outMp4Path,
           aspect: targetAspect,
-          resolution: '720',
+          resolution: targetRes,
+          fadeSec,
         });
 
         let remoteUrl: string | null = null;

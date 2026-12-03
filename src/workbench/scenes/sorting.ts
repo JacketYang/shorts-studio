@@ -254,7 +254,7 @@ export const buildSorting: Builder = (c, p) => {
           ctx.fillRect(layout.w / 2 - wd / 2, topY + i * rh, wd, Math.max(1, rh - 1));
         }
       } else {
-        const cx = layout.w / 2, cy = isLand ? 520 : 900, r = isLand ? 330 : 450;
+        const cx = layout.w / 2, cy = isLand ? 515 : 900, r = isLand ? 320 : 450;
         for (let i = 0; i < n; i++) {
           const a0 = -Math.PI / 2 + (i / n) * TAU;
           ctx.fillStyle = col(i, arr[i]);
@@ -265,9 +265,9 @@ export const buildSorting: Builder = (c, p) => {
           ctx.fill();
         }
       }
-      text(ctx, info.label, layout.w / 2, isLand ? 905 : 1560, isLand ? 48 : 68, theme.ink);
-      text(ctx, sweeping && sw >= n ? '✓ SORTED · ' + info.label.toUpperCase() : info.big + '  ·  ' + n + ' elements', layout.w / 2, isLand ? 960 : 1637, isLand ? 30 : 40, sweeping ? theme.successInk : theme.accentInk);
-      text(ctx, `${cmpC[s].toLocaleString('en-US')} comparisons · ${wrC[s].toLocaleString('en-US')} writes`, layout.w / 2, isLand ? 1010 : 1705, isLand ? 26 : 34, theme.subInk, { weight: 600 });
+      text(ctx, info.label, layout.w / 2, isLand ? 896 : 1560, isLand ? 46 : 68, theme.ink);
+      text(ctx, sweeping && sw >= n ? '✓ SORTED · ' + info.label.toUpperCase() : info.big + '  ·  ' + n + ' elements', layout.w / 2, isLand ? 946 : 1637, isLand ? 28 : 40, sweeping ? theme.successInk : theme.accentInk);
+      text(ctx, `${cmpC[s].toLocaleString('en-US')} comparisons · ${wrC[s].toLocaleString('en-US')} writes`, layout.w / 2, isLand ? 990 : 1705, isLand ? 24 : 34, theme.subInk, { weight: 600 });
     },
   };
 };

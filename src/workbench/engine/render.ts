@@ -8,7 +8,7 @@ import {
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
 } from 'mediabunny';
-import { drawFrame } from './frame.ts';
+import { drawFrame, type FrameChapterBadge } from './frame.ts';
 import { makeAudioBuffer, SR } from './audio.ts';
 import type { LayoutSpec, Scene, Theme } from './types.ts';
 import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from './types.ts';
@@ -20,6 +20,7 @@ export interface RenderOpts {
   bitrate: number;
   onProgress: (p: number, stage: string) => void;
   token: { cancelled: boolean };
+  chapter?: FrameChapterBadge;
 }
 
 export interface RenderResult {
@@ -102,7 +103,7 @@ async function encodeWebCodecs(scene: Scene, theme: Theme, hook: string, audio: 
       throw new Error('cancelled');
     }
     ctx.save();
-    drawFrame(ctx, scene, theme, hook, i / o.fps, layout);
+    drawFrame(ctx, scene, theme, hook, i / o.fps, layout, o.chapter);
     ctx.restore();
     await vs.add(i / o.fps, 1 / o.fps);
     if (i % 5 === 0) {
@@ -165,7 +166,7 @@ async function recordRealtime(scene: Scene, theme: Theme, hook: string, audio: A
         return;
       }
       ctx.save();
-      drawFrame(ctx, scene, theme, hook, t, layout);
+      drawFrame(ctx, scene, theme, hook, t, layout, o.chapter);
       ctx.restore();
       o.onProgress(t / scene.duration, '实时录制中');
       rafId = requestAnimationFrame(step);

@@ -20,7 +20,8 @@ function wrap(ctx: Ctx, s: string, maxW: number): string[] {
 function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
   const w = layout.w;
   const h = layout.h;
-  const cy = Math.round(h * 0.47);
+  const isLand = layout.kind === 'landscape';
+  const cy = isLand ? Math.round(h * 0.52) : Math.round(h * 0.47);
   const g = ctx.createLinearGradient(0, 0, 0, h);
   g.addColorStop(0, theme.bg[0]);
   g.addColorStop(1, theme.bg[1]);
@@ -80,32 +81,35 @@ function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
     ctx.lineWidth = 1.5;
     for (let x = 90; x < w; x += 90) {
       ctx.beginPath();
-      ctx.moveTo(x, 60);
-      ctx.lineTo(x, h - 60);
+      ctx.moveTo(x, isLand ? 128 : 60);
+      ctx.lineTo(x, h - (isLand ? 48 : 60));
       ctx.stroke();
     }
-    for (let y = 90; y < h; y += 90) {
+    for (let y = isLand ? 150 : 90; y < h - 40; y += 90) {
       ctx.beginPath();
       ctx.moveTo(40, y);
       ctx.lineTo(w - 40, y);
       ctx.stroke();
     }
+    ctx.save();
+    ctx.globalAlpha = isLand ? 0.28 : 0.7;
     ctx.strokeStyle = theme.muted;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(w / 2, 80);
-    ctx.lineTo(w / 2, h - 80);
+    ctx.moveTo(w / 2, isLand ? 132 : 80);
+    ctx.lineTo(w / 2, h - (isLand ? 48 : 80));
     ctx.moveTo(60, cy);
     ctx.lineTo(w - 60, cy);
     ctx.stroke();
+    ctx.restore();
   } else if (theme.style === 'bauhaus') {
     ctx.strokeStyle = theme.muted;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(64, 92);
-    ctx.lineTo(w - 64, 92);
-    ctx.moveTo(64, h - 96);
-    ctx.lineTo(w - 64, h - 96);
+    ctx.moveTo(64, isLand ? 124 : 92);
+    ctx.lineTo(w - 64, isLand ? 124 : 92);
+    ctx.moveTo(64, isLand ? h - 44 : h - 96);
+    ctx.lineTo(w - 64, isLand ? h - 44 : h - 96);
     ctx.stroke();
   } else {
     const rg = ctx.createRadialGradient(w / 2, cy, 140, w / 2, cy, Math.max(w, h) * 0.6);
@@ -115,8 +119,14 @@ function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = theme.muted;
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(36, 36, w - 72, h - 72);
+    ctx.strokeRect(32, 32, w - 64, h - 64);
   }
+}
+
+export interface FrameChapterBadge {
+  index: number;
+  total: number;
+  label?: string;
 }
 
 export function drawFrame(
@@ -125,23 +135,41 @@ export function drawFrame(
   theme: Theme,
   hook: string,
   t: number,
-  layout: LayoutSpec = PORTRAIT_LAYOUT
+  layout: LayoutSpec = PORTRAIT_LAYOUT,
+  chapter?: FrameChapterBadge
 ) {
   const w = layout.w;
+  const h = layout.h;
   const isLand = layout.kind === 'landscape';
   drawStageBackground(ctx, theme, layout);
   ctx.save();
   scene.draw(ctx, t);
   ctx.restore();
+
+  if (isLand && chapter) {
+    ctx.save();
+    ctx.font = `700 22px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = theme.accentInk;
+    ctx.fillText(`CHAPTER ${String(chapter.index).padStart(2, '0')} / ${String(chapter.total).padStart(2, '0')}`, 64, 58);
+    if (scene.duration > 0) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.subInk;
+      ctx.fillText(`${Math.min(t, scene.duration).toFixed(1)}s / ${scene.duration.toFixed(0)}s`, w - 64, 58);
+    }
+    ctx.restore();
+  }
+
   if (hook) {
     ctx.save();
-    ctx.font = `800 ${isLand ? 50 : 64}px ${FONT}`;
+    ctx.font = `800 ${isLand ? 42 : 64}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    let lines = wrap(ctx, hook, isLand ? 1400 : 920);
+    let lines = wrap(ctx, hook, isLand ? (chapter ? 1080 : 1460) : 920);
     if (lines.length > 2) {
-      ctx.font = `800 ${isLand ? 42 : 52}px ${FONT}`;
-      lines = wrap(ctx, hook, isLand ? 1480 : 940);
+      ctx.font = `800 ${isLand ? 36 : 52}px ${FONT}`;
+      lines = wrap(ctx, hook, isLand ? (chapter ? 1160 : 1540) : 940);
     }
     const pop = clamp(t / 0.25, 0, 1);
     const a = 0.9 + 0.1 * pop;
@@ -154,16 +182,16 @@ export function drawFrame(
       ctx.shadowBlur = 6;
     }
     ctx.fillStyle = theme.ink;
-    const lh = lines.length > 2 ? (isLand ? 48 : 60) : (isLand ? 56 : 72);
-    const y0 = (isLand ? 84 : 236) - ((lines.length - 1) * lh) / 2 + (1 - pop) * -6;
-    lines.slice(0, 3).forEach((l, i) => ctx.fillText(l, w / 2, y0 + i * lh));
+    const lh = lines.length > 2 ? (isLand ? 40 : 60) : (isLand ? 46 : 72);
+    const y0 = (isLand ? 58 : 236) - ((lines.length - 1) * lh) / 2 + (1 - pop) * -6;
+    lines.slice(0, isLand ? 2 : 3).forEach((l, i) => ctx.fillText(l, w / 2, y0 + i * lh));
     ctx.restore();
   }
   if (scene.duration > 0) {
     const p = clamp(t / scene.duration, 0, 1);
-    const barW = isLand ? 760 : 540;
+    const barW = isLand ? 960 : 540;
     const barX = (w - barW) / 2;
-    const barY = isLand ? 132 : 314;
+    const barY = isLand ? 108 : 314;
     ctx.save();
     ctx.globalAlpha = theme.isLight ? 0.24 : 0.28;
     ctx.fillStyle = theme.muted;
@@ -173,4 +201,5 @@ export function drawFrame(
     ctx.fillRect(barX, barY, Math.max(8, barW * p), 5);
     ctx.restore();
   }
+  void h;
 }

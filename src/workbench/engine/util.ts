@@ -277,3 +277,32 @@ export function lastLE(arr: ArrayLike<number>, x: number) {
 }
 
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
+
+export function drawHudCard(
+  ctx: Ctx,
+  theme: Theme,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  kicker?: string
+) {
+  ctx.save();
+  ctx.fillStyle = theme.isLight ? 'rgba(255,255,255,0.68)' : 'rgba(10,16,32,0.52)';
+  rrect(ctx, x, y, w, h, 22);
+  ctx.fill();
+  ctx.strokeStyle = theme.muted;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (kicker) {
+    text(ctx, kicker, x + 32, y + 36, 22, theme.accentInk, { align: 'left', weight: 800, alpha: 0.92 });
+    ctx.strokeStyle = theme.muted;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x + 28, y + 62);
+    ctx.lineTo(x + w - 28, y + 62);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+

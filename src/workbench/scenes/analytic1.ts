@@ -1,6 +1,6 @@
 import type { AudioEvent, Builder } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
-import { TAU, ball, clamp, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
+import { TAU, ball, clamp, drawHudCard, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
 /* ---------- Pendulum wave ---------- */
 export const buildPendWave: Builder = (c, p) => {
@@ -19,7 +19,6 @@ export const buildPendWave: Builder = (c, p) => {
   const dur = loopFade ? T : T + 1.4;
 
   if (loopFade) {
-    // Cold-start alignment bell chord so t=0 starts bright and matches loop seam
     audio.push({ t: 0.04, f: 261.63, voice: 'bell', v: 0.36, pan: -0.25 });
     audio.push({ t: 0.05, f: 329.63, voice: 'bell', v: 0.34, pan: 0 });
     audio.push({ t: 0.06, f: 392.0, voice: 'bell', v: 0.34, pan: 0.25 });
@@ -38,19 +37,19 @@ export const buildPendWave: Builder = (c, p) => {
   audio.push({ t: chordT + 0.06, f: sc[Math.min(N - 1, 7)], voice: 'celesta', v: 0.42, pan: 0.25 });
 
   const pos = (i: number, t: number) => Math.sin(TAU * f[i] * t);
-  const span = view === 'rails' ? (isLand ? 620 : 1050) : (isLand ? 1420 : 880);
+  const span = view === 'rails' ? (isLand ? 630 : 1050) : (isLand ? 1540 : 880);
   const sp = span / Math.max(1, N - 1);
-  const r = clamp(sp * 0.38, 6, 22);
+  const r = clamp(sp * 0.38, 6, isLand ? 20 : 22);
   const centerX = layout.w / 2;
   const xy = (i: number, t: number): [number, number] => {
     const s = pos(i, t);
     if (view === 'rails') {
       return isLand
-        ? [centerX + 580 * s, 210 + i * sp]
+        ? [centerX + 680 * s, 185 + i * sp]
         : [centerX + 420 * s, 420 + i * sp];
     }
     return isLand
-      ? [250 + i * sp, 530 + 270 * s]
+      ? [190 + i * sp, 505 + 255 * s]
       : [100 + i * sp, 900 + 470 * s];
   };
 
@@ -65,14 +64,14 @@ export const buildPendWave: Builder = (c, p) => {
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         if (view === 'rails') {
-          const yLine = (isLand ? 210 : 420) + i * sp;
-          const xHalf = isLand ? 580 : 420;
+          const yLine = (isLand ? 185 : 420) + i * sp;
+          const xHalf = isLand ? 680 : 420;
           ctx.moveTo(centerX - xHalf, yLine);
           ctx.lineTo(centerX + xHalf, yLine);
         } else {
-          const xLine = (isLand ? 250 : 100) + i * sp;
-          const yMid = isLand ? 530 : 900;
-          const yAmp = isLand ? 270 : 470;
+          const xLine = (isLand ? 190 : 100) + i * sp;
+          const yMid = isLand ? 505 : 900;
+          const yAmp = isLand ? 255 : 470;
           ctx.moveTo(xLine, yMid - yAmp);
           ctx.lineTo(xLine, yMid + yAmp);
         }
@@ -121,25 +120,44 @@ export const buildPendWave: Builder = (c, p) => {
         ctx.fillRect(0, 0, layout.w, layout.h);
         ctx.restore();
       }
-      const labelY = isLand ? 905 : view === 'rails' ? 1520 : 1470;
-      const timerY = isLand ? 975 : 1600;
-      const subY = isLand ? 1030 : 1700;
       const rem = Math.max(0, T - t);
-      if (a > 0.05) {
-        text(ctx, '✓ ALIGNED!', centerX, labelY, isLand ? 58 : 84, theme.successInk, { alpha: a });
-      } else if (loopFade && t >= T - 3.4 && t < T - 0.35) {
-        text(ctx, 'WATCH THE LINE...', centerX, labelY, isLand ? 46 : 62, theme.accentInk, { weight: 800 });
+      if (isLand) {
+        drawHudCard(ctx, theme, 120, 884, 1680, 126);
+        text(ctx, `${Math.min(t, T).toFixed(1)} s`, 170, 947, 64, theme.ink, { align: 'left', alpha: 0.96 });
+        if (a > 0.05) {
+          text(ctx, '✓ ALIGNED!', centerX, 947, 52, theme.successInk, { alpha: a });
+        } else if (loopFade && t >= T - 3.4 && t < T - 0.35) {
+          text(ctx, 'WATCH THE LINE…', centerX, 947, 42, theme.accentInk, { weight: 800 });
+        } else {
+          text(ctx, `${N} PENDULUMS · WAVE PHASE`, centerX, 947, 30, theme.subInk, { weight: 700 });
+        }
+        text(
+          ctx,
+          rem > 0.15 ? `SYNC IN ${rem.toFixed(1)} s` : 'FULL ALIGNMENT',
+          1750,
+          947,
+          32,
+          rem > 0.15 ? theme.accentInk : theme.successInk,
+          { align: 'right', weight: 800 }
+        );
+      } else {
+        const labelY = view === 'rails' ? 1520 : 1470;
+        if (a > 0.05) {
+          text(ctx, '✓ ALIGNED!', centerX, labelY, 84, theme.successInk, { alpha: a });
+        } else if (loopFade && t >= T - 3.4 && t < T - 0.35) {
+          text(ctx, 'WATCH THE LINE...', centerX, labelY, 62, theme.accentInk, { weight: 800 });
+        }
+        text(ctx, `${Math.min(t, T).toFixed(1)} s`, centerX, 1600, 108, theme.ink, { alpha: 0.95 });
+        text(
+          ctx,
+          rem > 0.15 ? `${N} pendulums · sync in ${rem.toFixed(1)} s` : `${N} pendulums · full alignment`,
+          centerX,
+          1700,
+          38,
+          rem > 0.15 ? theme.accentInk : theme.successInk,
+          { weight: 600 }
+        );
       }
-      text(ctx, `${Math.min(t, T).toFixed(1)} s`, centerX, timerY, isLand ? 68 : 108, theme.ink, { alpha: 0.95 });
-      text(
-        ctx,
-        rem > 0.15 ? `${N} pendulums · sync in ${rem.toFixed(1)} s` : `${N} pendulums · full alignment`,
-        centerX,
-        subY,
-        isLand ? 28 : 38,
-        rem > 0.15 ? theme.accentInk : theme.successInk,
-        { weight: 600 }
-      );
     },
   };
 };
@@ -147,12 +165,17 @@ export const buildPendWave: Builder = (c, p) => {
 /* ---------- Orbits that realign ---------- */
 export const buildOrbits: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 14;
   const T: number = p.T ?? 22;
   const K: number = p.K ?? 3;
   const connect: boolean = p.connect ?? true;
-  const CX = 540, CY = 880;
-  const rad = (i: number) => 110 + (i * 330) / (N - 1);
+  const CX = isLand ? 620 : 540;
+  const CY = isLand ? 565 : 880;
+  const rInner = isLand ? 84 : 110;
+  const rSpan = isLand ? 276 : 330;
+  const rad = (i: number) => rInner + (i * rSpan) / (N - 1);
   const revs = (i: number) => K + (N - 1 - i);
   const sc = scaleFreqs(p.scale ?? 2, 329.63, N);
   const voice: AudioEvent['voice'] = p.voice ?? 'celesta';
@@ -185,7 +208,7 @@ export const buildOrbits: Builder = (c, p) => {
       ctx.lineWidth = 3 + 5 * flashT;
       ctx.beginPath();
       ctx.moveTo(CX, CY);
-      ctx.lineTo(CX, CY - rad(N - 1) - 24);
+      ctx.lineTo(CX, CY - rad(N - 1) - 20);
       ctx.stroke();
       ctx.restore();
       if (connect) {
@@ -206,7 +229,7 @@ export const buildOrbits: Builder = (c, p) => {
         const col = seriesColor(theme, i, N);
         const a = ang(i, t);
         const w = (TAU * revs(i)) / T;
-        ctx.lineWidth = 7;
+        ctx.lineWidth = isLand ? 6 : 7;
         ctx.lineCap = 'round';
         const seg = 14;
         const len = Math.min(0.9, 0.35 * w * 0.5 + 0.2);
@@ -222,11 +245,40 @@ export const buildOrbits: Builder = (c, p) => {
         const x = CX + rad(i) * Math.cos(a), y = CY + rad(i) * Math.sin(a);
         const k = Math.floor((revs(i) * t) / T);
         const fl = Math.max(0, 1 - (t - (k * T) / revs(i)) / 0.25);
-        ball(ctx, x, y, 11 + 4 * fl, col, 1.6 + fl * 0.6, theme.isLight);
+        ball(ctx, x, y, (isLand ? 9.5 : 11) + 4 * fl, col, 1.6 + fl * 0.6, theme.isLight);
       }
-      text(ctx, `${Math.min(t, T).toFixed(1)} s`, 540, 1480, 125, theme.ink, { alpha: 0.95 });
       const rem = Math.max(0, T - t);
-      text(ctx, flashT > 0.4 ? 'ALL ALIGNED!' : `${N} orbits · sync in ${rem.toFixed(1)} s`, 540, 1600, flashT > 0.4 ? 74 : 44, flashT > 0.4 ? theme.successInk : theme.accentInk);
+      if (isLand) {
+        const rx = 1130, ry = 205, rw = 690, rh = 720, rcx = rx + rw / 2;
+        drawHudCard(ctx, theme, rx, ry, rw, rh, 'RESONANT ORBITAL PHASE');
+        text(ctx, `${Math.min(t, T).toFixed(1)} s`, rcx, ry + 185, 112, theme.ink, { alpha: 0.96 });
+        text(
+          ctx,
+          flashT > 0.4 ? '✓ ALL ALIGNED!' : `${N} orbits · sync in ${rem.toFixed(1)} s`,
+          rcx,
+          ry + 280,
+          flashT > 0.4 ? 48 : 34,
+          flashT > 0.4 ? theme.successInk : theme.accentInk,
+          { weight: 800 }
+        );
+        // Live orbital phase progress strip per body
+        const rowH = Math.min(20, 260 / N);
+        const barMaxW = rw - 170;
+        for (let i = 0; i < N; i++) {
+          const frac = ((revs(i) * Math.min(t, T)) / T) % 1;
+          const by = ry + 350 + i * (rowH + 3);
+          ctx.fillStyle = theme.muted;
+          rrect(ctx, rx + 96, by, barMaxW, Math.max(6, rowH - 4), 4);
+          ctx.fill();
+          ctx.fillStyle = seriesColor(theme, i, N);
+          rrect(ctx, rx + 96, by, Math.max(8, barMaxW * (flashT > 0.4 ? 1 : frac)), Math.max(6, rowH - 4), 4);
+          ctx.fill();
+        }
+        text(ctx, `Period T = ${T}s · Base Revs K = ${K}`, rcx, ry + 665, 24, theme.subInk, { weight: 600 });
+      } else {
+        text(ctx, `${Math.min(t, T).toFixed(1)} s`, 540, 1480, 125, theme.ink, { alpha: 0.95 });
+        text(ctx, flashT > 0.4 ? 'ALL ALIGNED!' : `${N} orbits · sync in ${rem.toFixed(1)} s`, 540, 1600, flashT > 0.4 ? 74 : 44, flashT > 0.4 ? theme.successInk : theme.accentInk);
+      }
     },
   };
 };
@@ -260,6 +312,8 @@ export function simPi(d: number, h1: number, h2: number, x1i: number, x2i: numbe
 
 export const buildPi: Builder = (c, p) => {
   const theme = c.theme;
+  const layout = c.layout ?? PORTRAIT_LAYOUT;
+  const isLand = layout.kind === 'landscape';
   const d: number = p.digits;
   const h1 = 45;
   const h2 = 55 + d * 22;
@@ -299,20 +353,25 @@ export const buildPi: Builder = (c, p) => {
     echo: false,
     draw(ctx, t) {
       const st = state(t);
-      const WX = 110, FY = 1050;
+      const WX = isLand ? 160 : 110;
+      const FY = isLand ? 920 : 1050;
+      const trackW = isLand ? 1660 : 960;
+      const wallH = isLand ? 380 : 330;
       const k = st.k;
       const sinceHit = k >= 1 && t < tN ? (t - (intro + (k - 1) * slot)) : 1;
       const flash = clamp(1 - sinceHit / 0.15, 0, 1);
-      const z = 1 + 0.9 * clamp((t - intro + 0.3) / 1.6, 0, 1);
+      const z = isLand
+        ? 1 + 0.55 * clamp((t - intro + 0.3) / 1.6, 0, 1)
+        : 1 + 0.9 * clamp((t - intro + 0.3) / 1.6, 0, 1);
       ctx.save();
       ctx.translate(WX, FY);
       ctx.scale(z, z);
       ctx.translate(-WX, -FY);
       ctx.fillStyle = theme.ink;
-      ctx.fillRect(WX - 24, FY - 330, 24, 330);
+      ctx.fillRect(WX - 24, FY - wallH, 24, wallH);
       if (!theme.isLight && flash > 0 && res.wall[k]) halo(ctx, WX, FY - 120, 140, theme.ink, flash * 0.7);
       ctx.fillStyle = theme.muted;
-      ctx.fillRect(WX - 24, FY, 960, 8);
+      ctx.fillRect(WX - 24, FY, trackW, 8);
       const bx = WX + st.b, ax = WX + st.a;
       ctx.fillStyle = smallCol;
       rrect(ctx, ax - h1, FY - 2 * h1, 2 * h1, 2 * h1, 12);
@@ -324,11 +383,26 @@ export const buildPi: Builder = (c, p) => {
       text(ctx, mass + ' kg', bx, FY - h2, d >= 3 ? 28 : 34, blockTextCol);
       if (!theme.isLight && flash > 0 && !res.wall[k]) halo(ctx, bx - h2, FY - h2, 120, theme.ink, flash * 0.75);
       ctx.restore();
-      text(ctx, fmtInt(k), 540, 1260, k > 999 ? 220 : 270, theme.ink);
-      text(ctx, 'COLLISIONS', 540, 1410, 50, theme.accentInk);
+
       const show = t >= tN + 0.2;
-      text(ctx, show ? `π ≈ ${piStr}` : `1 kg  vs  ${mass} kg`, 540, 1550, show ? 115 : 50, show ? theme.successInk : theme.ink, { alpha: show ? clamp((t - tN - 0.2) / 0.4, 0, 1) : 0.75 });
-      if (show) text(ctx, `mass ratio 100^${d} → ${N} collisions`, 540, 1660, 38, theme.subInk, { weight: 600 });
+      if (isLand) {
+        const hx = 1140, hy = 165, hw = 680, hh = 340, hcx = hx + hw / 2;
+        drawHudCard(ctx, theme, hx, hy, hw, hh, 'ELASTIC COLLISION COUNTER');
+        text(ctx, fmtInt(k), hx + 210, hy + 195, k > 999 ? 118 : 148, theme.ink, { weight: 800 });
+        text(ctx, 'COLLISIONS', hx + 210, hy + 292, 26, theme.accentInk, { weight: 800 });
+        text(ctx, show ? `π ≈ ${piStr}` : `1 kg vs ${mass} kg`, hx + 515, hy + 175, show ? 68 : 34, show ? theme.successInk : theme.ink, {
+          alpha: show ? clamp((t - tN - 0.2) / 0.4, 0, 1) : 0.85,
+          weight: 800,
+        });
+        text(ctx, `mass ratio 100^${d}`, hx + 515, hy + 245, 28, theme.subInk, { weight: 600 });
+        void hcx;
+      } else {
+        text(ctx, fmtInt(k), 540, 1260, k > 999 ? 220 : 270, theme.ink);
+        text(ctx, 'COLLISIONS', 540, 1410, 50, theme.accentInk);
+        text(ctx, show ? `π ≈ ${piStr}` : `1 kg  vs  ${mass} kg`, 540, 1550, show ? 115 : 50, show ? theme.successInk : theme.ink, { alpha: show ? clamp((t - tN - 0.2) / 0.4, 0, 1) : 0.75 });
+        if (show) text(ctx, `mass ratio 100^${d} → ${N} collisions`, 540, 1660, 38, theme.subInk, { weight: 600 });
+      }
     },
   };
 };
+
