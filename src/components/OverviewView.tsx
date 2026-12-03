@@ -22,8 +22,10 @@ import {
   computeYppProjection,
   evaluateGates,
 } from '../domain/strategy';
+import { buildRenderedMediaItems } from '../lib/rendered-media';
 import type { StudioState } from '../types/ui';
 import { PaginationBar, paginateSlice } from './PaginationBar';
+import { RenderedMediaGallery } from './RenderedMediaGallery';
 
 type OverviewSection = 'actions' | 'milestones' | 'diagnostics';
 
@@ -153,6 +155,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, on
     ]
   );
 
+  const renderedMediaCount = useMemo(
+    () =>
+      buildRenderedMediaItems({
+        specs: state.specs,
+        renders: state.renders,
+        compilations: state.compilations,
+        videos: state.videos,
+        remoteVideos: state.remote_videos,
+      }).length,
+    [state.specs, state.renders, state.compilations, state.videos, state.remote_videos]
+  );
+
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
@@ -260,7 +274,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, on
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap max-w-full items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1">
           {[
-            { id: 'actions' as const, label: `今日执行与流水线 (${gateAActionPlan.pendingRenderItems.length} 待处理)` },
+            {
+              id: 'actions' as const,
+              label: `今日执行与成片 (${gateAActionPlan.pendingRenderItems.length} 待出片 · ${renderedMediaCount} 已成片)`,
+            },
             { id: 'milestones' as const, label: '12 周门限与 YPP 测算' },
             { id: 'diagnostics' as const, label: `系列诊断与审计日志 (${state.audit_log.length})` },
           ].map((sec) => (
@@ -289,8 +306,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, on
         </div>
       </div>
 
-      {/* Section 1 (Default): Pipeline + Pending Renders + Gate A Action Console */}
+      {/* Section 1 (Default): Pipeline + Pending Renders + Gate A Console + Rendered Showcase + Recent Activity */}
       {activeSection === 'actions' && (
+        <div className="space-y-6">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 flex flex-col gap-4">
             <div>
@@ -597,6 +615,121 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, on
               })}
             </div>
           </div>
+        </div>
+
+        {/* Homepage Rendered Media Showcase (9:16 + 16:9) */}
+        <RenderedMediaGallery
+          state={state}
+          onNavigate={onNavigate}
+          pageSize={6}
+          title="已渲染成片与合集展示"
+          subtitle="首页直达查看已完成渲染的 9:16 竖屏 Shorts 与 16:9 横屏长片，支持在线试播、核对文件大小、下载及前往发布。"
+          headerAction={
+            <button
+              type="button"
+              onClick={() => onNavigate('studio', 'media')}
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              进入完整成片库 ↗
+            </button>
+          }
+        />
+
+        {/* Compact Homepage Recent Activity & Diagnostics Bridge */}
+        <div
+          data-testid="overview-recent-activity-panel"
+          className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                最近运行记录与诊断速览 ({state.audit_log.length})
+              </h2>
+              {diagnostics.bySeries.length > 0 && (
+                <p className="mt-0.5 text-xs text-slate-500">
+                  已同步 {diagnostics.activeCount} 条频道视频 · 近 14 天中位留存{' '}
+                  <span className="font-mono font-semibold text-slate-800">
+                    {diagnostics.recent14MedianStayed.toFixed(1)}%
+                  </span>
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveSection('milestones')}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                查看 12 周门限 →
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('diagnostics')}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                查看完整诊断与日志 →
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="pb-2 pr-4 font-medium">
+                    时间
+                    <span className="ml-1 font-normal text-slate-400">({localTimeZoneLabel()})</span>
+                  </th>
+                  <th className="pb-2 pr-4 font-medium">动作</th>
+                  <th className="pb-2 pr-4 font-medium">对象标识</th>
+                  <th className="pb-2 font-medium">详情</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {state.audit_log.slice(0, 5).map((entry) => {
+                  const rel = formatAuditRelative(entry.at);
+                  const entityBadge = formatAuditEntityLabel(entry.entity);
+                  return (
+                    <tr key={entry.id} className="h-9 hover:bg-slate-50">
+                      <td className="py-1.5 pr-4 tabular-nums whitespace-nowrap text-slate-700">
+                        <span>{formatAuditTime(entry.at)}</span>
+                        {rel && <span className="ml-1.5 text-[11px] text-slate-400">{rel}</span>}
+                      </td>
+                      <td className="py-1.5 pr-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-900">
+                          <span
+                            className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${auditToneDotClass(entry.action)}`}
+                          />
+                          {auditActionLabel(entry.action)}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pr-4 whitespace-nowrap">
+                        <span
+                          title={entry.entity}
+                          className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        >
+                          {entityBadge}
+                        </span>
+                      </td>
+                      <td className="py-1.5 text-slate-600">
+                        <div className="max-w-[420px] truncate" title={auditPayloadSummary(entry.payload)}>
+                          {auditPayloadSummary(entry.payload) || '—'}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {state.audit_log.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-xs text-slate-400">
+                      暂无频道运行日志
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
         </div>
       )}
 

@@ -2,7 +2,7 @@ import type { StudioDatabase } from './store.ts';
 import type { VideoRecord } from '../domain/types.ts';
 
 export type UploadTaskStatus = 'running' | 'completed' | 'failed';
-export type UploadTaskKind = 'video_publish' | 'compilation_publish';
+export type UploadTaskKind = 'video_publish' | 'compilation_publish' | 'compilation_build';
 
 export interface UploadTaskSnapshot<T = unknown> {
   id: string;
@@ -116,7 +116,7 @@ export class UploadTaskRunner {
         (result) => {
           const doneMs = Date.now();
           record.status = 'completed';
-          record.phase = '上传与状态保存完成';
+          record.phase = kind === 'compilation_build' ? '16:9 成片合成与入库完成' : '上传与状态保存完成';
           record.finished_at = new Date(doneMs).toISOString();
           record.finished_ms = doneMs;
           record.result = result;
@@ -124,10 +124,10 @@ export class UploadTaskRunner {
         (err: unknown) => {
           const doneMs = Date.now();
           record.status = 'failed';
-          record.phase = '上传失败';
+          record.phase = kind === 'compilation_build' ? '合成失败' : '上传失败';
           record.finished_at = new Date(doneMs).toISOString();
           record.finished_ms = doneMs;
-          record.error = err instanceof Error ? err.message : '后台上传任务执行失败';
+          record.error = err instanceof Error ? err.message : '后台任务执行失败';
         }
       )
       .finally(() => {

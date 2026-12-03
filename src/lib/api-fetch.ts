@@ -232,6 +232,7 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
   body: Record<string, unknown>,
   options?: {
     targetKey?: string;
+    taskBaseUrl?: string;
     fallbackError?: string;
     pollIntervalMs?: number;
     maxWaitMs?: number;
@@ -239,6 +240,7 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
   }
 ): Promise<SafeJsonResult<T>> {
   const fallbackError = options?.fallbackError ?? '上传发布失败';
+  const taskBaseUrl = (options?.taskBaseUrl ?? '/api/upload/tasks').replace(/\/$/, '');
   const pollIntervalMs = options?.pollIntervalMs ?? 1000;
   const maxWaitMs = options?.maxWaitMs ?? 300_000;
 
@@ -267,7 +269,7 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
       if (isGatewayBlip && options?.targetKey) {
         try {
           const probeRes = await fetch(
-            `/api/upload/tasks/by-target/${encodeURIComponent(options.targetKey)}`,
+            `${taskBaseUrl}/by-target/${encodeURIComponent(options.targetKey)}`,
             { method: 'GET' }
           );
           if (probeRes.ok) {
@@ -304,7 +306,7 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
     if (options?.targetKey) {
       try {
         const probeRes = await fetch(
-          `/api/upload/tasks/by-target/${encodeURIComponent(options.targetKey)}`,
+          `${taskBaseUrl}/by-target/${encodeURIComponent(options.targetKey)}`,
           { method: 'GET' }
         );
         if (probeRes.ok) {
@@ -345,7 +347,7 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
   while (Date.now() - startedAt < maxWaitMs) {
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
     try {
-      const pollRes = await fetch(`/api/upload/tasks/${encodeURIComponent(taskId)}`, {
+      const pollRes = await fetch(`${taskBaseUrl}/${encodeURIComponent(taskId)}`, {
         method: 'GET',
       });
       const pollParsed = await readJsonResponse<{
@@ -424,4 +426,64 @@ export async function postUploadWithPolling<T = Record<string, unknown>>(
     } as T & { error?: string },
   };
 }
+
+export async function postCompilationWithPolling<T = Record<string, unknown>>(
+  url: string,
+  body: Record<string, unknown>,
+  options?: {
+    channelId?: string;
+    fallbackError?: string;
+    pollIntervalMs?: number;
+    maxWaitMs?: number;
+    onProgress?: (progress: UploadTaskProgress) => void;
+  }
+): Promise<SafeJsonResult<T>> {
+  return postUploadWithPolling<T>(url, body, {
+    targetKey: options?.channelId ? `build:${options.channelId}` : undefined,
+    taskBaseUrl: '/api/compilations/tasks',
+    fallbackError: options?.fallbackError ?? '合成 16:9 长片失败',
+    pollIntervalMs: options?.pollIntervalMs ?? 1200,
+    maxWaitMs: options?.maxWaitMs ?? 480_000,
+    onProgress: options?.onProgress,
+  });
+}
+
+/**
+ * 上传二进制媒体分片（自动使用 readJsonResponse 防 502 HTML 解析崩溃，并在遇到 502/503/504 时自动重试 1 次）。
+ */
+export async function postBinaryWithRetry<T = Record<string, unknown>>(
+  url: string,
+  blob: Blob,
+  contentType: string,
+  fallbackError = '上传媒体失败'
+): Promise<SafeJsonResult<T>> {
+  let lastResult: SafeJsonResult<T> | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType },
+        body: blob,
+      });
+      const parsed = await readJsonResponse<T>(res, fallbackError);
+      if (parsed.ok) return parsed;
+      lastResult = parsed;
+      const isTransient = parsed.status === 502 || parsed.status === 503 || parsed.status === 504;
+      if (!isTransient || attempt === 1) return parsed;
+    } catch (err) {
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 0,
+          data: {
+            error: `${fallbackError}：${err instanceof Error ? err.message : '网络中断'}`,
+          } as T & { error?: string },
+        };
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+  return lastResult ?? { ok: false, status: 500, data: { error: fallbackError } as T & { error?: string } };
+}
+
 

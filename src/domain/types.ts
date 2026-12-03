@@ -632,6 +632,8 @@ export interface CompilationRecord {
   chapters: CompilationChapter[];
   description_text: string;
   remote_url?: string | null;
+  file_ready?: boolean;
+  file_bytes?: number | null;
   yt_video_id?: string | null;
   privacy?: 'public' | 'unlisted' | 'private';
   published_at?: string | null;

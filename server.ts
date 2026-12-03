@@ -183,9 +183,17 @@ async function ensureRenderedMp4(
     const melId = spec.audio.music?.melody_ref.source === 'library' ? spec.audio.music.melody_ref.id : undefined;
     const melody = melodies.find((m) => m.id === melId);
     fs.writeFileSync(specFile, JSON.stringify({ spec, melody }), 'utf8');
-    await execFileAsync('python3', [path.resolve(process.cwd(), 'workers/render/render_worker.py'), specFile, mp4File], {
-      timeout: 240_000,
-    });
+    try {
+      await execFileAsync('python3', [path.resolve(process.cwd(), 'workers/render/render_worker.py'), specFile, mp4File], {
+        timeout: 240_000,
+      });
+    } catch (pyErr: unknown) {
+      const msg = pyErr instanceof Error ? pyErr.message : String(pyErr);
+      if (msg.includes('No module named')) {
+        throw new Error('当前环境缺少 numpy/Pillow Python 依赖，无法按需导出；请在「制作与渲染」使用浏览器渲染并存入成片。');
+      }
+      throw pyErr;
+    }
     if (storageConfig.driver !== 'local') {
       try {
         const uploaded = await uploadArtifactToStorage({
@@ -279,7 +287,67 @@ async function startServer() {
   app.get('/api/state', (req, res) => {
     const db = loadDb();
     const channelId = typeof req.query.channelId === 'string' ? req.query.channelId : db.channels[0]?.id;
-    res.json({ ...getChannelScopedState(db, channelId), _build: getRuntimeBuildInfo() });
+    const scoped = getChannelScopedState(db, channelId);
+    const dirs = resolveMediaDirectories(db.storage_config);
+
+    const hydratedRenders = scoped.renders.map((r) => {
+      if (r.media_ready && r.media_bytes) return r;
+      const mp4 = path.join(dirs.rendersDir, `${r.id}.mp4`);
+      const webm = path.join(dirs.rendersDir, `${r.id}.webm`);
+      const legacy = path.resolve(process.cwd(), 'data', 'tmp-renders', `${r.id}.mp4`);
+      const existing = fs.existsSync(mp4)
+        ? { path: mp4, ext: 'mp4' as const }
+        : fs.existsSync(webm)
+          ? { path: webm, ext: 'webm' as const }
+          : fs.existsSync(legacy)
+            ? { path: legacy, ext: 'mp4' as const }
+            : null;
+      if (existing) {
+        const size = fs.statSync(existing.path).size;
+        return {
+          ...r,
+          media_ready: true,
+          media_ext: r.media_ext ?? existing.ext,
+          media_bytes: r.media_bytes ?? size,
+        };
+      }
+      if (r.remote_url) {
+        return { ...r, media_ready: true };
+      }
+      return r;
+    });
+
+    const hydratedCompilations = scoped.compilations.map((c) => {
+      const mp4 = path.join(dirs.compilationsDir, `${c.id}.mp4`);
+      const legacy = path.resolve(process.cwd(), 'data', 'tmp-compilations', `${c.id}.mp4`);
+      const localPath = fs.existsSync(mp4) ? mp4 : fs.existsSync(legacy) ? legacy : null;
+      if (localPath) {
+        return {
+          ...c,
+          file_ready: true,
+          file_bytes: fs.statSync(localPath).size,
+        };
+      }
+      if (c.remote_url) {
+        return {
+          ...c,
+          file_ready: true,
+          file_bytes: c.file_bytes ?? null,
+        };
+      }
+      return {
+        ...c,
+        file_ready: false,
+        file_bytes: null,
+      };
+    });
+
+    res.json({
+      ...scoped,
+      renders: hydratedRenders,
+      compilations: hydratedCompilations,
+      _build: getRuntimeBuildInfo(),
+    });
   });
 
   app.get('/api/templates', (_req, res) => {
@@ -642,6 +710,7 @@ async function startServer() {
   // ---------------------------------------------------------------------------
   const aiTasks = new AiTaskRunner();
   const uploadTasks = new UploadTaskRunner();
+  const compilationTasks = new UploadTaskRunner(60 * 60_000);
 
   // Reconcile any stale 'uploading' states left over from prior server restarts
   {
@@ -672,6 +741,23 @@ async function startServer() {
     const task = uploadTasks.getTask(req.params.id);
     if (!task) {
       return res.status(404).json({ error: '上传任务不存在或已过期，请刷新确认发布状态' });
+    }
+    res.json(task);
+  });
+
+  app.get('/api/compilations/tasks/by-target/:targetKey', (req, res) => {
+    const active = compilationTasks.getActiveTaskForTarget(req.params.targetKey);
+    const task = active ?? compilationTasks.getLatestTaskForTarget(req.params.targetKey);
+    if (!task) {
+      return res.json({ status: 'none' });
+    }
+    res.json(task);
+  });
+
+  app.get('/api/compilations/tasks/:id', (req, res) => {
+    const task = compilationTasks.getTask(req.params.id);
+    if (!task) {
+      return res.status(404).json({ error: '合集合成任务不存在或已过期，请在已渲染成片列表确认是否已生成' });
     }
     res.json(task);
   });
@@ -1543,10 +1629,17 @@ async function startServer() {
       if (!fs.existsSync(mp4File) && render.remote_url) {
         return res.redirect(render.remote_url);
       }
+      if (req.query.inline === '1') {
+        return res.sendFile(mp4File, {
+          headers: {
+            'Content-Type': ext === 'webm' ? 'video/webm' : 'video/mp4',
+          },
+        });
+      }
       res.download(mp4File, `${specRec.spec.spec_key}.${ext}`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'MP4 导出失败';
-      res.status(msg.includes('浏览器端渲染') ? 409 : 500).json({ error: msg });
+      res.status(msg.includes('浏览器端渲染') || msg.includes('缺少 numpy') ? 409 : 500).json({ error: msg });
     }
   });
 
@@ -1687,10 +1780,12 @@ async function startServer() {
         title,
         chapters: rawChapters,
         resolution = '720',
+        async: useAsync = false,
       } = (req.body ?? {}) as {
         channelId?: string;
         title?: string;
         resolution?: '720' | '1080';
+        async?: boolean;
         chapters?: Array<{
           fileName: string;
           title: string;
@@ -1704,10 +1799,6 @@ async function startServer() {
       }
 
       const dirs = resolveMediaDirectories(db.storage_config);
-      const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
-      const chapters: CompilationChapter[] = [];
-      let cursorSec = 0;
-
       for (const ch of rawChapters) {
         const safeName = String(ch.fileName ?? '').trim();
         if (!/^[a-zA-Z0-9_-]+\.(mp4|webm)$/.test(safeName)) {
@@ -1717,93 +1808,135 @@ async function startServer() {
         if (!fs.existsSync(fullPath)) {
           return res.status(404).json({ error: `章节临时文件不存在: ${safeName}` });
         }
-        const probed = await probeMediaFile(fullPath);
-        const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(5, Number(ch.duration_sec ?? 24));
-        inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio });
-        chapters.push({
-          timecode: formatTimecode(cursorSec),
-          title: String(ch.title || `Chapter ${chapters.length + 1}`).trim().slice(0, 100),
-          spec_id: String(ch.spec_id || `wb-${chapters.length + 1}`),
-          render_id: safeName,
-          duration_sec: Math.round(dur),
-        });
-        cursorSec += dur;
       }
 
-      const compId = `cmp-${Date.now().toString(36)}`;
-      const outMp4Path = path.join(dirs.compilationsDir, `${compId}.mp4`);
-      await stitchNormalizedCompilation({
-        inputs,
-        outMp4Path,
-        aspect: '16:9',
-        resolution: resolution === '1080' ? '1080' : '720',
-      });
+      const runBuildFromChapters = async (setPhase: (phase: string) => void) => {
+        const curDb = loadDb();
+        const curDirs = resolveMediaDirectories(curDb.storage_config);
+        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
+        const chapters: CompilationChapter[] = [];
+        let cursorSec = 0;
 
-      for (const inp of inputs) {
-        try {
-          fs.unlinkSync(inp.path);
-        } catch {
-          // best-effort temp cleanup
-        }
-      }
-
-      let remoteUrl: string | null = null;
-      if (db.storage_config.driver !== 'local') {
-        try {
-          const uploaded = await uploadArtifactToStorage({
-            cfg: db.storage_config,
-            localFilePath: outMp4Path,
-            category: 'compilations',
-            fileName: `${compId}.mp4`,
+        setPhase(`正在校验 ${rawChapters.length} 个 16:9 章节切片…`);
+        for (const ch of rawChapters) {
+          const safeName = String(ch.fileName ?? '').trim();
+          const fullPath = path.join(curDirs.cacheDir, safeName);
+          if (!fs.existsSync(fullPath)) {
+            throw new Error(`章节临时文件不存在: ${safeName}`);
+          }
+          const probed = await probeMediaFile(fullPath);
+          const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(5, Number(ch.duration_sec ?? 24));
+          inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio });
+          chapters.push({
+            timecode: formatTimecode(cursorSec),
+            title: String(ch.title || `Chapter ${chapters.length + 1}`).trim().slice(0, 100),
+            spec_id: String(ch.spec_id || `wb-${chapters.length + 1}`),
+            render_id: safeName,
+            duration_sec: Math.round(dur),
           });
-          remoteUrl = uploaded.remoteUrl;
-        } catch {
-          // Keep local compilation MP4 available
+          cursorSec += dur;
         }
+
+        const compId = `cmp-${Date.now().toString(36)}`;
+        const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
+        setPhase(`正在用 ffmpeg 拼接 ${chapters.length} 章为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 成片（约 ${Math.round(cursorSec)}s）…`);
+        await stitchNormalizedCompilation({
+          inputs,
+          outMp4Path,
+          aspect: '16:9',
+          resolution: resolution === '1080' ? '1080' : '720',
+        });
+
+        for (const inp of inputs) {
+          try {
+            fs.unlinkSync(inp.path);
+          } catch {
+            // best-effort temp cleanup
+          }
+        }
+
+        let remoteUrl: string | null = null;
+        if (curDb.storage_config.driver !== 'local') {
+          setPhase('正在上传 16:9 成片到对象存储…');
+          try {
+            const uploaded = await uploadArtifactToStorage({
+              cfg: curDb.storage_config,
+              localFilePath: outMp4Path,
+              category: 'compilations',
+              fileName: `${compId}.mp4`,
+            });
+            remoteUrl = uploaded.remoteUrl;
+          } catch {
+            // Keep local compilation MP4 available
+          }
+        }
+
+        const fileBytes = fs.existsSync(outMp4Path) ? fs.statSync(outMp4Path).size : null;
+        const compTitle = String(
+          title || `Satisfying Physics & Music Simulations (${chapters.length} Loops, 16:9)`
+        )
+          .trim()
+          .slice(0, 100);
+        const descriptionText = `${compTitle}\n\nChapters:\n${chapters
+          .map((c) => `${c.timecode} ${c.title}`)
+          .join('\n')}\n\nWatch in 16:9 widescreen — pure deterministic physics & synthesized acoustic audio.\n#satisfying #physics #music`;
+
+        const latestDb = loadDb();
+        const record: CompilationRecord = {
+          id: compId,
+          channel_id: String(channelId),
+          title: compTitle,
+          aspect: '16:9',
+          render_ids: chapters.map((c) => c.spec_id),
+          duration_sec: Math.round(cursorSec),
+          chapters,
+          description_text: descriptionText,
+          remote_url: remoteUrl,
+          file_ready: true,
+          file_bytes: fileBytes,
+          yt_video_id: null,
+          privacy: 'private',
+          published_at: null,
+          created_at: new Date().toISOString(),
+        };
+        latestDb.compilations.unshift(record);
+        latestDb.audit_log.unshift({
+          id: `aud-${Date.now().toString(36)}`,
+          channel_id: String(channelId),
+          actor: 'browser-workbench',
+          action: 'compilation_built',
+          entity: compId,
+          payload: {
+            aspect: '16:9',
+            resolution,
+            count: chapters.length,
+            duration_sec: record.duration_sec,
+            file_bytes: fileBytes,
+            remote_url: remoteUrl,
+          },
+          at: record.created_at,
+        });
+        saveDb(latestDb);
+        return { compilation: record };
+      };
+
+      if (useAsync) {
+        const { task } = compilationTasks.startOrReuseTask(
+          `build:${String(channelId)}`,
+          'compilation_build',
+          `正在启动后台 16:9 合集拼接（${rawChapters.length} 章）…`,
+          runBuildFromChapters
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          phase: task.phase,
+        });
       }
 
-      const compTitle = String(
-        title || `Satisfying Physics & Music Simulations (${chapters.length} Loops, 16:9)`
-      )
-        .trim()
-        .slice(0, 100);
-      const descriptionText = `${compTitle}\n\nChapters:\n${chapters
-        .map((c) => `${c.timecode} ${c.title}`)
-        .join('\n')}\n\nWatch in 16:9 widescreen — pure deterministic physics & synthesized acoustic audio.\n#satisfying #physics #music`;
-
-      const record: CompilationRecord = {
-        id: compId,
-        channel_id: String(channelId),
-        title: compTitle,
-        aspect: '16:9',
-        render_ids: chapters.map((c) => c.spec_id),
-        duration_sec: Math.round(cursorSec),
-        chapters,
-        description_text: descriptionText,
-        remote_url: remoteUrl,
-        yt_video_id: null,
-        privacy: 'private',
-        published_at: null,
-        created_at: new Date().toISOString(),
-      };
-      db.compilations.unshift(record);
-      db.audit_log.unshift({
-        id: `aud-${Date.now().toString(36)}`,
-        channel_id: String(channelId),
-        actor: 'browser-workbench',
-        action: 'compilation_built',
-        entity: compId,
-        payload: {
-          aspect: '16:9',
-          resolution,
-          count: chapters.length,
-          duration_sec: record.duration_sec,
-          remote_url: remoteUrl,
-        },
-        at: record.created_at,
-      });
-      saveDb(db);
-      res.json({ compilation: record });
+      const result = await runBuildFromChapters(() => {});
+      res.json(result);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : '合成 16:9 原生合集失败' });
     }
@@ -1812,7 +1945,7 @@ async function startServer() {
   app.post('/api/compilations/build', async (req, res) => {
     try {
       const db = loadDb();
-      const { channelId, renderIds, title, aspect = '16:9' } = req.body ?? {};
+      const { channelId, renderIds, title, aspect = '16:9', async: useAsync = false } = req.body ?? {};
       const targetAspect: '16:9' | '9:16' = aspect === '9:16' ? '9:16' : '16:9';
       if (!Array.isArray(renderIds) || renderIds.length < 2) {
         return res.status(400).json({ error: '合集至少需要勾选 2 条已完成的渲染任务' });
@@ -1824,104 +1957,134 @@ async function startServer() {
         return res.status(400).json({ error: '所选渲染任务无效或不属于当前频道' });
       }
 
-      const compId = `cmp-${Date.now().toString(36)}`;
-      const dirs = resolveMediaDirectories(db.storage_config);
+      const runStitchExisting = async (setPhase: (phase: string) => void) => {
+        const curDb = loadDb();
+        const curDirs = resolveMediaDirectories(curDb.storage_config);
+        const compId = `cmp-${Date.now().toString(36)}`;
+        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
+        const chapters: CompilationChapter[] = [];
+        let cursorSec = 0;
 
-      const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean }> = [];
-      const chapters: CompilationChapter[] = [];
-      let cursorSec = 0;
-
-      for (const rnd of selectedRenders) {
-        const specRec = db.specs.find((s) => s.id === rnd.spec_id);
-        if (!specRec) continue;
-        const { mp4File } = await ensureRenderedMp4(
-          rnd.id,
-          specRec.spec,
-          db.melodies,
-          {
-            ...db.storage_config,
-            keep_local_cache_after_upload: true,
-          },
-          rnd
-        );
-        if (!mp4File || !fs.existsSync(mp4File)) {
-          return res.status(409).json({
-            error: `片段「${specRec.spec.publish.title}」的成片仅保存在远端存储或尚未渲染，请先确保本地成片存在后再拼接。`,
+        setPhase(`正在准备 ${selectedRenders.length} 条已渲染片段…`);
+        for (const rnd of selectedRenders) {
+          const specRec = curDb.specs.find((s) => s.id === rnd.spec_id);
+          if (!specRec) continue;
+          const { mp4File } = await ensureRenderedMp4(
+            rnd.id,
+            specRec.spec,
+            curDb.melodies,
+            {
+              ...curDb.storage_config,
+              keep_local_cache_after_upload: true,
+            },
+            rnd
+          );
+          if (!mp4File || !fs.existsSync(mp4File)) {
+            throw new Error(
+              `片段「${specRec.spec.publish.title}」的成片仅保存在远端存储或尚未渲染，请先确保本地成片存在后再拼接。`
+            );
+          }
+          const probed = await probeMediaFile(mp4File);
+          const dur = probed.durationSec > 0 ? probed.durationSec : specRec.spec.format.duration_sec;
+          inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio });
+          chapters.push({
+            timecode: formatTimecode(cursorSec),
+            title: specRec.spec.publish.title,
+            spec_id: specRec.id,
+            render_id: rnd.id,
+            duration_sec: Math.round(dur),
           });
+          cursorSec += dur;
         }
-        const probed = await probeMediaFile(mp4File);
-        const dur = probed.durationSec > 0 ? probed.durationSec : specRec.spec.format.duration_sec;
-        inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio });
-        chapters.push({
-          timecode: formatTimecode(cursorSec),
-          title: specRec.spec.publish.title,
-          spec_id: specRec.id,
-          render_id: rnd.id,
-          duration_sec: Math.round(dur),
-        });
-        cursorSec += dur;
-      }
 
-      const outMp4Path = path.join(dirs.compilationsDir, `${compId}.mp4`);
-      await stitchNormalizedCompilation({
-        inputs,
-        outMp4Path,
-        aspect: targetAspect,
-        resolution: '720',
-      });
-
-      let remoteUrl: string | null = null;
-      if (db.storage_config.driver !== 'local') {
-        try {
-          const uploaded = await uploadArtifactToStorage({
-            cfg: db.storage_config,
-            localFilePath: outMp4Path,
-            category: 'compilations',
-            fileName: `${compId}.mp4`,
-          });
-          remoteUrl = uploaded.remoteUrl;
-        } catch {
-          // Keep local compilation MP4 available if remote upload fails
-        }
-      }
-
-      const compTitle = String(title || `Physics & Music Compilation (${chapters.length} Simulations)`).trim().slice(0, 100);
-      const descriptionText = `${compTitle}\n\nChapters:\n${chapters
-        .map((c) => `${c.timecode} ${c.title}`)
-        .join('\n')}\n\n#satisfying #physics #music`;
-
-      const record: CompilationRecord = {
-        id: compId,
-        channel_id: String(channelId),
-        title: compTitle,
-        aspect: targetAspect,
-        render_ids: selectedRenders.map((r) => r.id),
-        duration_sec: Math.round(cursorSec),
-        chapters,
-        description_text: descriptionText,
-        remote_url: remoteUrl,
-        yt_video_id: null,
-        privacy: 'private',
-        published_at: null,
-        created_at: new Date().toISOString(),
-      };
-      db.compilations.unshift(record);
-      db.audit_log.unshift({
-        id: `aud-${Date.now().toString(36)}`,
-        channel_id: String(channelId),
-        actor: 'operator@shorts-studio',
-        action: 'compilation_built',
-        entity: compId,
-        payload: {
+        const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
+        setPhase(`正在用 ffmpeg 拼接 ${chapters.length} 条片段为 ${targetAspect} 合集…`);
+        await stitchNormalizedCompilation({
+          inputs,
+          outMp4Path,
           aspect: targetAspect,
-          count: chapters.length,
-          duration_sec: record.duration_sec,
+          resolution: '720',
+        });
+
+        let remoteUrl: string | null = null;
+        if (curDb.storage_config.driver !== 'local') {
+          setPhase('正在上传合集 MP4 至对象存储…');
+          try {
+            const uploaded = await uploadArtifactToStorage({
+              cfg: curDb.storage_config,
+              localFilePath: outMp4Path,
+              category: 'compilations',
+              fileName: `${compId}.mp4`,
+            });
+            remoteUrl = uploaded.remoteUrl;
+          } catch {
+            // Keep local compilation MP4 available if remote upload fails
+          }
+        }
+
+        const fileBytes = fs.existsSync(outMp4Path) ? fs.statSync(outMp4Path).size : null;
+        const compTitle = String(title || `Physics & Music Compilation (${chapters.length} Simulations)`)
+          .trim()
+          .slice(0, 100);
+        const descriptionText = `${compTitle}\n\nChapters:\n${chapters
+          .map((c) => `${c.timecode} ${c.title}`)
+          .join('\n')}\n\n#satisfying #physics #music`;
+
+        const latestDb = loadDb();
+        const record: CompilationRecord = {
+          id: compId,
+          channel_id: String(channelId),
+          title: compTitle,
+          aspect: targetAspect,
+          render_ids: selectedRenders.map((r) => r.id),
+          duration_sec: Math.round(cursorSec),
+          chapters,
+          description_text: descriptionText,
           remote_url: remoteUrl,
-        },
-        at: record.created_at,
-      });
-      saveDb(db);
-      res.json({ compilation: record });
+          file_ready: true,
+          file_bytes: fileBytes,
+          yt_video_id: null,
+          privacy: 'private',
+          published_at: null,
+          created_at: new Date().toISOString(),
+        };
+        latestDb.compilations.unshift(record);
+        latestDb.audit_log.unshift({
+          id: `aud-${Date.now().toString(36)}`,
+          channel_id: String(channelId),
+          actor: 'operator@shorts-studio',
+          action: 'compilation_built',
+          entity: compId,
+          payload: {
+            aspect: targetAspect,
+            count: chapters.length,
+            duration_sec: record.duration_sec,
+            file_bytes: fileBytes,
+            remote_url: remoteUrl,
+          },
+          at: record.created_at,
+        });
+        saveDb(latestDb);
+        return { compilation: record };
+      };
+
+      if (useAsync) {
+        const { task } = compilationTasks.startOrReuseTask(
+          `build:${String(channelId)}`,
+          'compilation_build',
+          `正在启动后台 ${targetAspect} 合集拼接（${selectedRenders.length} 条）…`,
+          runStitchExisting
+        );
+        return res.status(202).json({
+          async: true,
+          taskId: task.id,
+          status: task.status,
+          phase: task.phase,
+        });
+      }
+
+      const result = await runStitchExisting(() => {});
+      res.json(result);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : '生成合集视频失败' });
     }
@@ -2100,6 +2263,13 @@ async function startServer() {
     if (!fs.existsSync(resolved)) {
       if (comp.remote_url) return res.redirect(comp.remote_url);
       return res.status(404).json({ error: '合集视频文件尚未构建或已被清理，请重新生成' });
+    }
+    if (req.query.inline === '1') {
+      return res.sendFile(resolved, {
+        headers: {
+          'Content-Type': 'video/mp4',
+        },
+      });
     }
     res.download(resolved, `${comp.id}.mp4`);
   });

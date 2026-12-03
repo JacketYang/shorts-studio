@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   Film,
@@ -24,7 +25,13 @@ import { clampTempoScale } from '../workbench/engine/presets';
 import { renderVideo } from '../workbench/engine/render';
 import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from '../workbench/engine/types';
 import { buildScene, themeOf } from '../workbench/scenes';
-import { postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
+import {
+  postBinaryWithRetry,
+  postCompilationWithPolling,
+  postUploadWithPolling,
+  readJsonResponse,
+} from '../lib/api-fetch';
+import { buildRenderedMediaItems, formatMediaBytes } from '../lib/rendered-media';
 import {
   arenaLabel,
   describeSpecPublishStage,
@@ -34,6 +41,7 @@ import {
 } from '../lib/studio-display';
 import { CreativeAudioTuner } from './CreativeAudioTuner';
 import { PaginationBar, paginateSlice } from './PaginationBar';
+import { RenderedMediaGallery } from './RenderedMediaGallery';
 import { SimulationPlayer } from './SimulationPlayer';
 
 interface StudioViewProps {
@@ -135,12 +143,27 @@ export const StudioView: React.FC<StudioViewProps> = ({
     stage: string;
     p: number;
   } | null>(null);
+  const [nativeChapterStates, setNativeChapterStates] = useState<
+    Array<{
+      title: string;
+      engine: string;
+      status: 'pending' | 'rendering' | 'uploading' | 'done' | 'error';
+      pct: number;
+    }>
+  >([]);
+  const [nativeElapsedSec, setNativeElapsedSec] = useState(0);
+  const [lastBuiltCompilationId, setLastBuiltCompilationId] = useState<string | null>(null);
+  const [serverStitchStatus, setServerStitchStatus] = useState<{
+    taskId: string;
+    phase: string;
+    elapsedSec: number;
+  } | null>(null);
   const nativeCancelRef = useRef({ cancelled: false });
 
   const batchSectionRef = useRef<HTMLDivElement | null>(null);
   const compSectionRef = useRef<HTMLDivElement | null>(null);
 
-  const [studioTab, setStudioTab] = useState<'queue' | 'compilations'>('queue');
+  const [studioTab, setStudioTab] = useState<'queue' | 'compilations' | 'media'>('queue');
   const [queueFilter, setQueueFilter] = useState<'all' | 'unrendered' | 'ready'>('all');
   const [queuePage, setQueuePage] = useState(1);
   const [modeBPage, setModeBPage] = useState(1);
@@ -158,6 +181,126 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [creativeNotice, setCreativeNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
   const [renderActionMsg, setRenderActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const renderedMediaCount = useMemo(
+    () =>
+      buildRenderedMediaItems({
+        specs: state.specs,
+        renders: state.renders,
+        compilations: state.compilations,
+        videos: state.videos,
+        remoteVideos: state.remote_videos,
+      }).length,
+    [state.specs, state.renders, state.compilations, state.videos, state.remote_videos]
+  );
+
+  useEffect(() => {
+    if (!nativeRendering) return;
+    const startedAt = Date.now();
+    setNativeElapsedSec(0);
+    const timer = setInterval(() => {
+      setNativeElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [nativeRendering]);
+
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  useEffect(() => {
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const targetKey = `build:${state.channel.id}`;
+
+    const pollTask = async (taskId: string) => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(`/api/compilations/tasks/${encodeURIComponent(taskId)}`);
+        const parsed = await readJsonResponse<{
+          id?: string;
+          status?: 'running' | 'completed' | 'failed';
+          phase?: string;
+          elapsed_ms?: number;
+          result?: {
+            compilation?: { id: string; title: string; chapters?: unknown[]; duration_sec: number };
+          };
+          error?: string;
+        }>(res, '查询后台合集任务失败');
+        if (cancelled) return;
+        if (!parsed.ok) {
+          setServerStitchStatus(null);
+          return;
+        }
+        const t = parsed.data;
+        if (t.status === 'running') {
+          setServerStitchStatus({
+            taskId,
+            phase: t.phase || 'ffmpeg 正在后台拼接 16:9 成片…',
+            elapsedSec: Math.floor((t.elapsed_ms ?? 0) / 1000),
+          });
+          pollTimer = setTimeout(() => void pollTask(taskId), 1500);
+        } else if (t.status === 'completed') {
+          setServerStitchStatus(null);
+          const comp = t.result?.compilation;
+          if (comp) {
+            setLastBuiltCompilationId(comp.id);
+            setCompMsg({
+              ok: true,
+              text: `后台 16:9 合集「${comp.title}」(${comp.duration_sec}s) 已合成完毕！可点击试播或下载 MP4。`,
+            });
+            await onRefreshRef.current();
+          }
+        } else if (t.status === 'failed') {
+          setServerStitchStatus(null);
+          setCompMsg({ ok: false, text: t.error || '后台 16:9 合集合成失败' });
+        }
+      } catch {
+        if (!cancelled) {
+          pollTimer = setTimeout(() => void pollTask(taskId), 2000);
+        }
+      }
+    };
+
+    const probe = async () => {
+      try {
+        const res = await fetch(`/api/compilations/tasks/by-target/${encodeURIComponent(targetKey)}`);
+        if (!res.ok || cancelled) return;
+        const task = (await res.json()) as {
+          id?: string;
+          status?: 'running' | 'completed' | 'failed';
+          phase?: string;
+          elapsed_ms?: number;
+          ended_at?: string;
+          result?: { compilation?: { id: string; title: string; duration_sec: number } };
+          error?: string;
+        };
+        if (cancelled) return;
+        if (task.status === 'running' && task.id) {
+          setServerStitchStatus({
+            taskId: task.id,
+            phase: task.phase || '检测到后台仍有 16:9 合集正在拼接…',
+            elapsedSec: Math.floor((task.elapsed_ms ?? 0) / 1000),
+          });
+          pollTimer = setTimeout(() => void pollTask(task.id!), 1200);
+        } else if (
+          task.status === 'completed' &&
+          task.ended_at &&
+          Date.now() - Date.parse(task.ended_at) < 10 * 60_000 &&
+          task.result?.compilation
+        ) {
+          setLastBuiltCompilationId(task.result.compilation.id);
+        }
+      } catch {
+        // Ignore probe failures on mount
+      }
+    };
+
+    void probe();
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
+  }, [state.channel.id]);
 
   const unrenderedWbRenders = useMemo(() => {
     const list = state.renders.filter((r) => Boolean(r.workbench_meta && !r.media_ready));
@@ -224,6 +367,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
     } else if (initialIntent === 'native_16x9_comp') {
       setStudioTab('compilations');
       setTimeout(() => compSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+      onIntentConsumed?.();
+    } else if (initialIntent === 'media' || initialIntent === 'rendered') {
+      setStudioTab('media');
       onIntentConsumed?.();
     } else if (initialIntent.startsWith('render:')) {
       const targetRenderId = initialIntent.slice(7);
@@ -524,25 +670,36 @@ export const StudioView: React.FC<StudioViewProps> = ({
     e.preventDefault();
     if (compRenderIds.length < 2) return;
     setBusy(true);
-    setCompMsg(null);
+    setCompMsg({ ok: true, text: '正在启动后台 16:9/竖屏合集拼接任务，请勿重复点击…' });
+    setLastBuiltCompilationId(null);
     try {
-      const res = await fetch('/api/compilations/build', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postCompilationWithPolling<{
+        compilation?: { id: string; title: string; aspect?: string; duration_sec: number };
+      }>(
+        '/api/compilations/build',
+        {
           channelId: state.channel.id,
           renderIds: compRenderIds,
           title: compTitle,
           aspect: compAspect,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setCompMsg({ ok: false, text: data.error ?? '生成合集失败' });
+        },
+        {
+          channelId: state.channel.id,
+          fallbackError: '生成合集失败',
+          onProgress: (prog) => {
+            const sec = Math.floor(prog.elapsed_ms / 1000);
+            setCompMsg({ ok: true, text: `${prog.phase}（已耗时 ${sec}s）` });
+          },
+        }
+      );
+      if (!parsed.ok || !parsed.data.compilation) {
+        setCompMsg({ ok: false, text: parsed.data.error ?? '生成合集失败' });
       } else {
+        const cmp = parsed.data.compilation;
+        setLastBuiltCompilationId(cmp.id);
         setCompMsg({
           ok: true,
-          text: `合集「${data.compilation.title}」已生成 (${data.compilation.aspect ?? compAspect} · ${data.compilation.duration_sec}s)，可下载 MP4 或直接上传至 YouTube。`,
+          text: `合集「${cmp.title}」已生成 (${cmp.aspect ?? compAspect} · ${cmp.duration_sec}s)，可立即试播、下载 MP4 或上传至 YouTube。`,
         });
         await onRefresh();
       }
@@ -593,14 +750,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
           onProgress: (p, stage) =>
             setBatchProgress({ idx: i + 1, total: targets.length, title: sp.spec.publish.title, stage, p }),
         });
-        const upRes = await fetch(`/api/renders/${rnd.id}/upload-media?ext=${out.ext}`, {
-          method: 'POST',
-          headers: { 'Content-Type': out.ext === 'webm' ? 'video/webm' : 'video/mp4' },
-          body: out.blob,
-        });
-        if (!upRes.ok) {
-          const errData = await upRes.json().catch(() => ({}));
-          throw new Error(errData.error ?? `上传 ${sp.spec.publish.title} 失败`);
+        const upParsed = await postBinaryWithRetry(
+          `/api/renders/${rnd.id}/upload-media?ext=${out.ext}`,
+          out.blob,
+          out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+          `上传 ${sp.spec.publish.title} 失败`
+        );
+        if (!upParsed.ok) {
+          throw new Error(upParsed.data.error ?? `上传 ${sp.spec.publish.title} 失败`);
         }
         doneCount++;
       }
@@ -609,7 +766,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         ok: true,
         text: batchCancelRef.current.cancelled
           ? `已取消批量渲染，已完成保存 ${doneCount} 条成片。`
-          : `已完成全部 ${doneCount} 条工坊待审视频渲染并存入生产线存储，现在可前往审核放行。`,
+          : `已完成全部 ${doneCount} 条工坊待审视频渲染并存入生产线存储，现在可前往「已渲染成片」试播或审核放行。`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '批量渲染失败';
@@ -628,22 +785,36 @@ export const StudioView: React.FC<StudioViewProps> = ({
     nativeCancelRef.current = { cancelled: false };
     setNativeRendering(true);
     setCompMsg(null);
+    setLastBuiltCompilationId(null);
+    setNativeChapterStates(
+      picks.map((ch) => ({
+        title: ch.spec.title,
+        engine: ch.spec.engine,
+        status: 'pending',
+        pct: 0,
+      }))
+    );
     const width = nativeCompRes === '1080' ? 1920 : 1280;
     const height = nativeCompRes === '1080' ? 1080 : 720;
     const bitrate = nativeCompRes === '1080' ? 7e6 : 3.5e6;
     const uploadedChapters: Array<{ fileName: string; title: string; spec_id: string; duration_sec: number }> = [];
+    let currentIdx = 0;
 
     try {
       for (let i = 0; i < picks.length; i++) {
+        currentIdx = i;
         if (nativeCancelRef.current.cancelled) break;
         const ch = picks[i];
         const scene = buildScene(ch.spec, LANDSCAPE_LAYOUT);
         const theme = themeOf(ch.spec);
+        setNativeChapterStates((prev) =>
+          prev.map((row, idx) => (idx === i ? { ...row, status: 'rendering', pct: 0 } : row))
+        );
         setNativeProgress({
           idx: i + 1,
           total: picks.length,
           title: ch.spec.title,
-          stage: `渲染 16:9 章节 ${i + 1}/${picks.length}`,
+          stage: `正在浏览器编码 16:9 章节 ${i + 1}/${picks.length}`,
           p: 0,
         });
         const out = await renderVideo(scene, theme, ch.spec.hook, {
@@ -652,31 +823,41 @@ export const StudioView: React.FC<StudioViewProps> = ({
           fps: 30,
           bitrate,
           token: nativeCancelRef.current,
-          onProgress: (p, stage) =>
-            setNativeProgress({ idx: i + 1, total: picks.length, title: ch.spec.title, stage, p }),
+          onProgress: (p, stage) => {
+            setNativeProgress({ idx: i + 1, total: picks.length, title: ch.spec.title, stage, p });
+            setNativeChapterStates((prev) =>
+              prev.map((row, idx) => (idx === i ? { ...row, status: 'rendering', pct: Math.round(p * 100) } : row))
+            );
+          },
         });
+        setNativeChapterStates((prev) =>
+          prev.map((row, idx) => (idx === i ? { ...row, status: 'uploading', pct: 99 } : row))
+        );
         setNativeProgress({
           idx: i + 1,
           total: picks.length,
           title: ch.spec.title,
-          stage: '上传章节切片到合成队列',
+          stage: `正在上传章节切片 (${(out.blob.size / 1048576).toFixed(1)} MB)…`,
           p: 0.99,
         });
-        const upRes = await fetch(`/api/compilations/chapters?ext=${out.ext}`, {
-          method: 'POST',
-          headers: { 'Content-Type': out.ext === 'webm' ? 'video/webm' : 'video/mp4' },
-          body: out.blob,
-        });
-        const upData = await upRes.json();
-        if (!upRes.ok) {
-          throw new Error(upData.error ?? `上传章节 ${ch.spec.title} 失败`);
+        const upParsed = await postBinaryWithRetry<{ fileName: string; durationSec?: number }>(
+          `/api/compilations/chapters?ext=${out.ext}`,
+          out.blob,
+          out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+          `上传章节 ${ch.spec.title} 失败`
+        );
+        if (!upParsed.ok || !upParsed.data.fileName) {
+          throw new Error(upParsed.data.error ?? `上传章节 ${ch.spec.title} 失败`);
         }
         uploadedChapters.push({
-          fileName: upData.fileName,
+          fileName: upParsed.data.fileName,
           title: ch.spec.title,
           spec_id: ch.recipeId,
-          duration_sec: upData.durationSec ?? ch.durationSec,
+          duration_sec: upParsed.data.durationSec ?? ch.durationSec,
         });
+        setNativeChapterStates((prev) =>
+          prev.map((row, idx) => (idx === i ? { ...row, status: 'done', pct: 100 } : row))
+        );
       }
 
       if (nativeCancelRef.current.cancelled || uploadedChapters.length < 2) {
@@ -688,32 +869,52 @@ export const StudioView: React.FC<StudioViewProps> = ({
         idx: picks.length,
         total: picks.length,
         title: nativeCompTitle,
-        stage: 'ffmpeg 正在拼接 16:9 章节长片…',
+        stage: '已提交后台 ffmpeg 异步拼接队列（可放心等待，不会因超时中断）…',
         p: 0.99,
       });
 
-      const buildRes = await fetch('/api/compilations/build-from-chapters', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const buildParsed = await postCompilationWithPolling<{
+        compilation?: { id: string; title: string; chapters: unknown[]; duration_sec: number };
+      }>(
+        '/api/compilations/build-from-chapters',
+        {
           channelId: state.channel.id,
           title: nativeCompTitle,
           resolution: nativeCompRes,
           chapters: uploadedChapters,
-        }),
-      });
-      const buildData = await buildRes.json();
-      if (!buildRes.ok) {
-        throw new Error(buildData.error ?? '拼接 16:9 长片失败');
+        },
+        {
+          channelId: state.channel.id,
+          fallbackError: '拼接 16:9 长片失败',
+          onProgress: (prog) => {
+            const sec = Math.floor(prog.elapsed_ms / 1000);
+            setNativeProgress({
+              idx: picks.length,
+              total: picks.length,
+              title: nativeCompTitle,
+              stage: `${prog.phase}（已等待 ${sec}s）`,
+              p: 0.99,
+            });
+          },
+        }
+      );
+
+      if (!buildParsed.ok || !buildParsed.data.compilation) {
+        throw new Error(buildParsed.data.error ?? '拼接 16:9 长片失败');
       }
+      const builtComp = buildParsed.data.compilation;
+      setLastBuiltCompilationId(builtComp.id);
       setCompMsg({
         ok: true,
-        text: `16:9 原生横版合集「${buildData.compilation.title}」(${buildData.compilation.chapters.length} 章 · ${buildData.compilation.duration_sec}s) 已合成完毕！可直接下载或点击「上传至 YouTube」。`,
+        text: `16:9 原生横版合集「${builtComp.title}」(${builtComp.chapters.length} 章 · ${builtComp.duration_sec}s) 已合成完毕！可直接在线试播、下载 MP4 或上传至 YouTube。`,
       });
       await onRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '原生 16:9 合集合成失败';
       if (msg !== 'cancelled') {
+        setNativeChapterStates((prev) =>
+          prev.map((row, idx) => (idx === currentIdx && row.status !== 'done' ? { ...row, status: 'error' } : row))
+        );
         setCompMsg({ ok: false, text: msg });
       }
     } finally {
@@ -801,10 +1002,20 @@ export const StudioView: React.FC<StudioViewProps> = ({
           >
             16:9 长视频合集工坊 ({state.compilations.length})
           </button>
+          <button
+            type="button"
+            data-testid="studio-tab-media"
+            onClick={() => setStudioTab('media')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              studioTab === 'media' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            已渲染成片 ({renderedMediaCount})
+          </button>
         </div>
 
         <div className="font-mono text-xs text-slate-500 tabular-nums">
-          待出片 {unrenderedWbRenders.length} 条 · 已合成合集 {state.compilations.length} 条
+          待出片 {unrenderedWbRenders.length} 条 · 已合成合集 {state.compilations.length} 条 · 成片库 {renderedMediaCount} 条
         </div>
       </div>
 
@@ -1307,6 +1518,20 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         </div>
 
+        {serverStitchStatus && !nativeRendering && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+            <div className="flex items-center gap-2">
+              <Clock className="h-3.5 w-3.5 text-sky-700 shrink-0" />
+              <span>
+                检测到后台仍有 16:9 合集任务正在执行：{serverStitchStatus.phase}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] font-semibold tabular-nums">
+              已耗时 {serverStitchStatus.elapsedSec}s
+            </span>
+          </div>
+        )}
+
         {/* Mode A: Native 16:9 Workbench Compilation Builder */}
         <div
           data-testid="native-16x9-compilation-builder"
@@ -1364,30 +1589,60 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
-            {nativeCompBatch.picks.map((ch, idx) => (
-              <div
-                key={ch.recipeId}
-                className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
-              >
-                <div className="min-w-0">
-                  <div className="font-mono text-[10px] text-slate-500">
-                    #{idx + 1} · {ch.spec.engine} · {ch.durationSec}s
+            {nativeCompBatch.picks.map((ch, idx) => {
+              const chState = nativeRendering ? nativeChapterStates[idx] : undefined;
+              const statusLabel =
+                chState?.status === 'done'
+                  ? '已完成'
+                  : chState?.status === 'uploading'
+                    ? '上传中'
+                    : chState?.status === 'rendering'
+                      ? `${chState.pct}%`
+                      : chState?.status === 'error'
+                        ? '失败'
+                        : chState?.status === 'pending'
+                          ? '排队中'
+                          : null;
+              const statusClass =
+                chState?.status === 'done'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : chState?.status === 'rendering' || chState?.status === 'uploading'
+                    ? 'border-sky-200 bg-sky-50 text-sky-700'
+                    : chState?.status === 'error'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-500';
+              return (
+                <div
+                  key={ch.recipeId}
+                  className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono text-[10px] text-slate-500">
+                      #{idx + 1} · {ch.spec.engine} · {ch.durationSec}s
+                    </div>
+                    <div className="truncate font-medium text-slate-800" title={ch.spec.title}>
+                      {ch.spec.title}
+                    </div>
                   </div>
-                  <div className="truncate font-medium text-slate-800" title={ch.spec.title}>
-                    {ch.spec.title}
-                  </div>
+                  {statusLabel && (
+                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] shrink-0 ${statusClass}`}>
+                      {statusLabel}
+                    </span>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {nativeProgress && (
-            <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-1">
-              <div className="flex items-center justify-between font-mono">
+            <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
                 <span className="truncate font-semibold">
                   章节 [{nativeProgress.idx}/{nativeProgress.total}] {nativeProgress.title}
                 </span>
-                <span>{Math.round(nativeProgress.p * 100)}%</span>
+                <span className="tabular-nums shrink-0">
+                  {Math.round(nativeProgress.p * 100)}% · 已耗时 {nativeElapsedSec}s
+                </span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-sky-200">
                 <div
@@ -1522,13 +1777,31 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
         {compMsg && (
           <div
-            className={`rounded border px-3 py-2 text-xs font-medium ${
+            className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs font-medium ${
               compMsg.ok
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-rose-200 bg-rose-50 text-rose-800'
             }`}
           >
-            {compMsg.text}
+            <span className="min-w-0 flex-1">{compMsg.text}</span>
+            {compMsg.ok && lastBuiltCompilationId && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setStudioTab('media')}
+                  className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                >
+                  去「已渲染成片」试播 ↗
+                </button>
+                <a
+                  href={`/api/compilations/${lastBuiltCompilationId}/mp4`}
+                  className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  <Download className="h-3 w-3" />
+                  下载 MP4
+                </a>
+              </div>
+            )}
           </div>
         )}
 
@@ -1538,6 +1811,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
               {pagedCompilations.items.map((cmp) => {
                 const isCompLocked = Boolean(cmp.yt_video_id);
                 const isCompPublishing = publishingCompId === cmp.id;
+                const fileReady = cmp.file_ready !== false;
                 return (
                 <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                   <div className="min-w-0 flex-1">
@@ -1553,6 +1827,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       </span>
                       <span className="font-medium text-slate-900">
                         {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                          fileReady
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-amber-200 bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {fileReady ? `MP4 ${formatMediaBytes(cmp.file_bytes)}` : '文件待重合成'}
                       </span>
                       {cmp.yt_video_id && (
                         <a
@@ -1575,6 +1858,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      onClick={() => setStudioTab('media')}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Play className="h-3 w-3" />
+                      成片库试播
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleCopyChapters(cmp.id, cmp.description_text)}
                       className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
@@ -1595,12 +1886,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     ) : (
                       <button
                         type="button"
-                        disabled={publishingCompId !== null || !state.channel.oauth_connected}
+                        disabled={publishingCompId !== null || !state.channel.oauth_connected || !fileReady}
                         onClick={() => void handlePublishCompilationYoutube(cmp.id)}
                         title={
-                          state.channel.oauth_connected
-                            ? '后台异步上传 16:9 长视频合集至当前授权频道（自动防止重复上传）'
-                            : '请先在「频道与设置」完成 YouTube OAuth 授权'
+                          !state.channel.oauth_connected
+                            ? '请先在「频道与设置」完成 YouTube OAuth 授权'
+                            : !fileReady
+                              ? '合集 MP4 文件未就绪'
+                              : '后台异步上传 16:9 长视频合集至当前授权频道（自动防止重复上传）'
                         }
                         className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                       >
@@ -1622,6 +1915,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         )}
       </div>
+      )}
+
+      {studioTab === 'media' && (
+        <RenderedMediaGallery
+          state={state}
+          onNavigate={onNavigate}
+          onPublishCompilation={handlePublishCompilationYoutube}
+          publishingCompId={publishingCompId}
+          pageSize={6}
+        />
       )}
 
       {deleteConfirm && (

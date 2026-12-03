@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { postAiWithPolling, postUploadWithPolling, readJsonResponse } from './api-fetch.ts';
+import {
+  postAiWithPolling,
+  postBinaryWithRetry,
+  postCompilationWithPolling,
+  postUploadWithPolling,
+  readJsonResponse,
+} from './api-fetch.ts';
 
 test('readJsonResponse handles non-JSON sandbox timeout plain text cleanly', async () => {
   const res = new Response('The sandbox failed to respond in time.', {
@@ -156,4 +162,68 @@ test('postUploadWithPolling recovers cleanly from initial 502 gateway blip and m
     globalThis.fetch = origFetch;
   }
 });
+
+test('postCompilationWithPolling polls /api/compilations/tasks and postBinaryWithRetry retries once on 502', async () => {
+  const origFetch = globalThis.fetch;
+  let binCalls = 0;
+
+  try {
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      if (url === '/api/compilations/chapters?ext=mp4') {
+        binCalls++;
+        if (binCalls === 1) {
+          return new Response('502 Bad Gateway', { status: 502 });
+        }
+        return new Response(JSON.stringify({ ok: true, fileName: 'ch-1.mp4', durationSec: 24 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/compilations/build-from-chapters') {
+        return new Response(
+          JSON.stringify({
+            async: true,
+            taskId: 'cmptask-1',
+            status: 'running',
+            phase: 'ffmpeg 拼接中',
+          }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/compilations/tasks/cmptask-1') {
+        return new Response(
+          JSON.stringify({
+            id: 'cmptask-1',
+            status: 'completed',
+            result: { compilation: { id: 'cmp-ok', title: '16:9 Test', duration_sec: 180 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const up = await postBinaryWithRetry<{ fileName?: string }>(
+      '/api/compilations/chapters?ext=mp4',
+      new Blob(['mp4data'], { type: 'video/mp4' }),
+      'video/mp4',
+      '上传章节失败'
+    );
+    assert.equal(up.ok, true);
+    assert.equal(up.data.fileName, 'ch-1.mp4');
+    assert.equal(binCalls, 2);
+
+    const build = await postCompilationWithPolling<{ compilation?: { id: string } }>(
+      '/api/compilations/build-from-chapters',
+      { channelId: 'ch-1', chapters: [] },
+      { channelId: 'ch-1', pollIntervalMs: 5 }
+    );
+    assert.equal(build.ok, true);
+    assert.equal(build.data.compilation?.id, 'cmp-ok');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 

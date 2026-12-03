@@ -145,19 +145,33 @@ async function recordRealtime(scene: Scene, theme: Theme, hook: string, audio: A
   const t0 = performance.now();
   src.start();
   await new Promise<void>((resolve) => {
-    const tick = () => {
+    let rafId = 0;
+    let timerId = 0;
+    let finished = false;
+    const step = () => {
+      if (finished) return;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = 0;
+      }
       const t = (performance.now() - t0) / 1000;
       if (o.token.cancelled || t >= scene.duration) {
+        finished = true;
         resolve();
         return;
       }
       ctx.save();
       drawFrame(ctx, scene, theme, hook, t, layout);
       ctx.restore();
-      o.onProgress(t / scene.duration, '实时录制中（请保持页面在前台）');
-      requestAnimationFrame(tick);
+      o.onProgress(t / scene.duration, '实时录制中');
+      rafId = requestAnimationFrame(step);
+      timerId = window.setTimeout(step, 50);
     };
-    tick();
+    step();
   });
   rec.stop();
   await done;
