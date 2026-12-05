@@ -779,7 +779,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         <div className="min-w-0 space-y-1">
           <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-slate-900">
             <span aria-hidden="true">🎬</span>
-            <span>Shorts 爆款创意视频工坊（22 种音画引擎）</span>
+            <span>Shorts 爆款创意视频工坊（26 种音画引擎）</span>
           </h2>
           <p className="text-xs text-slate-600">
             共 <span className="font-mono font-semibold text-slate-900">{specs.length}</span> 条音画创意（支持 9:16 竖屏与 16:9 横版双布局 · MP4）· 成片统一存入{' '}
@@ -865,7 +865,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   {topStayed ? `最高留存「${topStayed.title}」(${topStayed.stayed_to_watch_pct.toFixed(1)}%)` : ''}。
                 </li>
                 <li>
-                  <strong className="text-slate-900">18–26 秒高密节奏胜出</strong>：40 秒以上视频平均完播明显下跌；全部 22 种引擎已收紧到黄金时长，并保证第 0 帧标题可见、0.25s 内声画同步起跳。
+                  <strong className="text-slate-900">18–26 秒高密节奏胜出</strong>：40 秒以上视频平均完播明显下跌；全部 26 种引擎已收紧到黄金时长，并保证第 0 帧标题可见、0.25s 内声画同步起跳。
                 </li>
                 <li>
                   <strong className="text-slate-900">音频响度与爆音优化</strong>：已启用瞬态均衡 + 软限幅，高潮和弦下前奏单音依然饱满清晰。
@@ -876,7 +876,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   <strong className="text-slate-900">自动避开低留存方向</strong>：已识别 {lowCount} 条低于 38% 继续观看率的题材，「🎯 智能严选防重」会优先加权高留存引擎（钟摆、轨道、落球奏乐）并自动去重。
                 </li>
                 <li>
-                  同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">22 种不同引擎 × 多种布局/配色/曲目</strong>，并可用「🔄 换风蜕变」一键出新变体。
+                  同一玩法重复发太多会互相抢流量 → 本批用 <strong className="text-slate-900">26 种不同引擎 × 多种布局/配色/曲目</strong>，并可用「🔄 换风蜕变」一键出新变体。
                 </li>
                 <li>
                   可勾选任意创意送入「{state.channel.title}」的<strong className="text-slate-900">制作与审核队列</strong>，或直接在「创意库 → 自定义制作」中微调工坊引擎参数。

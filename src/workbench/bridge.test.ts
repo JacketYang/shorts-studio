@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { buildCatalog } from './catalog/catalog';
 import { BUILDERS, buildScene } from './scenes';
 import {
+  buildWorkbenchBindingForDraft,
   extractWorkbenchMetaFromSpec,
   matchWorkbenchChannelStatus,
   toWorkbenchEnqueueItem,
@@ -11,10 +12,11 @@ import {
 } from './bridge';
 import type { RenderRecord, SpecRecord, VideoRecord } from '../domain/types';
 
-test('video-workbench catalog builds 231 recipes and every engine exists in BUILDERS', () => {
+test('video-workbench catalog builds 247 recipes and every engine exists in BUILDERS', () => {
   const recipes = buildCatalog();
-  assert.equal(recipes.length, 231);
+  assert.equal(recipes.length, 247);
   assert.ok(BUILDERS.canon && BUILDERS.sortrace && BUILDERS.rps);
+  assert.ok(BUILDERS.chladni && BUILDERS.gravity && BUILDERS.polyrhythm && BUILDERS.torus3d);
   for (const r of recipes) {
     assert.ok(BUILDERS[r.engine], `Missing builder for engine ${r.engine}`);
     const spec = r.spec(0);
@@ -246,3 +248,39 @@ test('accel recipes maintain consistent 3-round counts across detail, hook_style
     }
   }
 });
+
+test('buildWorkbenchBindingForDraft honors chladni, gravity, polyrhythm, and torus3d engine choices', () => {
+  for (const engineChoice of ['chladni', 'gravity', 'polyrhythm', 'torus3d'] as const) {
+    const binding = buildWorkbenchBindingForDraft({
+      mechanic: 'orbit-sync',
+      arena: 'circle',
+      rule: 'align',
+      musicPiece: 'canon-d',
+      durationSec: 23,
+      seed: 101,
+      step: 1,
+      hookLine: `Watch ${engineChoice}`,
+      title: `Test ${engineChoice}`,
+      specKey: `spec-${engineChoice}`,
+      engineChoice,
+    });
+    assert.equal(binding.engine, engineChoice);
+    assert.ok(binding.durationSec >= 18 && binding.durationSec <= 28);
+    const scene = buildScene({
+      id: `test-${engineChoice}`,
+      engine: binding.engine,
+      params: binding.params,
+      seed: 101,
+      theme: binding.themeIndex,
+      category: binding.category,
+      catLabel: binding.catLabel,
+      title: `Test ${engineChoice}`,
+      hook: `Watch ${engineChoice}`,
+      description: 'Simulated with custom code, no real footage.',
+      tags: [engineChoice],
+      filename: `test-${engineChoice}`,
+    });
+    assert.ok(scene.audio.length >= 10);
+  }
+});
+

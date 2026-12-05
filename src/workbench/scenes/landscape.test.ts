@@ -143,15 +143,15 @@ function makeBoundsTrackingCtx() {
   };
 }
 
-test('LAYOUT_ENGINES covers all 22 engines in the catalog', () => {
+test('LAYOUT_ENGINES covers all 26 engines in the catalog', () => {
   const catalogEngines = new Set(buildCatalog().map((r) => r.engine));
-  assert.equal(catalogEngines.size, 22);
+  assert.equal(catalogEngines.size, 26);
   for (const eng of catalogEngines) {
     assert.ok(LAYOUT_ENGINES.has(eng), `LAYOUT_ENGINES missing engine: ${eng}`);
   }
 });
 
-test('all 22 engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
+test('all 26 engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
   const recipes = buildCatalog();
   const sampleSpecs: Array<{ label: string; spec: VideoSpec }> = [];
   const seenEngines = new Set<string>();
@@ -171,7 +171,7 @@ test('all 22 engines compose safely within 1920x1080 landscape canvas without po
   const pendRails = recipes.find((r) => r.engine === 'pendwave' && r.id.includes('rails'));
   if (pendRails) sampleSpecs.push({ label: 'pendwave:rails', spec: pendRails.spec(0) });
 
-  assert.equal(seenEngines.size, 22);
+  assert.equal(seenEngines.size, 26);
 
   for (const { label, spec } of sampleSpecs) {
     const scene = buildScene(spec, LANDSCAPE_LAYOUT);

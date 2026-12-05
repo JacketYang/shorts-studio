@@ -1,4 +1,4 @@
-import { FONT, clamp } from './util.ts';
+import { FONT, clamp, easeOut } from './util.ts';
 import type { Ctx, LayoutSpec, Scene, Theme } from './types.ts';
 import { PORTRAIT_LAYOUT } from './types.ts';
 
@@ -17,15 +17,34 @@ function wrap(ctx: Ctx, s: string, maxW: number): string[] {
   return lines;
 }
 
-function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
+function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec, t: number, duration: number) {
   const w = layout.w;
   const h = layout.h;
   const isLand = layout.kind === 'landscape';
   const cy = isLand ? Math.round(h * 0.52) : Math.round(h * 0.47);
+  const u = duration > 0 ? clamp(t / duration, 0, 1) : 0;
+
+  // Base full-bleed background gradient (kept before any stroke/arc so bounds trackers ignore backdrop)
   const g = ctx.createLinearGradient(0, 0, 0, h);
   g.addColorStop(0, theme.bg[0]);
   g.addColorStop(1, theme.bg[1]);
   ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle living ambient light drift synchronized to timeline progress
+  const auraX = w * (0.5 + 0.12 * Math.sin(u * Math.PI * 2));
+  const auraY = cy + (isLand ? 36 : 70) * Math.cos(u * Math.PI * 2);
+  const auraR = Math.max(w, h) * (theme.isLight ? 0.42 : 0.52);
+  const aura = ctx.createRadialGradient(auraX, auraY, 24, auraX, auraY, auraR);
+  if (theme.isLight) {
+    aura.addColorStop(0, 'rgba(255,255,255,0.42)');
+    aura.addColorStop(1, 'rgba(255,255,255,0)');
+  } else {
+    aura.addColorStop(0, 'rgba(255,255,255,0.06)');
+    aura.addColorStop(0.55, 'rgba(255,255,255,0.015)');
+    aura.addColorStop(1, 'rgba(0,0,0,0.22)');
+  }
+  ctx.fillStyle = aura;
   ctx.fillRect(0, 0, w, h);
 
   if (theme.style === 'paper') {
@@ -76,6 +95,13 @@ function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
     ctx.strokeStyle = theme.muted;
     ctx.lineWidth = 2;
     ctx.strokeRect(28, 28, w - 56, h - 56);
+    // Subtle corner engineering ticks
+    ctx.beginPath();
+    ctx.moveTo(42, cy);
+    ctx.lineTo(66, cy);
+    ctx.moveTo(w - 66, cy);
+    ctx.lineTo(w - 42, cy);
+    ctx.stroke();
   } else if (theme.style === 'oscilloscope') {
     ctx.strokeStyle = theme.grid;
     ctx.lineWidth = 1.5;
@@ -112,11 +138,6 @@ function drawStageBackground(ctx: Ctx, theme: Theme, layout: LayoutSpec) {
     ctx.lineTo(w - 64, isLand ? h - 44 : h - 96);
     ctx.stroke();
   } else {
-    const rg = ctx.createRadialGradient(w / 2, cy, 140, w / 2, cy, Math.max(w, h) * 0.6);
-    rg.addColorStop(0, 'rgba(255,255,255,0.045)');
-    rg.addColorStop(1, 'rgba(0,0,0,0.18)');
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = theme.muted;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(32, 32, w - 64, h - 64);
@@ -141,7 +162,7 @@ export function drawFrame(
   const w = layout.w;
   const h = layout.h;
   const isLand = layout.kind === 'landscape';
-  drawStageBackground(ctx, theme, layout);
+  drawStageBackground(ctx, theme, layout, t, scene.duration);
   ctx.save();
   scene.draw(ctx, t);
   ctx.restore();
@@ -171,7 +192,7 @@ export function drawFrame(
       ctx.font = `800 ${isLand ? 36 : 52}px ${FONT}`;
       lines = wrap(ctx, hook, isLand ? (chapter ? 1160 : 1540) : 940);
     }
-    const pop = clamp(t / 0.25, 0, 1);
+    const pop = easeOut(clamp(t / 0.28, 0, 1));
     const a = 0.9 + 0.1 * pop;
     ctx.globalAlpha = a;
     if (!theme.isLight) {

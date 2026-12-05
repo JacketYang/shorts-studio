@@ -1,6 +1,6 @@
 import type { AudioEvent, Builder } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
-import { TAU, ball, clamp, drawHudCard, fmtInt, halo, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
+import { TAU, ball, clamp, drawHudCard, fmtInt, halo, rrect, scaleFreqs, seriesColor, shockwave, text } from '../engine/util.ts';
 
 /* ---------- Pendulum wave ---------- */
 export const buildPendWave: Builder = (c, p) => {
@@ -106,8 +106,12 @@ export const buildPendWave: Builder = (c, p) => {
         const k = Math.floor((f[i] * t - 0.25) / 0.5);
         const fl = k >= 0 ? Math.max(0, 1 - (t - (0.25 + 0.5 * k) / f[i]) / 0.2) : 0;
         const [x, y] = xy(i, t);
+        if (fl > 0.08) shockwave(ctx, x, y, 1 - fl, r * 2.6, col, 2.6);
         if (!theme.isLight && fl > 0) halo(ctx, x, y, r * 2.4, col, fl * 0.65);
         ball(ctx, x, y, r * (1 + 0.22 * fl), col, 1.5, theme.isLight);
+      }
+      if (t >= T - 0.15 && t <= T + 0.85) {
+        shockwave(ctx, centerX, isLand ? 505 : 900, (t - (T - 0.15)) / 1.0, isLand ? 520 : 480, theme.successInk, 5);
       }
 
       const alignNearEnd = clamp(1 - Math.abs(t - T) / 0.65, 0, 1);
@@ -245,7 +249,11 @@ export const buildOrbits: Builder = (c, p) => {
         const x = CX + rad(i) * Math.cos(a), y = CY + rad(i) * Math.sin(a);
         const k = Math.floor((revs(i) * t) / T);
         const fl = Math.max(0, 1 - (t - (k * T) / revs(i)) / 0.25);
+        if (fl > 0.12) shockwave(ctx, x, y, 1 - fl, isLand ? 38 : 44, col, 2.4);
         ball(ctx, x, y, (isLand ? 9.5 : 11) + 4 * fl, col, 1.6 + fl * 0.6, theme.isLight);
+      }
+      if (t >= T - 0.12 && t <= T + 0.95) {
+        shockwave(ctx, CX, CY, (t - (T - 0.12)) / 1.07, rad(N - 1) + 90, theme.successInk, 5);
       }
       const rem = Math.max(0, T - t);
       if (isLand) {

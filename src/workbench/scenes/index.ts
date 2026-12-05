@@ -10,6 +10,7 @@ import { buildOrbits, buildPendWave, buildPi } from './analytic1.ts';
 import { buildEpicycle, buildLissa, buildPhyllo, buildSpiro, buildTimes } from './analytic2.ts';
 import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './sim.ts';
 import { buildCanon, buildRps, buildSortRace } from './arena_demos.ts';
+import { buildChladni, buildGravity, buildPolyrhythm, buildTorus3d } from './fields.ts';
 
 export const BUILDERS: Record<string, Builder> = {
   hop: buildHop,
@@ -24,6 +25,10 @@ export const BUILDERS: Record<string, Builder> = {
   orbits: buildOrbits,
   pi: buildPi,
   rps: buildRps,
+  chladni: buildChladni,
+  gravity: buildGravity,
+  polyrhythm: buildPolyrhythm,
+  torus3d: buildTorus3d,
   spiro: buildSpiro,
   lissa: buildLissa,
   epicycle: buildEpicycle,

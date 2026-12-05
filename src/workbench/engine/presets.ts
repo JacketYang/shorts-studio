@@ -24,6 +24,10 @@ export const LAYOUT_ENGINES = new Set([
   'galton',
   'race',
   'sieve',
+  'chladni',
+  'gravity',
+  'polyrhythm',
+  'torus3d',
 ]);
 
 export const TEMPO_SCALE_PRESETS: readonly number[] = [0.75, 1, 1.25, 1.5, 1.75];

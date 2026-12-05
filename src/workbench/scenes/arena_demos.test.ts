@@ -110,3 +110,41 @@ test('rps arena converges to a deterministic winner highlight and plays completi
   drawFrame(recEnd.ctx, scene, THEMES[0], spec.hook, scene.duration - 0.1, PORTRAIT_LAYOUT);
   assert.ok(recEnd.getOps() > 10);
 });
+
+test('new engines (chladni, gravity, polyrhythm, torus3d) run deterministically across portrait and landscape with rich frames and early audio', () => {
+  const specs: VideoSpec[] = [
+    makeSpec('chladni', {
+      modes: [[2, 3, 1, 1], [3, 5, 1, -1], [4, 7, 1, 1], [5, 8, 1, -1]],
+      freqs: [220, 329.63, 440, 587.33],
+      grains: 1100,
+      dur: 24,
+      voice: 'celesta',
+    }),
+    makeSpec('gravity', { preset: 'figure8', dur: 24, voice: 'rhodes' }),
+    makeSpec('polyrhythm', { ratios: [3, 4, 5, 6, 7, 8], T: 22, voice: 'marimba' }),
+    makeSpec('torus3d', { pq: [3, 5], beads: 7, dur: 23, voice: 'pluck' }),
+  ];
+
+  for (const spec of specs) {
+    const p1 = buildScene(spec, PORTRAIT_LAYOUT);
+    const p2 = buildScene(spec, PORTRAIT_LAYOUT);
+    assert.equal(p1.audio.length, p2.audio.length, `${spec.engine} should be deterministic by seed`);
+    assert.equal(p1.duration, p2.duration);
+    assert.ok(p1.duration >= 20 && p1.duration <= 28, `${spec.engine} duration ${p1.duration} out of 20-28s`);
+    assert.ok(p1.audio.length >= 10, `${spec.engine} should have >= 10 audio notes, got ${p1.audio.length}`);
+    const firstT = Math.min(...p1.audio.map((e) => e.t));
+    assert.ok(firstT <= 0.35, `${spec.engine} audio onset too late: ${firstT}`);
+
+    const landScene = buildScene(spec, LANDSCAPE_LAYOUT);
+    for (const frac of [0.15, 0.5, 0.9]) {
+      const recPortrait = makeRecordingCtx();
+      drawFrame(recPortrait.ctx, p1, THEMES[2], spec.hook, p1.duration * frac, PORTRAIT_LAYOUT);
+      assert.ok(recPortrait.getOps() > 20, `${spec.engine} portrait at ${frac} drew too few ops`);
+
+      const recLand = makeRecordingCtx();
+      drawFrame(recLand.ctx, landScene, THEMES[2], spec.hook, landScene.duration * frac, LANDSCAPE_LAYOUT);
+      assert.ok(recLand.getOps() > 20, `${spec.engine} landscape at ${frac} drew too few ops`);
+    }
+  }
+});
+

@@ -281,6 +281,10 @@ export function computeEngineBoostsFromRemote(
     else if (/\bmultiply|\bcloning\b|\bemitter\b|\bchoir\b/.test(t)) add('multiply', perf, w);
     else if (/\bpi\b|\bcollision|\b100\^/.test(t)) add('pi', perf, w);
     else if (/\bramp|\bbrachistochrone\b/.test(t)) add('race', perf, w);
+    else if (/\bchladni\b|\bnodal\b|\bsand plate\b/.test(t)) add('chladni', perf, w);
+    else if (/\b3-body\b|\bslingshot\b|\bfigure-8\b|\blagrange\b|\bgravity\b/.test(t)) add('gravity', perf, w);
+    else if (/\bpolyrhythm\b|\bmandala\b|\bunison\b/.test(t)) add('polyrhythm', perf, w);
+    else if (/\btorus\b|\bknot\b|\b3d\b/.test(t)) add('torus3d', perf, w);
     else if (/\bxylophone\b|\bbounce|\bhop\b|mountain king|canon in d|ode to joy|elise|turkish march/.test(t)) add('hop', perf, w);
   }
 
@@ -299,6 +303,10 @@ export function computeEngineBoostsFromRemote(
     boosts.sortrace = Math.max(boosts.sortrace ?? 0, 0.85);
     boosts.canon = Math.max(boosts.canon ?? 0, 0.9);
     boosts.pendwave = Math.max(boosts.pendwave ?? 0, 0.75);
+    boosts.chladni = Math.max(boosts.chladni ?? 0, 0.8);
+    boosts.gravity = Math.max(boosts.gravity ?? 0, 0.75);
+    boosts.polyrhythm = Math.max(boosts.polyrhythm ?? 0, 0.75);
+    boosts.torus3d = Math.max(boosts.torus3d ?? 0, 0.65);
     boosts.times = Math.max(boosts.times ?? 0, 0.45);
     boosts.rps = boosts.rps ?? 0.25;
   }
@@ -501,6 +509,10 @@ export interface CompilationRecipeBatch {
 }
 
 const DEFAULT_COMPILATION_ENGINES = [
+  'chladni',
+  'gravity',
+  'polyrhythm',
+  'torus3d',
   'pendwave',
   'rain',
   'canon',

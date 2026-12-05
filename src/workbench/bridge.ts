@@ -57,6 +57,10 @@ const ENGINE_TO_TEMPLATE: Record<string, string> = {
   rps: 'ball-sort',
   pendwave: 'pendulum-wave',
   orbits: 'orbit-sync',
+  chladni: 'pendulum-wave',
+  gravity: 'orbit-sync',
+  polyrhythm: 'orbit-sync',
+  torus3d: 'orbit-sync',
 };
 
 const DEFAULT_ENGINE_VOICE: Record<string, string> = {
@@ -72,6 +76,10 @@ const DEFAULT_ENGINE_VOICE: Record<string, string> = {
   orbits: 'celesta',
   pi: 'click',
   rps: 'marimba',
+  chladni: 'celesta',
+  gravity: 'rhodes',
+  polyrhythm: 'marimba',
+  torus3d: 'celesta',
   spiro: 'kalimba',
   lissa: 'rhodes',
   epicycle: 'celesta',
@@ -140,6 +148,10 @@ function extractArena(item: WorkbenchEnqueueItem): string {
   else if (item.engine === 'multiply') layout = Number(p.gravity ?? 0) > 0 ? 'gravity' : 'zero-g';
   else if ((item.engine === 'spiro' || item.engine === 'phyllo' || item.engine === 'race' || item.engine === 'dpend') && typeof p.mode === 'string') layout = p.mode;
   else if (item.engine === 'epicycle' && typeof p.shape === 'string') layout = p.shape;
+  else if (item.engine === 'gravity' && typeof p.preset === 'string') layout = p.preset;
+  else if (item.engine === 'chladni') layout = `plate-${Array.isArray(p.modes) ? p.modes.length : 4}m`;
+  else if (item.engine === 'polyrhythm') layout = `mandala-${Array.isArray(p.ratios) ? p.ratios.length : 6}r`;
+  else if (item.engine === 'torus3d') layout = `knot-${Array.isArray(p.pq) ? p.pq.join('x') : `${p.p ?? 3}x${p.q ?? 5}`}`;
   return `${layout}@${th.style}-${th.isLight ? 'light' : 'dark'}`;
 }
 
@@ -170,6 +182,14 @@ function extractRule(item: WorkbenchEnqueueItem): string {
       return `digits-${p.digits ?? 2}`;
     case 'rps':
       return `rps-n${(Number(p.perFaction ?? 25) || 25) * 3}`;
+    case 'chladni':
+      return `chladni-g${p.grains ?? 1100}-${Array.isArray(p.modes) ? p.modes.length : 4}stages`;
+    case 'gravity':
+      return `gravity-${String(p.preset ?? 'figure8')}`;
+    case 'polyrhythm':
+      return `poly-${Array.isArray(p.ratios) ? p.ratios.join('-') : '3-4-5-6-7-8'}-T${p.T ?? 22}`;
+    case 'torus3d':
+      return `torus-${Array.isArray(p.pq) ? p.pq.join('-') : `${p.p ?? 3}-${p.q ?? 5}`}-b${p.beads ?? 6}`;
     case 'spiro':
       return p.mode === 'rose' ? `rose-${p.n ?? 3}-${p.dn ?? 1}` : `hypo-${p.R ?? 7}-${p.r ?? 2}`;
     case 'lissa':
@@ -208,29 +228,30 @@ function inferTitlePattern(title: string): TitlePattern {
 
 function inferHookStyle(item: WorkbenchEnqueueItem): HookStyle {
   const text = `${item.title} ${item.hook}`.toLowerCase();
-  if (item.engine === 'pendwave' || item.engine === 'orbits' || /\bt\s*=|\d+s\b|seconds/.test(text)) {
+  if (item.engine === 'pendwave' || item.engine === 'orbits' || item.engine === 'polyrhythm' || /\bt\s*=|\d+s\b|seconds/.test(text)) {
     return 'countdown';
   }
   if (
     item.engine === 'multiply' ||
     item.engine === 'canon' ||
+    item.engine === 'chladni' ||
     (item.engine === 'hop' && Boolean(asObj(item.params).rounds)) ||
-    /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×|3 voices/.test(text)
+    /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×|3 voices|hz/.test(text)
   ) {
     return 'escalation';
   }
   if (item.engine === 'race' || item.engine === 'pi' || item.engine === 'sortrace' || /beats|wins|zero|errors|tie|vs\b/.test(text)) {
     return 'contrast';
   }
-  if (item.engine === 'rps' || text.includes('?') || /predict|guess|pick|ratio|survives/.test(text)) {
+  if (item.engine === 'rps' || item.engine === 'gravity' || text.includes('?') || /predict|guess|pick|ratio|survives/.test(text)) {
     return 'prediction';
   }
   return 'mystery';
 }
 
 function inferEnding(engine: string): EndingType {
-  if (['pi', 'plinko', 'sorting', 'sortrace', 'rps', 'race', 'sieve', 'galton', 'epicycle'].includes(engine)) return 'reveal';
-  if (['dpend', 'lorenz'].includes(engine)) return 'cut';
+  if (['pi', 'plinko', 'sorting', 'sortrace', 'rps', 'race', 'sieve', 'galton', 'epicycle', 'chladni'].includes(engine)) return 'reveal';
+  if (['dpend', 'lorenz', 'gravity'].includes(engine)) return 'cut';
   return 'loop';
 }
 
@@ -357,6 +378,30 @@ function buildFirstComment(item: WorkbenchEnqueueItem): string {
         `Did you spot the exact angle where the sunflower spirals suddenly locked into place?`,
         `Crazy how 0.2° difference breaks the whole pattern. What other nature pattern should we code next?`,
         `Count the spiral arms going clockwise vs counter-clockwise — hint: both are Fibonacci numbers.`,
+      ]);
+    case 'chladni':
+      return pickBySeed([
+        `Which resonant frequency drew the sharpest geometric web on the Chladni sand plate?`,
+        `Wild watching 1,100 grains flee vibrating peaks and settle purely on silent nodal lines.`,
+        `Should the next Chladni plate test higher eigenmodes (7,11) or slower frequency sweeps?`,
+      ]);
+    case 'gravity':
+      return pickBySeed([
+        `Which close-encounter slingshot whip almost flung a body clear out of the system?`,
+        `Impossible-looking figure-8 balance with zero pre-drawn paths — pure Newton gravity.`,
+        `Should we simulate a 4-body Lagrange dance or a rogue black hole flyby next?`,
+      ]);
+    case 'polyrhythm':
+      return pickBySeed([
+        `Could you count the overlapping ${Array.isArray(p.ratios) ? p.ratios.join(':') : '3:4:5:6:7:8'} polyrhythm beats before the final unison lock?`,
+        `Wear headphones for this one — each ring voice pans cleanly from left to right on impact.`,
+        `Which polyrhythm stack sounds tighter: consecutive integers or Fibonacci ratios?`,
+      ]);
+    case 'torus3d':
+      return pickBySeed([
+        `Did you trace just ONE glowing bead all the way around the 3D torus knot loop?`,
+        `Try a (5,8) or (7,11) torus knot next on celesta? Drop your favorite winding numbers below.`,
+        `Notice how the foreground strand crosses smoothly in front while depth fades the back loops.`,
       ]);
     default:
       return pickBySeed([
@@ -601,6 +646,10 @@ export const WORKBENCH_ENGINE_LABELS: Record<string, string> = {
   orbits: '行星轨道相位合奏 (Orbits)',
   pi: '弹性碰撞计算圆周率 (Pi)',
   rps: '石头剪刀布吞噬生态 (RPS Arena)',
+  chladni: '克拉尼驻波共振沙盘 (Chladni)',
+  gravity: '三体引力弹弓舞蹈 (N-Body Gravity)',
+  polyrhythm: '欧几里得多节奏曼陀罗 (Polyrhythm)',
+  torus3d: '3D 环面纽结空间流 (Torus Knot 3D)',
   spiro: '万花尺几何繁花 (Spirograph)',
   lissa: '利萨如和谐波曲线 (Lissajous)',
   epicycle: '傅里叶本轮叠画 (Epicycle)',
@@ -688,6 +737,10 @@ const HIGH_IMPACT_ENGINES = new Set([
   'pi',
   'rps',
   'race',
+  'chladni',
+  'gravity',
+  'polyrhythm',
+  'torus3d',
 ]);
 
 const HIGH_ENERGY_SONGS = [
@@ -1009,6 +1062,53 @@ export function buildWorkbenchBindingForDraft(opts: {
     case 'race':
       category = 'phys';
       wbParams = { mode: 'brachi', n: 5, scale: scaleIdx, voice, tempoScale, echo: true };
+      break;
+    case 'chladni':
+      category = 'phys';
+      wbParams = {
+        modes: [[2, 3, 1, 1], [3, 5, 1, -1], [4, 7, 1, 1], [5, 8, 1, -1]],
+        freqs: [220, 329.63, 440, 587.33],
+        grains: 1100,
+        dur: 24,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'gravity':
+      category = 'phys';
+      wbParams = {
+        preset: (['figure8', 'slingshot', 'lagrange', 'pythagorean'] as const)[step % 4],
+        dur: 24,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'polyrhythm':
+      category = 'phys';
+      wbParams = {
+        ratios: step % 2 === 0 ? [3, 4, 5, 6, 7, 8] : [2, 3, 5, 8, 13],
+        T: 22,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
+      break;
+    case 'torus3d':
+      category = 'math';
+      wbParams = {
+        pq: step % 2 === 0 ? [3, 5] : [4, 7],
+        beads: 7,
+        dur: 23,
+        scale: scaleIdx,
+        voice,
+        tempoScale,
+        echo: true,
+      };
       break;
     default:
       wbParams = {

@@ -2,7 +2,7 @@ import type { AudioEvent, Builder, Ctx, Theme } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { planNotes } from '../engine/music.ts';
 import type { Plan } from '../engine/music.ts';
-import { TAU, ball, clamp, drawHudCard, easeOut, halo, hash, hsl, lastLE, lerp, pal, rrect, text } from '../engine/util.ts';
+import { TAU, ball, clamp, drawHudCard, easeOut, halo, hash, hsl, lastLE, lerp, pal, ribbonTrail, rrect, shockwave, text } from '../engine/util.ts';
 
 function ranks(plan: Plan) {
   const fs = [...new Set(plan.notes.map((n) => Math.round(n.f * 100)))].sort((a, b) => a - b);
@@ -150,6 +150,12 @@ export const buildHop: Builder = (c, p) => {
         ctx.fill();
         ctx.restore();
       }
+      for (let j = k; j >= 0 && j > k - 10; j--) {
+        const dt = t - tt[j];
+        if (dt > 0.52) break;
+        const b = ctr[j];
+        shockwave(ctx, b.x, b.y, dt / 0.52, isLand ? 84 : 104, b.col, 3.5);
+      }
       for (let j = k; j >= 0 && j > k - 30; j--) {
         const dt = t - tt[j];
         if (dt > 0.6) break;
@@ -169,16 +175,11 @@ export const buildHop: Builder = (c, p) => {
         }
       }
       const ballCol = ctr[Math.max(0, k)].col;
-      for (let j = 9; j >= 1; j--) {
-        const [x, y] = ballAt(Math.max(0, t - j * 0.022));
-        ctx.save();
-        ctx.globalAlpha = (theme.isLight ? 0.18 : 0.28) * (1 - j / 10);
-        ctx.fillStyle = ballCol;
-        ctx.beginPath();
-        ctx.arc(x, y, R * (1 - j / 14), 0, TAU);
-        ctx.fill();
-        ctx.restore();
+      const trailPts: Array<[number, number]> = [];
+      for (let j = 11; j >= 0; j--) {
+        trailPts.push(ballAt(Math.max(0, t - j * 0.018)));
       }
+      ribbonTrail(ctx, trailPts, R * 1.15, ballCol, theme.isLight);
       const [bx, by] = ballAt(t);
       const sq = k >= 0 ? Math.max(0, 1 - (t - tt[k]) / 0.09) : 0;
       ctx.save();
@@ -494,18 +495,30 @@ export const buildMultiply: Builder = (c, p) => {
       ctx.beginPath();
       ctx.arc(CX, CY, R0 + 8, 0, TAU);
       ctx.stroke();
-      for (let j = hk; j >= 0 && j > hk - 80; j--) {
+      for (let j = hk; j >= 0 && j > hk - 64; j--) {
         const age = t - hitsT[j];
-        if (age > 0.35) break;
-        const fa = 1 - age / 0.35;
+        if (age > 0.38) break;
+        const fa = 1 - age / 0.38;
+        const hitCol = noteColor(theme, Math.round((hitsA[j] + Math.PI) * 3), 12);
         ctx.save();
         ctx.globalAlpha = fa;
-        ctx.strokeStyle = noteColor(theme, Math.round((hitsA[j] + Math.PI) * 3), 12);
+        ctx.strokeStyle = hitCol;
         ctx.lineWidth = 6 + 10 * fa;
         ctx.beginPath();
         ctx.arc(CX, CY, R0 + 8, hitsA[j] - 0.06, hitsA[j] + 0.06);
         ctx.stroke();
         ctx.restore();
+        if (j > hk - 14) {
+          shockwave(
+            ctx,
+            CX + Math.cos(hitsA[j]) * R0,
+            CY + Math.sin(hitsA[j]) * R0,
+            age / 0.38,
+            isLand ? 58 : 72,
+            hitCol,
+            3
+          );
+        }
       }
       ctx.lineCap = 'round';
       for (let tr = 1; tr <= 4; tr++) {

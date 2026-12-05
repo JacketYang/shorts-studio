@@ -1125,6 +1125,262 @@ function physRecipes(): Recipe[] {
     );
   });
 
+  // Chladni Acoustic Nodal Plates
+  const chladniConfigs: Array<{ id: string; modes: Array<[number, number, number, number]>; freqs: number[]; label: string; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'chladni-harmonic-rise',
+      modes: [[2, 3, 1, 1], [3, 5, 1, -1], [4, 7, 1, 1], [5, 8, 1, -1]],
+      freqs: [220, 329.63, 440, 587.33],
+      label: '220 → 587 Hz',
+      titles: [
+        '1,100 Sand Grains Snap Into Geometric Art as Pitch Rises (220→587 Hz) ✨',
+        'Sound Waves Freeze Random Sand Into 4 Secret Patterns',
+      ],
+      hooks: [
+        'Sound shapes 1,100 grains',
+        'Watch the sand snap',
+      ],
+    },
+    {
+      id: 'chladni-deep-modes',
+      modes: [[1, 3, 1, -1], [2, 5, 1, 1], [3, 7, 1, -1], [6, 9, 1, 1]],
+      freqs: [196, 293.66, 392, 523.25],
+      label: '196 → 523 Hz',
+      titles: [
+        'Why Sound Frequencies Hide Geometry Inside Silent Nodal Lines',
+        'Watch 1,100 Grains Flee Vibration Into Chladni Mandalas',
+      ],
+      hooks: [
+        'Silent lines trap sand',
+        '4 resonance frequencies',
+      ],
+    },
+    {
+      id: 'chladni-crystal-grid',
+      modes: [[2, 4, 1, 1], [3, 6, 1, -1], [5, 7, 1, 1], [4, 9, 1, -1]],
+      freqs: [246.94, 369.99, 493.88, 659.25],
+      label: '247 → 659 Hz',
+      titles: [
+        'Higher Frequencies, Sharper Geometry: Live Chladni Resonance Plate',
+        'Every Chord Change Explodes and Reforms This Sand Mandala',
+      ],
+      hooks: [
+        'Chord shifts morph sand',
+        'High-frequency geometry',
+      ],
+    },
+    {
+      id: 'chladni-octave-sweep',
+      modes: [[1, 2, 1, 1], [3, 4, 1, -1], [4, 6, 1, 1], [6, 8, 1, -1]],
+      freqs: [261.63, 392, 523.25, 783.99],
+      label: '262 → 784 Hz',
+      titles: [
+        'How Musicians See Fifths and Octaves on a Vibrating Sand Plate',
+        'C4 to G5 Acoustic Nodes: 1,100 Grains Dance to Pure Harmonics',
+      ],
+      hooks: [
+        'See musical intervals live',
+        'Watch octave nodes lock',
+      ],
+    },
+  ];
+  chladniConfigs.forEach((cc, ci) => {
+    out.push(
+      def({
+        id: cc.id,
+        engine: 'chladni',
+        cat: 'phys',
+        vars: { label: cc.label },
+        theme: [4, 1, 3, 7][ci % 4],
+        params: (v) => ({
+          modes: cc.modes,
+          freqs: cc.freqs,
+          grains: 1100,
+          dur: 24,
+          scale: (ci + v) % 8,
+          voice: VOICES[(ci + 2 + v) % VOICES.length],
+        }),
+        titles: cc.titles,
+        hooks: cc.hooks,
+        intro: [
+          `1,100 sand grains dance across a vibrating plate as standing waves morph cleanly across four frequencies (${cc.label}).`,
+          `Grains bounce off loud peaks and lock onto quiet nodal geometry in real time.`,
+        ],
+        detail: 'Standing wave eigenmodes satisfy a·sin(nπx)sin(mπy) + b·sin(mπx)sin(nπy) = 0 on a square clamped plate.',
+        tags: ['chladni plate', 'standing waves', 'cymatics', 'acoustics'],
+        hash: '#chladni #cymatics #standingwaves #physics',
+      })
+    );
+  });
+
+  // N-Body / 3-Body Gravitational Dance
+  const gravityConfigs: Array<{ id: string; preset: 'figure8' | 'lagrange' | 'slingshot' | 'pythagorean'; label: string; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'gravity-figure8',
+      preset: 'figure8',
+      label: 'Figure-8 3-Body',
+      titles: [
+        '3 Equal Stars Chase Along One Impossible Figure-8 Gravity Loop 🪐',
+        'The Famous Three-Body Figure-8 Solution in Real-Time Gravity',
+      ],
+      hooks: [
+        '3 stars · 1 figure-8 loop',
+        'Exact 3-body balance',
+      ],
+    },
+    {
+      id: 'gravity-slingshot',
+      preset: 'slingshot',
+      label: 'Binary Slingshot',
+      titles: [
+        'Rogue Planet Caught Between Twin Stars: Watch Every Gravity Slingshot',
+        'How Two Orbiting Suns Whip a Smaller World Across Space',
+      ],
+      hooks: [
+        'Twin suns vs rogue planet',
+        'Watch the gravity slingshot',
+      ],
+    },
+    {
+      id: 'gravity-lagrange',
+      preset: 'lagrange',
+      label: 'Lagrange 4-Body',
+      titles: [
+        '3 Co-Orbital Stars Trap a 4th Body Inside Their Gravity Triangle',
+        'Lagrange Symmetry: 4 Gravity Bodies Weaving Glowing Ribbons',
+      ],
+      hooks: [
+        '4-body gravity triangle',
+        'Watch the center trap',
+      ],
+    },
+    {
+      id: 'gravity-pythagorean',
+      preset: 'pythagorean',
+      label: 'Pythagorean Chaos',
+      titles: [
+        'Three Unequal Stars Start Calm — Then Gravity Slingshots Explode',
+        'Why the Classic 3-Body Problem Never Repeats the Same Path',
+      ],
+      hooks: [
+        '3 unequal masses collide near',
+        'Chaos inside pure gravity',
+      ],
+    },
+  ];
+  gravityConfigs.forEach((gc, gi) => {
+    out.push(
+      def({
+        id: gc.id,
+        engine: 'gravity',
+        cat: 'phys',
+        vars: { label: gc.label },
+        theme: [4, 1, 7, 3][gi % 4],
+        params: (v) => ({
+          preset: gc.preset,
+          dur: 24,
+          scale: (gi + 1 + v) % 8,
+          voice: VOICES[(gi + 3 + v) % VOICES.length],
+        }),
+        titles: gc.titles,
+        hooks: gc.hooks,
+        intro: [
+          `Pure Newtonian gravity integrated with symplectic Velocity-Verlet steps traces glowing orbital ribbons in ${gc.label}.`,
+          `Close gravitational passes trigger stereo-panned chimes scaled by orbital speed.`,
+        ],
+        detail: 'Every frame evolves under inverse-square mutual attraction F = G·m₁·m₂ / r² without scripted tracks.',
+        tags: ['three body problem', 'orbital mechanics', 'gravity slingshot', 'astrophysics'],
+        hash: '#threebodyproblem #gravity #astrophysics #physics',
+      })
+    );
+  });
+
+  // Euclidean Polyrhythm Mandala
+  const polyConfigs: Array<{ id: string; ratios: number[]; T: number; label: string; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'polyrhythm-3-to-8',
+      ratios: [3, 4, 5, 6, 7, 8],
+      T: 22,
+      label: '3:4:5:6:7:8',
+      titles: [
+        'What 3:4:5:6:7:8 Polyrhythm Sounds Like Until Full Unison at 22s 🥁',
+        '6 Overlapping Polyrhythm Rings Build Chaos — Then Lock Together',
+      ],
+      hooks: [
+        '3:4:5:6:7:8 unison @ 22s',
+        '6 rhythms lock together',
+      ],
+    },
+    {
+      id: 'polyrhythm-fibonacci',
+      ratios: [2, 3, 5, 8, 13],
+      T: 22,
+      label: '2:3:5:8:13',
+      titles: [
+        'Fibonacci Polyrhythm (2:3:5:8:13): Watch Golden Ratios Lock at 22s',
+        '5 Fibonacci Orbit Rings Chime Every Beat Until Simultaneous Sync',
+      ],
+      hooks: [
+        'Fibonacci 2:3:5:8:13 beats',
+        'Sync lock at 22.0s',
+      ],
+    },
+    {
+      id: 'polyrhythm-odd-prime',
+      ratios: [3, 5, 7, 9, 11],
+      T: 23,
+      label: '3:5:7:9:11',
+      titles: [
+        'Odd Polyrhythms (3:5:7:9:11) Weave a Living Mandala Before Unison',
+        'Can Your Ears Track All 5 Odd-Number Rhythms Before 23s?',
+      ],
+      hooks: [
+        'Odd rhythms 3:5:7:9:11',
+        'Full mandala sync @ 23s',
+      ],
+    },
+    {
+      id: 'polyrhythm-dense-wheel',
+      ratios: [4, 5, 6, 7, 9, 11],
+      T: 24,
+      label: '4:5:6:7:9:11',
+      titles: [
+        '6 Polygons Spin at 4:5:6:7:9:11 Speeds — Wait for 24.0s Convergence',
+        'Why 6 Independent Polygons Sound Like a Shifting Chord Web',
+      ],
+      hooks: [
+        '6-ring polyrhythm wheel',
+        'Wait for 24.0s lock',
+      ],
+    },
+  ];
+  polyConfigs.forEach((pc, pi) => {
+    out.push(
+      def({
+        id: pc.id,
+        engine: 'polyrhythm',
+        cat: 'phys',
+        vars: { label: pc.label, T: pc.T },
+        theme: [7, 4, 1, 2][pi % 4],
+        params: (v) => ({
+          ratios: pc.ratios,
+          T: pc.T,
+          scale: (pi + v) % 8,
+          voice: VOICES[(pi + v) % VOICES.length],
+        }),
+        titles: pc.titles,
+        hooks: pc.hooks,
+        intro: [
+          `Nested polygon rings cycle at ${pc.label} beats per ${pc.T}-second bar, pulsing shockwaves at every 12-o'clock hit.`,
+          `Listen as shifting chords resolve into one clean unison hit at ${pc.T}.0s.`,
+        ],
+        detail: `Least-common-period cycle aligns all ${pc.ratios.length} integer polyrhythm ratios at T = ${pc.T}s.`,
+        tags: ['polyrhythm', 'euclidean rhythm', 'mandala', 'harmonic motion'],
+        hash: '#polyrhythm #rhythm #mandala #musicmath',
+      })
+    );
+  });
+
   return out;
 }
 
@@ -1582,6 +1838,93 @@ function mathRecipes(): Recipe[] {
       })
     )
   );
+
+  // 3D Torus Knots & Harmonic Manifolds
+  const torusConfigs: Array<{ id: string; pq: [number, number]; beads: number; name: string; titles: string[]; hooks: string[] }> = [
+    {
+      id: 'torus3d-trefoil-2-3',
+      pq: [2, 3],
+      beads: 6,
+      name: '(2,3) Trefoil Knot',
+      titles: [
+        'Rotating 3D Trefoil Knot: Follow 6 Glowing Beads Around Pure Topology ✨',
+        'How Ratio 2:3 Ties a Seamless Ring Into a 3D Trefoil Knot',
+      ],
+      hooks: [
+        '3D (2,3) trefoil knot',
+        '6 beads orbit 3D loop',
+      ],
+    },
+    {
+      id: 'torus3d-cinquefoil-3-5',
+      pq: [3, 5],
+      beads: 7,
+      name: '(3,5) Cinquefoil Knot',
+      titles: [
+        '3D (3,5) Torus Knot Spins Through Perspective Space With Stereo Chimes',
+        '5 Braided Star Loops Floating on an Invisible 3D Donut',
+      ],
+      hooks: [
+        '3D (3,5) star knot',
+        'Depth-sorted 3D orbit',
+      ],
+    },
+    {
+      id: 'torus3d-star-4-7',
+      pq: [4, 7],
+      beads: 8,
+      name: '(4,7) Star Braid',
+      titles: [
+        'Watch a (4,7) 3D Torus Braid Unfold Loop by Loop in Space',
+        'Co-Prime Ratio 4:7 Guarantees One Unbroken 3D Harmonic Loop',
+      ],
+      hooks: [
+        '(4,7) unbroken 3D braid',
+        '8 orbiting light beads',
+      ],
+    },
+    {
+      id: 'torus3d-grand-5-8',
+      pq: [5, 8],
+      beads: 9,
+      name: '(5,8) Fibonacci Knot',
+      titles: [
+        'Fibonacci Winding (5,8) Builds a Floating 3D Luminous Ribbon',
+        '9 Beads Chase Along a 3D (5,8) Torus Manifold in Real Time',
+      ],
+      hooks: [
+        'Fibonacci (5,8) 3D knot',
+        '9-bead harmonic torus',
+      ],
+    },
+  ];
+  torusConfigs.forEach((tc, ti) => {
+    out.push(
+      def({
+        id: tc.id,
+        engine: 'torus3d',
+        cat: 'math',
+        vars: { name: tc.name },
+        theme: [4, 1, 7, 3][ti % 4],
+        params: (v) => ({
+          pq: tc.pq,
+          beads: tc.beads,
+          dur: 23,
+          scale: (ti + 2 + v) % 8,
+          voice: VOICES[(ti + 2 + v) % VOICES.length],
+        }),
+        titles: tc.titles,
+        hooks: tc.hooks,
+        intro: [
+          `True 3D camera projection and back-to-front depth sorting render a rotating ${tc.name} carried by ${tc.beads} glowing beads.`,
+          `Each loop glides past perspective depth fog paired with spatial stereo arpeggios.`,
+        ],
+        detail: `Torus knot (${tc.pq[0]}, ${tc.pq[1]}) winds ${tc.pq[0]} times around the axis and ${tc.pq[1]} times through the tube.`,
+        tags: ['torus knot', '3d geometry', 'topology', 'parametric math'],
+        hash: '#torusknot #3dmath #topology #generativeart',
+      })
+    );
+  });
 
   return out;
 }

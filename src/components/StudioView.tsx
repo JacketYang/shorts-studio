@@ -1568,7 +1568,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
               16:9 长视频合集生成器 (突破 Gate A 3 项长视频指标)
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              模式 A 直接用工坊 22 种引擎的原生 16:9 横屏画布渲染高留存 22–30s 章节并由 ffmpeg 自动拼接；模式 B 可拼接队列中已出片视频（自动适配 16:9）。
+              模式 A 直接用工坊 26 种引擎的原生 16:9 横屏画布渲染高留存 22–30s 章节并由 ffmpeg 自动拼接；模式 B 可拼接队列中已出片视频（自动适配 16:9）。
             </p>
           </div>
         </div>
@@ -1598,7 +1598,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 模式 A · 推荐
               </span>
               <span className="text-xs font-semibold text-slate-900">
-                原生 16:9 横屏双栏/全景工坊合成（全 22 引擎原生重构 + 0.6s 平滑叠化转场）
+                原生 16:9 横屏双栏/全景工坊合成（全 26 引擎原生重构 + 0.6s 平滑叠化转场）
               </span>
             </div>
             <span className="font-mono text-xs text-slate-600 tabular-nums">

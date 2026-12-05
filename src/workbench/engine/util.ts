@@ -306,3 +306,66 @@ export function drawHudCard(
   ctx.restore();
 }
 
+export function shockwave(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  ageNorm: number,
+  maxRadius: number,
+  color: string,
+  lineWidth = 4
+) {
+  if (ageNorm < 0 || ageNorm > 1) return;
+  const p = easeOut(ageNorm);
+  const alpha = (1 - ageNorm) * (1 - ageNorm);
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.2, lineWidth * (1 - ageNorm * 0.6));
+  ctx.globalAlpha *= alpha * 0.78;
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(4, maxRadius * p), 0, TAU);
+  ctx.stroke();
+  if (ageNorm < 0.72) {
+    const p2 = easeOut(clamp(ageNorm * 0.65, 0, 1));
+    ctx.globalAlpha *= 0.45;
+    ctx.lineWidth = Math.max(1, lineWidth * 0.55);
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(3, maxRadius * p2 * 0.68), 0, TAU);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function ribbonTrail(
+  ctx: Ctx,
+  pts: ReadonlyArray<readonly [number, number]>,
+  maxWidth: number,
+  color: string,
+  isLight: boolean
+) {
+  const n = pts.length;
+  if (n < 2) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const buckets = 6;
+  for (let b = 0; b < buckets; b++) {
+    const i0 = Math.floor((b / buckets) * (n - 1));
+    const i1 = Math.min(n - 1, Math.ceil(((b + 1) / buckets) * (n - 1)));
+    if (i1 <= i0) continue;
+    const frac = (b + 1) / buckets;
+    ctx.globalAlpha = (isLight ? 0.14 : 0.18) + frac * (isLight ? 0.58 : 0.7);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.4, maxWidth * (0.2 + 0.8 * frac));
+    ctx.beginPath();
+    ctx.moveTo(pts[i0][0], pts[i0][1]);
+    for (let i = i0 + 1; i <= i1; i++) {
+      ctx.lineTo(pts[i][0], pts[i][1]);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+

@@ -646,7 +646,7 @@ Recent titles to avoid: ${JSON.stringify(recentTitles)}
 Assigned combinations (${combos.length}): ${JSON.stringify(combos)}
 
 Audio-Visual Engine Direction (CRITICAL for visual impact & energetic sound):
-- Choose varied high-impact engines in "engine_choice": hop (3-round speedup), rain (chord waterfall), ring (spinning star ring), multiply (cloning storm), pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
+- Choose varied high-impact engines in "engine_choice": chladni (sand nodal plate), gravity (3-body slingshot), polyrhythm (mandala sync), torus3d (3D torus knot), hop (3-round speedup), rain (chord waterfall), ring (spinning star ring), multiply (cloning storm), pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
 - Choose high-energy recognizable public-domain songs in "song_choice": mountain (In the Hall of the Mountain King), turkish (Turkish March), carol (Carol of the Bells), beethoven5, canon, elise, prelude, ode, nachtmusik, saints.
 - Choose punchy voices in "voice_choice": marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck.
 - Set lively "tempo_scale" between 1.12 and 1.45 and distinct vivid "theme_index" (4=Warm Obsidian Gold, 1=Blueprint, 3=Phosphor Scope, 7=Velvet, 2=Bauhaus, 0=Paper). Keep duration_sec crisp 18-25s.
@@ -792,7 +792,7 @@ Previous episode twist to BEAT (must differ): ${JSON.stringify(prevTwist)}
 Task: Produce 3 NEW sequel drafts (Part ${seriesProfile.nextEpisodeStart}, Part ${seriesProfile.nextEpisodeStart + 1}, Part ${seriesProfile.nextEpisodeStart + 2}). Keep the series spirit, escalate intensity step-by-step, and give each sequel a distinct title opener without #hashtags.
 Assigned combinations (3): ${JSON.stringify(combos)}
 Audio-Visual Escalation Direction:
-- Pick high-impact visual engines across the 3 parts via "engine_choice" (hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race), energetic public-domain "song_choice" (mountain, turkish, carol, beethoven5, canon, elise, prelude, ode, nachtmusik), punchy "voice_choice" (marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck), faster "tempo_scale" (1.15-1.50), and vivid contrasting "theme_index" (4, 1, 3, 7, 2, 0). Keep duration_sec crisp 18-25s.
+- Pick high-impact visual engines across the 3 parts via "engine_choice" (chladni, gravity, polyrhythm, torus3d, hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race), energetic public-domain "song_choice" (mountain, turkish, carol, beethoven5, canon, elise, prelude, ode, nachtmusik), punchy "voice_choice" (marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck), faster "tempo_scale" (1.15-1.50), and vivid contrasting "theme_index" (4, 1, 3, 7, 2, 0). Keep duration_sec crisp 18-25s.
 Return JSON array of 3 items with fields: working_title, hook_line, payoff, novelty_notes, twist, duration_sec, title, description, first_comment, arc_preset, arc_climax_at, fx_level, hud_counter, hud_label, engine_choice, song_choice, voice_choice, tempo_scale, theme_index.`;
 
   const aiResult = await callStructuredAi({
@@ -1099,7 +1099,7 @@ Data-driven expansion basis:
 - Compliant public-domain/CC0/original melodies: ${melodyPool.map((m) => `${m.id} (${m.title})`).join(', ')}
 - Assigned distinct combinations (${combos.length}): ${JSON.stringify(combos)}
 - Audio-Visual Engine Direction (make every video look visually striking & sound energetic):
-  * Choose varied high-impact engines in "engine_choice": hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
+  * Choose varied high-impact engines in "engine_choice": chladni, gravity, polyrhythm, torus3d, hop, rain, ring, multiply, pendwave, orbits, plinko, sorting, spiro, epicycle, dpend, lorenz, pi, race.
   * Choose high-energy recognizable songs in "song_choice": mountain, turkish, carol, beethoven5, canon, elise, prelude, ode, nachtmusik, saints.
   * Choose expressive voices in "voice_choice": marimba, celesta, kalimba, bell, pizzicato, rhodes, pluck.
   * Choose punchy "tempo_scale" (1.12-1.45) and contrasting "theme_index" (4=Warm Obsidian Gold, 1=Blueprint, 3=Phosphor Scope, 7=Velvet, 2=Bauhaus, 0=Paper). Keep duration_sec crisp 18-25s.

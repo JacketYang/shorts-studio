@@ -646,43 +646,68 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
 
   if (eng === 'pendwave') {
     const view = typeof pObj.view === 'string' ? pObj.view : 'rows';
+    const cycles = typeof pObj.K === 'number' ? pObj.K : 15;
     const noteId = input.id.split('~')[0];
     return [
       {
-        title: `${n} Pendulums, ${dur} Seconds: Watch Them Realign 🌊`,
+        title: `${n} Pendulums, ${dur} Seconds: Watch Them Realign`,
         hook: `Full sync at ${dur}.0s`,
         pattern: 'countdown',
-        body: `${n} uncoupled pendulums weave through spirals and waves before snapping back at ${dur}s.`,
+        body: `${n} uncoupled weights drift from one straight line into spirals before snapping shut at ${dur}s.`,
       },
       {
-        title: `Why ${n} Swinging Pendulums Lock Back at ${dur}s`,
+        title: `Why ${n} Swings Lock Back at ${dur}s (${voiceName})`,
         hook: `Keep watching till ${dur}s`,
         pattern: 'question',
         body: `Tiny length steps create double spirals and twin waves over a ${dur}-second cycle.`,
       },
       {
-        title: `Chaos to Perfect Line in ${dur}s (${n} Pendulums) ✨`,
+        title: `Chaos to Crisp Line in ${dur}s (${n} Strings)`,
         hook: `Chaos snaps back at ${dur}s`,
         pattern: 'statement',
         body: `Every center crossing chimes on ${voiceName} while ${n} swings shift continuously.`,
       },
       {
-        title: `Try Tracking 1 Ball Among ${n} Pendulums (${dur}s)`,
+        title: `Track Just 1 Ball Among ${n} Oscillators (${dur}s)`,
         hook: `Track just 1 pendulum`,
         pattern: 'challenge',
         body: `At halfway (${Math.round(dur / 2)}s) odd and even swings split cleanly into twin waves.`,
       },
       {
-        title: `Zero Springs Between Them — Full Reunion at ${dur}s`,
+        title: `Zero Springs Between Them — Reunion at ${dur}s`,
         hook: `No springs, pure timing`,
         pattern: 'question',
-        body: `Nothing connects the ${n} strings yet rational cycle steps create collective waves (${noteId}).`,
+        body: `Nothing connects the ${n} cables yet rational cycle steps (${cycles}+k) weave collective waves (${noteId}).`,
       },
       {
-        title: `Double Spirals, Twin Waves, Then Snap at ${dur}s (${view})`,
+        title: `Double Spirals & Twin Braids: ${n} Weights (${view})`,
         hook: `Watch the ${dur}s snap`,
         pattern: 'mystery',
-        body: `Watch smooth lines fracture into spirals and braids before snapping shut.`,
+        body: `Watch smooth lines fracture into spirals and braids before snapping shut at ${dur}s.`,
+      },
+      {
+        title: `From Straight Rank to Triple Vortex & Back (${n} Rows)`,
+        hook: `Snap back at ${dur}.0s`,
+        pattern: 'statement',
+        body: `${n} independent cables trace standing waves before reuniting on beat ${cycles}.`,
+      },
+      {
+        title: `Count ${cycles} Cycles on ${n} Cables — Pure Sync`,
+        hook: `${cycles} beats to sync`,
+        pattern: 'number-contrast',
+        body: `Tiny progressive cable lengths produce shifting harmonic braids scored by ${voiceName}.`,
+      },
+      {
+        title: `Odd vs Even Split at Halfway (${n} Dots, ${view})`,
+        hook: `Halfway twin-wave split`,
+        pattern: 'mystery',
+        body: `Watch ${n} glowing beads split cleanly into two counter-moving waves at ${Math.round(dur / 2)}s.`,
+      },
+      {
+        title: `Each Bead Keeps Its Own Tempo Yet All Align at ${dur}s`,
+        hook: `Independent beats unite`,
+        pattern: 'challenge',
+        body: `${n} uncoupled oscillators drift apart smoothly and snap into alignment at ${dur}.0s.`,
       },
     ];
   }
@@ -940,6 +965,103 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
             body: `The shortest straight path is NOT the fastest path under gravity.`,
           },
         ];
+  }
+
+  if (eng === 'chladni') {
+    const grains = typeof pObj.grains === 'number' ? pObj.grains : 1100;
+    return [
+      {
+        title: `${grains} Grains Snap Into Crisp Sound Geometry as Pitch Climbs`,
+        hook: `Sound turns into geometry`,
+        pattern: 'statement',
+        body: `${grains} sand grains jump across a vibrating plate into sharp nodal crests synced to ${voiceName}.`,
+      },
+      {
+        title: `Watch Pure Frequencies Sculpt ${grains} Scattered Grains`,
+        hook: `4 rising acoustic modes`,
+        pattern: 'question',
+        body: `Every frequency step scatters ${grains} sand particles before locking them along silent nodal lines.`,
+      },
+      {
+        title: `From Random Sand to 4 Symmetrical Acoustic Stars (${grains} Dots)`,
+        hook: `Watch the nodal lock`,
+        pattern: 'challenge',
+        body: `Standing wave physics pushes grains away from antinodes and settles them into geometric stillness.`,
+      },
+    ];
+  }
+
+  if (eng === 'gravity') {
+    const preset = typeof pObj.preset === 'string' ? pObj.preset : 'figure8';
+    return [
+      {
+        title: `3 Equal Stars Lock Into an Endless ${preset} Orbit`,
+        hook: `Zero collisions, pure gravity`,
+        pattern: 'statement',
+        body: `Symplectic N-body integration traces luminous ${preset} arcs with periapsis ${voiceName} chimes.`,
+      },
+      {
+        title: `How Three Bodies Dance Without Colliding (${preset})`,
+        hook: `Gravity slingshot dance`,
+        pattern: 'question',
+        body: `Tiny initial velocities decide whether 3 massive stars loop forever or fire a close-approach slingshot.`,
+      },
+      {
+        title: `Real Velocity-Verlet Gravity Physics: Watch the Close Pass`,
+        hook: `Watch the closest flyby`,
+        pattern: 'challenge',
+        body: `Wait for the rapid slingshot swing where mutual attraction peaks and sparks a chord burst.`,
+      },
+    ];
+  }
+
+  if (eng === 'polyrhythm') {
+    const ratios = Array.isArray(pObj.ratios) ? pObj.ratios.join(':') : '3:4:5:6:7:8';
+    return [
+      {
+        title: `${ratios} Polyrhythm Mandala Locks Into Full Unison at ${dur}s`,
+        hook: `${ratios} full sync @ ${dur}s`,
+        pattern: 'countdown',
+        body: `Concentric rings pulse at integer beat ratios before striking one massive unison chord at ${dur}s.`,
+      },
+      {
+        title: `Watch ${ratios} Concentric Orbits Weave a Spinning Chord Web`,
+        hook: `Poly-beat phase mandala`,
+        pattern: 'question',
+        body: `Every 12-o'clock crossing triggers tuned ${voiceName} harmony across nested polygon orbits.`,
+      },
+      {
+        title: `Zero Cuts: ${ratios} Independent Beats Meet at Exact ${dur}.0s`,
+        hook: `Wait for full unison`,
+        pattern: 'challenge',
+        body: `Track how chaotic polyrhythmic cross-beats snap cleanly into a unified phase wheel.`,
+      },
+    ];
+  }
+
+  if (eng === 'torus3d') {
+    const pq = Array.isArray(pObj.pq) && pObj.pq.length === 2 ? `(${pObj.pq[0]},${pObj.pq[1]})` : '(3,5)';
+    const beads = typeof pObj.beads === 'number' ? pObj.beads : 7;
+    return [
+      {
+        title: `${beads} Luminous Beads Glide Around a 3D ${pq} Torus Knot`,
+        hook: `3D ${pq} torus braid`,
+        pattern: 'statement',
+        body: `True 3D depth-sorted perspective traces ${beads} beads winding ${pq} around a floating manifold.`,
+      },
+      {
+        title: `What Co-Prime Winding ${pq} Looks Like in Spinning 3D Space`,
+        hook: `Spinning ${pq} 3D knot`,
+        pattern: 'question',
+        body: `Each ${pq} knot loop weaves smoothly over and under itself scored by spatial ${voiceName} arpeggios.`,
+      },
+      {
+        title: `Follow 1 Bead Across All Loops of a 3D ${pq} Manifold`,
+        hook: `Track 1 3D orbit bead`,
+        pattern: 'challenge',
+        body: `Depth-scaled illumination and perspective projection keep all ${beads} strands razor-sharp in motion.`,
+      },
+    ];
   }
 
   const cleanSubject = input.baseTitle
