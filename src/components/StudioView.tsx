@@ -189,6 +189,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [nativeDraft, setNativeDraft] = useState<NativeCreativeDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [savingCreative, setSavingCreative] = useState(false);
+  const [savingAndRendering, setSavingAndRendering] = useState(false);
+  const [renderSaveProgress, setRenderSaveProgress] = useState<{ stage: string; p: number } | null>(null);
   const [creativeNotice, setCreativeNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; title: string } | null>(null);
   const [renderActionMsg, setRenderActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -430,6 +432,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       const idx = state.renders.findIndex((r) => r.id === targetRenderId);
       setStudioTab('queue');
       setQueueFilter('all');
+      setTunerOpen(true);
       if (idx >= 0) {
         setSelectedRenderId(state.renders[idx].id);
         setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
@@ -441,6 +444,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       const idx = state.renders.findIndex((r) => r.spec_id === targetSpecId);
       setStudioTab('queue');
       setQueueFilter('all');
+      setTunerOpen(true);
       if (idx >= 0) {
         setSelectedRenderId(state.renders[idx].id);
         setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
@@ -487,8 +491,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
     setCreativeNotice(null);
   }, [selectedSpec?.id]);
 
-  const draftWbDuration = useMemo(() => {
-    if (!draftWbMeta || !selectedSpec) return draftWbMeta?.duration_sec ?? 25;
+  const draftWbSceneInfo = useMemo(() => {
+    if (!draftWbMeta || !selectedSpec) {
+      return { duration: draftWbMeta?.duration_sec ?? 25, audioEndSec: undefined as number | undefined };
+    }
     try {
       const wbSpec = workbenchMetaToWorkbenchSpec(
         draftWbMeta,
@@ -496,11 +502,26 @@ export const StudioView: React.FC<StudioViewProps> = ({
         selectedSpec.spec.publish.description,
         selectedSpec.spec.publish.tags
       );
-      return buildScene(wbSpec).duration;
+      const scene = buildScene(wbSpec);
+      let maxEnd = 0;
+      for (const ev of scene.audio) {
+        const tail =
+          ev.voice === 'bell' ? 1.85 :
+          ev.voice === 'celesta' ? 1.6 :
+          ev.voice === 'rhodes' ? 1.45 :
+          ev.voice === 'kalimba' ? 1.15 :
+          ev.voice === 'marimba' ? 0.95 :
+          ev.voice === 'pluck' ? 0.9 :
+          ev.voice === 'pad' ? (ev.d ?? 3.2) :
+          0.5;
+        maxEnd = Math.max(maxEnd, ev.t + tail);
+      }
+      return { duration: scene.duration, audioEndSec: maxEnd };
     } catch {
-      return draftWbMeta.duration_sec;
+      return { duration: draftWbMeta.duration_sec, audioEndSec: undefined as number | undefined };
     }
   }, [draftWbMeta, draftWbTitle, selectedSpec]);
+  const draftWbDuration = draftWbSceneInfo.duration;
 
   const liveSpecForPlayer = useMemo<VideoSpec | null>(() => {
     if (!selectedSpec) return null;
@@ -586,41 +607,46 @@ export const StudioView: React.FC<StudioViewProps> = ({
     setCreativeNotice(null);
   };
 
+  const buildCreativeSavePayload = () => {
+    if (!selectedRender || !selectedSpec) return {};
+    if (selectedRender.workbench_meta && draftWbMeta) {
+      return {
+        title: draftWbTitle.trim() || selectedSpec.spec.publish.title,
+        hookLine: draftWbMeta.hook,
+        seed: draftWbMeta.seed,
+        theme: draftWbMeta.theme,
+        durationSec: Math.round(draftWbDuration),
+        paramsPatch:
+          draftWbMeta.params && typeof draftWbMeta.params === 'object'
+            ? (draftWbMeta.params as Record<string, unknown>)
+            : {},
+      };
+    }
+    if (nativeDraft) {
+      return {
+        title: nativeDraft.title.trim() || selectedSpec.spec.publish.title,
+        hookLine: nativeDraft.hookLine,
+        seed: nativeDraft.seed,
+        paletteFamily: nativeDraft.paletteFamily,
+        motionSpeedScale: nativeDraft.motionSpeedScale,
+        audioPatch: {
+          melodyId: nativeDraft.melodyId,
+          tempoBpm: nativeDraft.tempoBpm,
+          transpose: nativeDraft.transpose,
+          instrument: nativeDraft.instrument,
+          reverb: nativeDraft.reverb,
+        },
+      };
+    }
+    return {};
+  };
+
   const handleSaveCreative = async () => {
     if (!selectedRender || !selectedSpec) return;
     setSavingCreative(true);
     setCreativeNotice(null);
     try {
-      const payload =
-        selectedRender.workbench_meta && draftWbMeta
-          ? {
-              title: draftWbTitle.trim() || selectedSpec.spec.publish.title,
-              hookLine: draftWbMeta.hook,
-              seed: draftWbMeta.seed,
-              theme: draftWbMeta.theme,
-              durationSec: Math.round(draftWbDuration),
-              paramsPatch:
-                draftWbMeta.params && typeof draftWbMeta.params === 'object'
-                  ? (draftWbMeta.params as Record<string, unknown>)
-                  : {},
-            }
-          : nativeDraft
-            ? {
-                title: nativeDraft.title.trim() || selectedSpec.spec.publish.title,
-                hookLine: nativeDraft.hookLine,
-                seed: nativeDraft.seed,
-                paletteFamily: nativeDraft.paletteFamily,
-                motionSpeedScale: nativeDraft.motionSpeedScale,
-                audioPatch: {
-                  melodyId: nativeDraft.melodyId,
-                  tempoBpm: nativeDraft.tempoBpm,
-                  transpose: nativeDraft.transpose,
-                  instrument: nativeDraft.instrument,
-                  reverb: nativeDraft.reverb,
-                },
-              }
-            : {};
-
+      const payload = buildCreativeSavePayload();
       const res = await fetch(`/api/specs/${selectedSpec.id}/creative`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -637,16 +663,102 @@ export const StudioView: React.FC<StudioViewProps> = ({
       setDirty(false);
       await onRefresh();
       const noveltyScore = data.render?.novelty?.score;
+      const reopenedTip = data.spec?.status === 'in_review' ? '并已重新加入审核队列' : '';
       setCreativeNotice({
         ok: true,
         text: selectedRender.workbench_meta
-          ? `已保存音画与节奏调校（差异度 ${noveltyScore ?? '--'}/100）。请点击下方「渲染 1080p 成片并存入生产线存储」写入最新成片。`
-          : `已保存音画参数并重算确定性仿真（Novelty ${noveltyScore ?? '--'}/100）。`,
+          ? `已保存音画与节奏调校${reopenedTip}（差异度 ${noveltyScore ?? '--'}/100）。请点击下方「渲染 1080p 成片并存入生产线存储」或点「保存并重渲覆盖成片」。`
+          : `已保存音画参数并重算确定性仿真${reopenedTip}（Novelty ${noveltyScore ?? '--'}/100）。`,
       });
     } catch (err) {
       setCreativeNotice({ ok: false, text: err instanceof Error ? err.message : '保存失败' });
     } finally {
       setSavingCreative(false);
+    }
+  };
+
+  const handleSaveAndRenderMedia = async () => {
+    if (!selectedRender || !selectedSpec || !selectedRender.workbench_meta || !draftWbMeta) return;
+    setSavingAndRendering(true);
+    setCreativeNotice(null);
+    setRenderSaveProgress({ stage: '正在保存新参数…', p: 0 });
+    try {
+      const payload = buildCreativeSavePayload();
+      const res = await fetch(`/api/specs/${selectedSpec.id}/creative`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCreativeNotice({ ok: false, text: data.error ?? '保存音画调校失败' });
+        return;
+      }
+      const targetRenderId: string = data.render?.id || selectedRender.id;
+      setSelectedRenderId(targetRenderId);
+
+      const wbSpec = workbenchMetaToWorkbenchSpec(
+        draftWbMeta,
+        draftWbTitle.trim() || selectedSpec.spec.publish.title,
+        selectedSpec.spec.publish.description,
+        selectedSpec.spec.publish.tags
+      );
+      const scene = buildScene(wbSpec, PORTRAIT_LAYOUT);
+      const theme = themeOf(wbSpec);
+      const token = { cancelled: false };
+      const out = await renderVideo(scene, theme, wbSpec.hook, {
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        bitrate: 7e6,
+        token,
+        onProgress: (p, stage) => setRenderSaveProgress({ stage, p }),
+      });
+
+      setRenderSaveProgress({ stage: '覆盖写入最新 MP4 成片…', p: 0.99 });
+      const upParsed = await postBinaryWithRetry<{ bytes?: number }>(
+        `/api/renders/${encodeURIComponent(targetRenderId)}/upload-media?ext=${out.ext}`,
+        out.blob,
+        out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+        '写入最新成片失败'
+      );
+      if (!upParsed.ok) {
+        setCreativeNotice({ ok: false, text: upParsed.data.error ?? '保存成功但写入成片失败' });
+        await onRefresh();
+        return;
+      }
+      setDirty(false);
+      await onRefresh();
+      const mb = ((upParsed.data.bytes ?? out.blob.size) / 1048576).toFixed(1);
+      setCreativeNotice({
+        ok: true,
+        text: `已保存新参数并完成 1080p 重渲覆盖成片（${out.ext.toUpperCase()} · ${mb} MB），且已同步恢复进审核队列！`,
+      });
+    } catch (err) {
+      setCreativeNotice({ ok: false, text: err instanceof Error ? err.message : '保存并重渲失败' });
+    } finally {
+      setSavingAndRendering(false);
+      setRenderSaveProgress(null);
+    }
+  };
+
+  const handleReopenRejectedSpec = async () => {
+    if (!selectedSpec) return;
+    setBusy(true);
+    setCreativeNotice(null);
+    try {
+      const res = await fetch(`/api/specs/${encodeURIComponent(selectedSpec.id)}/reopen`, { method: 'POST' });
+      const parsed = await readJsonResponse<{ spec?: { status?: string } }>(res, '恢复重审失败');
+      if (!parsed.ok) {
+        setCreativeNotice({ ok: false, text: parsed.data.error ?? '恢复重审失败' });
+        return;
+      }
+      await onRefresh();
+      setCreativeNotice({ ok: true, text: '已将该规格重新加入审核队列，可直接修改或前往审核放行。' });
+    } catch (err) {
+      setCreativeNotice({ ok: false, text: err instanceof Error ? err.message : '恢复重审请求失败' });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1413,6 +1525,26 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </div>
               </div>
 
+              {/* Rejected / QA Failed Recovery Banner */}
+              {(selectedSpec.status === 'rejected' || selectedSpec.status === 'qa_failed') && (
+                <div
+                  data-testid="rejected-spec-recovery-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+                >
+                  <span className="min-w-0 flex-1">
+                    该规格当前状态为「{selectedSpec.status === 'rejected' ? '已驳回' : 'QA 未通过'}」，因此在审核队列不可见。修改下方参数保存或直接恢复即可重新进入审核，并支持一键重渲覆盖旧成片。
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy || savingCreative || savingAndRendering}
+                    onClick={() => void handleReopenRejectedSpec()}
+                    className="rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    恢复进入审核队列
+                  </button>
+                </div>
+              )}
+
               {/* Inline Live Creative & Music Tuner */}
               {tunerOpen && (
                 <div className="space-y-2.5">
@@ -1428,6 +1560,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       theme={draftWbMeta.theme}
                       seed={draftWbMeta.seed}
                       durationSec={draftWbDuration}
+                      audioEndSec={draftWbSceneInfo.audioEndSec}
                       hookLine={draftWbMeta.hook}
                       title={draftWbTitle}
                       onChangeParams={(patch) => {
@@ -1491,44 +1624,65 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     />
                   ) : null}
 
-                  {(dirty || creativeNotice) && (
+                  {(dirty || creativeNotice || renderSaveProgress || (selectedRender.workbench_meta && !selectedRender.media_ready)) && (
                     <div
                       className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
                         dirty
                           ? 'border-amber-200 bg-amber-50 text-amber-900'
-                          : creativeNotice?.ok
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                          : renderSaveProgress
+                            ? 'border-sky-200 bg-sky-50 text-sky-900'
+                            : creativeNotice?.ok
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : creativeNotice
+                                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                : 'border-slate-200 bg-slate-50 text-slate-700'
                       }`}
                     >
                       <span className="min-w-0 flex-1">
-                        {dirty
-                          ? selectedRender.workbench_meta && selectedRender.media_ready
-                            ? '正在试听未保存的音画改动：点「保存调校」后将重新计算差异度分，并需重渲 MP4 覆盖旧成片。'
-                            : '正在实时试听未保存的改动：可直接点下方「播放预览」试听速度、曲目与音色效果。'
-                          : creativeNotice?.text}
+                        {renderSaveProgress
+                          ? `${renderSaveProgress.stage} (${Math.round(renderSaveProgress.p * 100)}%)`
+                          : dirty
+                            ? selectedRender.workbench_meta && selectedRender.media_ready
+                              ? '正在试听未保存改动：点右侧「保存并重渲覆盖成片」可直接更新参数并重渲 MP4。'
+                              : '正在实时试听未保存改动：可直接点下方「播放预览」试听，或保存后直接重渲成片。'
+                            : creativeNotice?.text ?? '已保存新参数，请点击右侧按钮重新渲染 1080p 成片。'}
                       </span>
 
-                      {dirty && (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={savingCreative}
-                            onClick={handleResetDraft}
-                            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            还原已保存
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingCreative}
-                            onClick={() => void handleSaveCreative()}
-                            className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                          >
-                            <Save className="h-3 w-3" />
-                            {savingCreative ? '保存中…' : '保存调校并重算审校'}
-                          </button>
+                      {(dirty || (selectedRender.workbench_meta && !selectedRender.media_ready)) && !renderSaveProgress && (
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {dirty && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={savingCreative || savingAndRendering}
+                                onClick={handleResetDraft}
+                                className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                还原
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingCreative || savingAndRendering}
+                                onClick={() => void handleSaveCreative()}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                <Save className="h-3 w-3" />
+                                {savingCreative ? '保存中…' : '仅保存参数'}
+                              </button>
+                            </>
+                          )}
+                          {selectedRender.workbench_meta && (
+                            <button
+                              type="button"
+                              disabled={savingCreative || savingAndRendering}
+                              onClick={() => void handleSaveAndRenderMedia()}
+                              className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              <Film className="h-3 w-3" />
+                              {selectedRender.media_ready ? '保存并重渲覆盖成片' : '保存并立即渲染成片'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1543,6 +1697,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 renderCompleted={selectedRender?.status === 'completed'}
                 workbenchMeta={selectedRender?.workbench_meta ? draftWbMeta : null}
                 mediaReady={Boolean(selectedRender?.media_ready) && !dirty}
+                mediaUploadedAt={selectedRender?.media_uploaded_at ?? selectedRender?.ended_at ?? null}
                 storageHint={
                   state.storage_config.driver === 'local'
                     ? `${state.storage_config.local_dir}/renders`

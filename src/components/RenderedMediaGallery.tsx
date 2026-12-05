@@ -355,7 +355,7 @@ export const RenderedMediaGallery: React.FC<RenderedMediaGalleryProps> = ({
                       onClick={() => onNavigate('studio', `render:${item.id}`)}
                       className="ml-auto rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                     >
-                      定位调校 ↗
+                      改参数/重渲 ↗
                     </button>
                   )}
                 </div>

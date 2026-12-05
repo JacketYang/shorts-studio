@@ -13,6 +13,7 @@ import {
   mergeWorkspaceSnapshot,
   normalizeAiConfig,
   pruneStaleMockRemoteVideos,
+  reopenRejectedSpec,
   runCronTick,
   setWorkbenchPublishedLink,
   updateSpecCreative,
@@ -732,5 +733,59 @@ test('mergeWorkspaceSnapshot propagates newer spec creative updates, render work
   assert.equal(repeat.summary.updatedVideos, 0);
   assert.equal(repeat.summary.addedSpecs, 0);
 });
+
+test('reopenRejectedSpec and updateSpecCreative restore rejected specs and sync dur param to duration_sec', () => {
+  const db = structuredClone(createSeedDatabase());
+  const ch = db.channels[0];
+  const enq = enqueueWorkbenchItems(
+    db,
+    ch.id,
+    [
+      {
+        id: 'rps-2bb0-test',
+        baseId: 'rps-arena-60',
+        engine: 'rps',
+        params: { perFaction: 20, dur: 28, scale: 1, voice: 'marimba' },
+        seed: 1898079907,
+        theme: 0,
+        category: 'battle',
+        catLabel: '⚔️ 三方阵营混战',
+        title: '60 RPS Agents Battle for Total Dominance',
+        hook: '20 each',
+        description: 'test desc',
+        tags: ['rps'],
+        filename: 'rps-2bb0-test',
+        durationSec: 28,
+      },
+    ],
+    { autoSchedule: false },
+  );
+
+  const specId = enq.entries[0].specId;
+  const specRec = db.specs.find((s) => s.id === specId)!;
+  specRec.status = 'rejected';
+
+  // Explicit reopen works cleanly even before creative edits
+  const reopenedOnly = reopenRejectedSpec(db, specId);
+  assert.equal(reopenedOnly.spec.status, 'in_review');
+
+  // Re-reject, then save creative edits with updated dur=18 -> should reopen to in_review & update duration_sec
+  specRec.status = 'rejected';
+  const updated = updateSpecCreative(db, specId, {
+    paramsPatch: { dur: 18, perFaction: 24 },
+  });
+  assert.equal(updated.spec.status, 'in_review');
+  assert.equal(updated.spec.spec.format.duration_sec, 18);
+  assert.equal(updated.render?.workbench_meta?.duration_sec, 18);
+  assert.equal(
+    (updated.render?.workbench_meta?.params as Record<string, unknown>)?.dur,
+    18,
+  );
+  assert.equal(
+    (updated.render?.workbench_meta?.params as Record<string, unknown>)?.perFaction,
+    24,
+  );
+});
+
 
 

@@ -59,6 +59,19 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
   const VIDEOS_PAGE_SIZE = 15;
   const ARMS_PAGE_SIZE = 10;
 
+  const sched = state.channel.sync_schedule;
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [schedEnabled, setSchedEnabled] = useState<boolean>(sched?.enabled ?? false);
+  const [schedRunsPerDay, setSchedRunsPerDay] = useState<1 | 2 | 3 | 4 | 6>(sched?.runs_per_day ?? 3);
+  const [schedBusy, setSchedBusy] = useState(false);
+
+  React.useEffect(() => {
+    if (state.channel.sync_schedule) {
+      setSchedEnabled(state.channel.sync_schedule.enabled);
+      setSchedRunsPerDay(state.channel.sync_schedule.runs_per_day);
+    }
+  }, [state.channel.id, state.channel.sync_schedule?.enabled, state.channel.sync_schedule?.runs_per_day]);
+
   // T13：把每条 arm 对应的 arc / fx 找出来。arm 的 key 是
   // `${mechanic} · ${hook_style}`，与 bandit 里的拼法一致。
   // 旧视频没有这两个字段时显示 "-"。
@@ -195,6 +208,48 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       setStatusMsg({ ok: false, text: err instanceof Error ? `同步失败：${err.message}` : '同步远端视频请求失败' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveSyncSchedule = async (runNow = false) => {
+    setSchedBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/channels/${encodeURIComponent(state.channel.id)}/sync-schedule`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: schedEnabled,
+          runs_per_day: schedRunsPerDay,
+          run_now: runNow,
+        }),
+      });
+      const parsed = await readJsonResponse<{
+        sync_schedule?: { enabled: boolean; runs_per_day: number; interval_hours: number; next_auto_sync_at: string | null };
+        syncResult?: { syncedCount?: number; analyticsMatchedCount?: number };
+      }>(res, '保存定时拉取设置失败');
+      if (!parsed.ok) {
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '保存定时拉取设置失败' });
+      } else {
+        const s = parsed.data.sync_schedule;
+        const syncNote = parsed.data.syncResult
+          ? `；已立即拉取 ${parsed.data.syncResult.syncedCount ?? 0} 条视频`
+          : '';
+        setStatusMsg({
+          ok: true,
+          text: s?.enabled
+            ? `已启用后台定时拉取：每日 ${s.runs_per_day} 次（每 ${s.interval_hours} 小时）${syncNote}`
+            : `已关闭后台定时自动拉取${syncNote}`,
+        });
+        await onRefresh();
+      }
+    } catch (err) {
+      setStatusMsg({
+        ok: false,
+        text: err instanceof Error ? `保存定时设置失败：${err.message}` : '保存定时拉取设置失败',
+      });
+    } finally {
+      setSchedBusy(false);
     }
   };
 
@@ -525,12 +580,31 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || schedBusy}
             onClick={handleSyncRemote}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             同步 YouTube 远端视频
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-sync-schedule-btn"
+            onClick={() => setScheduleOpen((v) => !v)}
+            aria-expanded={scheduleOpen}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+              sched?.enabled
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span>
+              {sched?.enabled
+                ? `定时拉取 · 每日 ${sched.runs_per_day} 次 (每${sched.interval_hours}h)`
+                : '定时拉取设置 (未开启)'}
+            </span>
+            {scheduleOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
 
           {(subTab === 'all' || subTab === 'legacy') && (
@@ -574,6 +648,109 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
           )}
         </div>
       </div>
+
+      {scheduleOpen && (
+        <div
+          data-testid="sync-schedule-panel"
+          className="rounded-lg border border-slate-200 bg-white px-4 py-3.5 text-xs text-slate-700 space-y-3 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-slate-900">
+                后台定时自动拉取 YouTube 频道视频与 Analytics 数据
+              </div>
+              <div className="text-[11px] text-slate-500">
+                仅在频道已连接 OAuth 且服务在线时按周期执行；支持随 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px]">/api/cron/tick</code> 或内建定时器触发。
+              </div>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-medium text-slate-800">
+              <input
+                type="checkbox"
+                data-testid="sync-schedule-enabled-checkbox"
+                checked={schedEnabled}
+                onChange={(e) => setSchedEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+              />
+              <span>{schedEnabled ? '已启用自动拉取' : '启用自动拉取'}</span>
+            </label>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-600">每日拉取频次（点击切换）</div>
+            <div className="flex flex-wrap gap-2">
+              {([
+                { n: 1 as const, label: '每日 1 次', sub: '每 24h · 约 8 配额/天' },
+                { n: 2 as const, label: '每日 2 次', sub: '每 12h · 约 16 配额/天' },
+                { n: 3 as const, label: '每日 3 次（推荐）', sub: '每 8h · 约 24 配额/天' },
+                { n: 4 as const, label: '每日 4 次', sub: '每 6h · 高频日更 2+ 条适用' },
+                { n: 6 as const, label: '每日 6 次', sub: '每 4h · 新爆款冲量观察' },
+              ]).map((opt) => {
+                const active = schedRunsPerDay === opt.n;
+                return (
+                  <button
+                    key={opt.n}
+                    type="button"
+                    data-testid={`sync-runs-${opt.n}-btn`}
+                    onClick={() => setSchedRunsPerDay(opt.n)}
+                    className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                    <div className={`mt-0.5 text-[10px] ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                      {opt.sub}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+            <span className="font-semibold text-slate-800">频次建议依据：</span>
+            推荐 <strong>每日 3 次（每 8 小时）</strong>：单次拉取频道列表 + 视频统计约消耗 <strong>5–10 配额单位</strong>，每日 3 次仅占 YouTube Data API 默认 10,000 免费配额的 <strong>&lt;0.3%</strong>，同时能覆盖北美/欧洲 Shorts 首波分发、晚间流量高峰以及 Analytics v2 分批结算；YouTube 留存率与 Engaged Views 并非秒级刷新，高于 6 次/天没有额外收益。日更 ≥2 条时可调至 4 次/天，停更观察期用 2 次/天即可。
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 font-mono tabular-nums">
+              <span>
+                下次计划：{sched?.next_auto_sync_at ? formatUtc8DateTime(sched.next_auto_sync_at) : '未排程'}
+              </span>
+              <span>
+                上次自动：{sched?.last_auto_sync_at ? formatUtc8DateTime(sched.last_auto_sync_at) : '尚无记录'}
+                {sched?.last_auto_sync_status === 'ok' && typeof sched.last_auto_sync_count === 'number'
+                  ? ` · 同步 ${sched.last_auto_sync_count} 条`
+                  : ''}
+                {sched?.last_auto_sync_status === 'error' && sched.last_auto_sync_error
+                  ? ` · 失败: ${sched.last_auto_sync_error}`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="save-sync-schedule-btn"
+                disabled={schedBusy || busy}
+                onClick={() => handleSaveSyncSchedule(false)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {schedBusy ? '保存中...' : '保存定时策略'}
+              </button>
+              <button
+                type="button"
+                data-testid="save-and-run-sync-btn"
+                disabled={schedBusy || busy || !state.channel.oauth_connected}
+                onClick={() => handleSaveSyncSchedule(true)}
+                className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {schedBusy ? '执行中...' : '保存并立即拉取一次'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Data-Driven Channel Strategy Summary & Compliant Expansion (Collapsible details) */}
       {(subTab === 'all' || subTab === 'legacy') && (() => {

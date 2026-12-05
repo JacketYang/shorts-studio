@@ -50,6 +50,7 @@ export interface SafeChannelView
   oauth_connected_at: string | null;
   token_scopes: string[];
   last_synced_at: string | null;
+  sync_schedule: NonNullable<Channel['sync_schedule']>;
 }
 
 export interface SecretItem {

@@ -14,7 +14,7 @@ export const buildSortRace: Builder = (c, p) => {
   const leftAlgo: string = p.leftAlgo && ALGOS[p.leftAlgo] ? p.leftAlgo : 'bubble';
   const rightAlgo: string = p.rightAlgo && ALGOS[p.rightAlgo] ? p.rightAlgo : 'quick';
   const n: number = clamp(Math.round(p.n ?? 36), 16, 72);
-  const dur: number = clamp(Number(p.dur ?? 28), 18, 30);
+  const dur: number = clamp(Number(p.dur ?? 28), 12, 30);
   const scaleIdx: number = p.scale ?? 0;
   const voice: AudioEvent['voice'] = p.voice ?? 'blip';
 
@@ -62,7 +62,7 @@ export const buildSortRace: Builder = (c, p) => {
   const R = prepAlgo(rightOps);
 
   const startDelay = 0.36;
-  const raceWindow = dur - 5.2;
+  const raceWindow = Math.max(6, dur - 2.3);
   const slowOpCount = Math.max(L.opCount, R.opCount, 1);
   const opsPerSec = slowOpCount / raceWindow;
   const leftDoneT = startDelay + L.opCount / opsPerSec;
@@ -97,7 +97,7 @@ export const buildSortRace: Builder = (c, p) => {
     audio.push({ t: doneT, f: 110, voice: 'thud', v: 0.45, pan });
     for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 24))) {
       audio.push({
-        t: doneT + 0.08 + (i / n) * 0.72,
+        t: doneT + 0.06 + (i / n) * 0.72,
         f: freq(i + 1),
         voice: sweepVoice,
         v: 0.36,
@@ -107,8 +107,10 @@ export const buildSortRace: Builder = (c, p) => {
   };
   pushRaceAudio(L, leftDoneT, -0.55, 'celesta');
   pushRaceAudio(R, rightDoneT, 0.55, 'pluck');
-  audio.push({ t: slowDoneT + 0.35, f: 523.25, voice: 'bell', v: 0.34, pan: -0.2 });
-  audio.push({ t: slowDoneT + 0.45, f: 659.25, voice: 'bell', v: 0.34, pan: 0.2 });
+  audio.push({ t: slowDoneT + 0.82, f: sc[0], voice: 'rhodes', v: 0.32, pan: -0.25 });
+  audio.push({ t: slowDoneT + 0.94, f: sc[Math.min(2, sc.length - 1)], voice: 'bell', v: 0.34, pan: 0.05 });
+  audio.push({ t: slowDoneT + 1.08, f: sc[Math.min(4, sc.length - 1)], voice: 'bell', v: 0.38, pan: 0.25 });
+  audio.push({ t: slowDoneT + 1.24, f: sc[Math.min(7, sc.length - 1)], voice: 'bell', v: 0.36, pan: 0 });
 
   const usePalette = theme.style === 'bauhaus' || theme.style === 'paper';
 
@@ -566,7 +568,6 @@ function simulateRpsBattle(
   const sc = scaleFreqs(scaleIdx, 293.66, 12);
   const audio: AudioEvent[] = [
     { t: 0.08, f: sc[0], voice, v: 0.4, pan: -0.2 },
-    { t: 0.08, f: 146.83, voice: 'pad', d: Math.min(dur - 0.6, 10), v: 0.25 },
   ];
 
   let winT = -1;
@@ -592,15 +593,6 @@ function simulateRpsBattle(
         if (cnt[f] === total) {
           winT = tSec;
           winner = f;
-          [60, 64, 67, 72].forEach((m, idx) => {
-            audio.push({
-              t: tSec + idx * 0.04,
-              f: midiFreq(m),
-              voice: 'bell',
-              v: 0.45,
-              pan: (idx - 1.5) * 0.25,
-            });
-          });
           break;
         }
       }
@@ -668,8 +660,51 @@ function simulateRpsBattle(
   if (winner < 0) {
     const last = counts[counts.length - 1];
     winner = last[0] >= last[1] && last[0] >= last[2] ? 0 : last[1] >= last[2] ? 1 : 2;
-    winT = dur - 0.8;
+    winT = Math.max(0.8, dur - 1.6);
   }
+
+  // Sustain warm ambient pad across the entire battle so tension never drops silent mid-match
+  audio.push({
+    t: 0.08,
+    f: sc[0] * 0.5,
+    voice: 'pad',
+    d: Math.max(3, winT + 0.6),
+    v: 0.24,
+  });
+
+  // Celebratory rising arpeggio + resolving harmonic pad through the closing moment
+  const winChord = [sc[0], sc[Math.min(2, sc.length - 1)], sc[Math.min(4, sc.length - 1)], sc[0] * 2];
+  audio.push({
+    t: Math.max(0.1, winT - 0.04),
+    f: winChord[0],
+    voice: 'pad',
+    d: 2.1,
+    v: 0.24,
+    pan: 0,
+  });
+  winChord.forEach((f, idx) => {
+    audio.push({
+      t: winT + idx * 0.14,
+      f,
+      voice: idx === winChord.length - 1 ? 'bell' : voice,
+      v: 0.44,
+      pan: (idx - 1.5) * 0.25,
+    });
+  });
+  audio.push({
+    t: winT + 0.72,
+    f: winChord[2],
+    voice: 'rhodes',
+    v: 0.36,
+    pan: -0.18,
+  });
+  audio.push({
+    t: winT + 1.05,
+    f: winChord[3],
+    voice: 'bell',
+    v: 0.42,
+    pan: 0.15,
+  });
 
   return { frames, counts, audio, winT, winner };
 }
@@ -737,24 +772,30 @@ export const buildRps: Builder = (c, p) => {
   const isLand = layout.kind === 'landscape';
   const perFaction = clamp(Math.round(p.perFaction ?? 25), 10, 35);
   const total = perFaction * 3;
-  const dur = clamp(Number(p.dur ?? 28), 20, 30);
+  const dur = clamp(Number(p.dur ?? 28), 12, 30);
   const scaleIdx: number = p.scale ?? 0;
   const voice: AudioEvent['voice'] = p.voice ?? 'marimba';
 
-  // Pick a deterministic seed variant that reaches total victory inside [13s, dur - 2.2s]
+  // Target total sweep near the climax [dur - 4.2s, dur - 1.8s] so there is never a multi-second silent tail
+  const minWinT = Math.max(9.5, dur - 4.2);
+  const maxWinT = dur - 1.8;
+  const idealWinT = dur - 2.1;
   let best = simulateRpsBattle(c.seed, perFaction, dur, scaleIdx, voice);
-  if (best.winT < 13 || best.winT > dur - 2.2) {
-    for (let offset = 1; offset <= 24; offset++) {
+  if (best.winT < minWinT || best.winT > maxWinT) {
+    for (let offset = 1; offset <= 32; offset++) {
       const cand = simulateRpsBattle((c.seed + offset * 7919) >>> 0, perFaction, dur, scaleIdx, voice);
-      if (cand.winT >= 13 && cand.winT <= dur - 2.2) {
+      if (cand.winT >= minWinT && cand.winT <= maxWinT) {
         best = cand;
         break;
       }
-      if (Math.abs(cand.winT - (dur - 5)) < Math.abs(best.winT - (dur - 5))) {
+      if (Math.abs(cand.winT - idealWinT) < Math.abs(best.winT - idealWinT)) {
         best = cand;
       }
     }
   }
+
+  // Never trail more than 2.0s after full sweep; trim duration tightly to the victory celebration
+  const finalDur = clamp(Number((best.winT + 2.0).toFixed(2)), Math.min(dur, 12), dur);
 
   const arenaSize = isLand ? 684 : 900;
   const arenaX = isLand ? 618 : 90;
@@ -767,8 +808,8 @@ export const buildRps: Builder = (c, p) => {
   ];
 
   return {
-    duration: dur,
-    audio: best.audio,
+    duration: finalDur,
+    audio: best.audio.filter((ev) => ev.t <= finalDur - 0.05),
     echo: true,
     draw(ctx, t) {
       const snapIdx = clamp(Math.round(t * 30), 0, best.frames.length - 1);
@@ -828,29 +869,53 @@ export const buildRps: Builder = (c, p) => {
         });
       }
 
-      // Arena Frame
+      const afterWin = t >= best.winT;
+      const winDt = afterWin ? t - best.winT : 0;
+
+      // Arena Frame (glows with winner color upon conquest)
       ctx.save();
       ctx.fillStyle = theme.isLight ? 'rgba(255,255,255,0.55)' : 'rgba(15,23,42,0.45)';
       rrect(ctx, arenaX, arenaY, arenaSize, arenaSize, 26);
       ctx.fill();
-      ctx.strokeStyle = theme.muted;
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = afterWin ? fColors[best.winner] : theme.muted;
+      ctx.lineWidth = afterWin ? 5 : 3;
       ctx.stroke();
+
+      // Expanding celebratory shockwave rings inside the arena during the finale
+      if (afterWin) {
+        rrect(ctx, arenaX, arenaY, arenaSize, arenaSize, 26);
+        ctx.clip();
+        const cx = arenaX + arenaSize / 2;
+        const cy = arenaY + arenaSize / 2;
+        for (let wave = 0; wave < 3; wave++) {
+          const wp = clamp((winDt - wave * 0.24) / 1.4, 0, 1);
+          if (wp > 0 && wp < 1) {
+            ctx.strokeStyle = fColors[best.winner];
+            ctx.globalAlpha = (1 - wp) * 0.55;
+            ctx.lineWidth = 6 * (1 - wp * 0.6);
+            ctx.beginPath();
+            ctx.arc(cx, cy, wp * arenaSize * 0.65, 0, TAU);
+            ctx.stroke();
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
       ctx.restore();
 
+      const pulseScale = afterWin ? 1 + 0.08 * Math.sin(winDt * 12) : 1;
       for (let i = 0; i < total; i++) {
         const px = arenaX + (snap[i * 3] / 100) * arenaSize;
         const py = arenaY + (snap[i * 3 + 1] / 100) * arenaSize;
         const k = snap[i * 3 + 2];
-        drawRpsToken(ctx, px, py, tokenR, k, fColors[k], theme.isLight);
+        drawRpsToken(ctx, px, py, tokenR * pulseScale, k, fColors[k], theme.isLight);
       }
 
       const bottomY = isLand ? 926 : 1525;
-      if (t >= best.winT) {
-        const alpha = clamp((t - best.winT) / 0.35, 0, 1);
+      if (afterWin) {
+        const alpha = clamp(winDt / 0.3, 0, 1);
         const winFac = FACTIONS[best.winner];
         text(ctx, `${winFac.label} CONQUERS ALL ${total}!`, layout.w / 2, bottomY, isLand ? 42 : 56, fColors[best.winner], { alpha });
-        text(ctx, `Pick your winner before replay`, layout.w / 2, bottomY + (isLand ? 48 : 64), isLand ? 26 : 32, theme.subInk, { alpha, weight: 600 });
+        text(ctx, `Swept at ${best.winT.toFixed(1)}s · Pick your side next`, layout.w / 2, bottomY + (isLand ? 48 : 64), isLand ? 26 : 32, theme.subInk, { alpha, weight: 600 });
       } else {
         text(ctx, `R > S · S > P · P > R`, layout.w / 2, bottomY, isLand ? 32 : 42, theme.ink, { weight: 700 });
         text(ctx, `${total} bouncing agents · who survives?`, layout.w / 2, bottomY + (isLand ? 46 : 58), isLand ? 26 : 30, theme.subInk, { weight: 600 });

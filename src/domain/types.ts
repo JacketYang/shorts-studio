@@ -250,6 +250,17 @@ export interface MelodyEntry {
   last_used_at?: string | null;
 }
 
+export interface ChannelSyncSchedule {
+  enabled: boolean;
+  runs_per_day: 1 | 2 | 3 | 4 | 6;
+  interval_hours: number;
+  last_auto_sync_at: string | null;
+  last_auto_sync_status: 'ok' | 'error' | null;
+  last_auto_sync_error: string | null;
+  last_auto_sync_count?: number | null;
+  next_auto_sync_at: string | null;
+}
+
 export interface Channel {
   id: string;
   slug: string;
@@ -263,6 +274,7 @@ export interface Channel {
   oauth_refresh_token_enc?: string | null;
   token_scopes?: string[];
   last_synced_at?: string | null;
+  sync_schedule?: ChannelSyncSchedule;
   created_at: string;
 }
 

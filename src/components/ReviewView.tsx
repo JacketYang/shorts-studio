@@ -409,6 +409,15 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               {currentSpec.workbench_id}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate('studio', currentRender ? `render:${currentRender.id}` : `spec:${currentSpec.id}`)
+            }
+            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            改参数/重渲 ↗
+          </button>
         </div>
         {reviewQueue.length > 0 && (() => {
           const WINDOW_SIZE = 5;

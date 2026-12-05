@@ -69,12 +69,18 @@ import {
   mergeWorkspaceSnapshot,
   normalizeAiConfig,
   pruneStaleMockRemoteVideos,
+  reopenRejectedSpec,
   resolveDbPath,
   runCronTick,
   saveDb,
   setWorkbenchPublishedLink,
   updateSpecCreative,
 } from './src/server/store.ts';
+import {
+  applySyncScheduleUpdate,
+  isChannelSyncDue,
+  recordAutoSyncOutcome,
+} from './src/server/auto-sync.ts';
 import {
   buildSanitizedSnapshot,
   encryptVaultFromDb,
@@ -517,6 +523,154 @@ async function startServer() {
     res.json({ disconnected: true });
   });
 
+  const syncInFlightChannels = new Set<string>();
+
+  async function executeChannelRemoteSync(
+    channelId: string,
+    trigger: 'manual' | 'scheduled'
+  ): Promise<{
+    syncedCount: number;
+    quotaUsed: number;
+    analyticsMatchedCount: number;
+    analyticsSource: string;
+    analyticsWarning?: string;
+    analyticsEnableUrl?: string;
+    analyticsNeedsReauth?: boolean;
+    reconciledWorkbenchCount: number;
+    sync_schedule: ReturnType<typeof recordAutoSyncOutcome>;
+  }> {
+    if (syncInFlightChannels.has(channelId)) {
+      throw new Error('该频道正在同步中，请稍候片刻再试。');
+    }
+    syncInFlightChannels.add(channelId);
+    try {
+      const db = loadDb();
+      const channel = db.channels.find((c) => c.id === channelId);
+      if (!channel) throw new Error('Channel not found');
+      if (!channel.oauth_connected || !channel.oauth_refresh_token_enc) {
+        throw new Error('请先在「频道与设置」中点击「连接 YouTube 频道 (OAuth)」完成授权。');
+      }
+
+      try {
+        const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
+        const {
+          videos,
+          quotaUsed,
+          analyticsMatchedCount,
+          analyticsSource,
+          analyticsWarning,
+          analyticsEnableUrl,
+          analyticsNeedsReauth,
+        } = await syncRemoteVideosFromYoutubeApi({
+          channelId: channel.id,
+          accessToken,
+        });
+
+        const freshDb = loadDb();
+        const freshChannel = freshDb.channels.find((c) => c.id === channelId);
+        if (!freshChannel) throw new Error('Channel not found');
+
+        const nowIso = new Date().toISOString();
+        const datePt = getPacificDateString();
+        freshDb.quota_ledger.push({
+          id: `ql-sync-${Date.now().toString(36)}`,
+          project_ref: freshChannel.gcp_project_ref,
+          channel_id: freshChannel.id,
+          date_pt: datePt,
+          units: quotaUsed,
+          op: 'videos.list',
+          ref: trigger === 'scheduled' ? 'channel-auto-sync' : 'channel-sync',
+          created_at: nowIso,
+        });
+
+        const others = freshDb.remote_videos.filter((v) => v.channel_id !== freshChannel.id);
+        const hasRealSyncVideos = videos.some((v) => !v.yt_video_id.startsWith('YT_'));
+        const existingMap = new Map(
+          freshDb.remote_videos
+            .filter((v) => v.channel_id === freshChannel.id && (!hasRealSyncVideos || !v.yt_video_id.startsWith('YT_')))
+            .map((v) => [v.yt_video_id, v])
+        );
+        for (const rv of videos) {
+          const prev = existingMap.get(rv.yt_video_id);
+          const merged = { ...rv };
+          if (!merged.retention_curve && prev?.retention_curve?.length) {
+            merged.retention_curve = prev.retention_curve;
+          }
+          // Preserve authentic CSV-imported stayed_to_watch_pct when Analytics v2 lacked engagedViews
+          if (merged.stayed_is_estimated && prev && !prev.stayed_is_estimated && prev.stayed_to_watch_pct > 0) {
+            merged.stayed_to_watch_pct = prev.stayed_to_watch_pct;
+            merged.stayed_is_estimated = false;
+            if (merged.views > 0) {
+              merged.engaged_views = Math.round(merged.views * (prev.stayed_to_watch_pct / 100));
+            }
+          }
+          existingMap.set(rv.yt_video_id, merged);
+        }
+        const scored = scoreChannelVideos(pruneStaleMockRemoteVideos(Array.from(existingMap.values())));
+        freshDb.remote_videos = [...others, ...scored];
+        freshChannel.last_synced_at = nowIso;
+        freshChannel.sync_schedule = recordAutoSyncOutcome(freshChannel.sync_schedule, {
+          ok: true,
+          syncedCount: videos.length,
+        });
+
+        const reconciled = reconcileRemoteVideosToWorkbench({
+          recipes: buildCatalog(),
+          remoteVideos: scored,
+          specs: freshDb.specs.filter((s) => s.channel_id === freshChannel.id),
+          videos: freshDb.videos.filter((v) => v.channel_id === freshChannel.id),
+          manualLinks: freshDb.workbench_links?.[freshChannel.id],
+        });
+
+        if (trigger === 'scheduled') {
+          freshDb.audit_log.unshift({
+            id: `aud-sync-${Date.now().toString(36)}`,
+            channel_id: freshChannel.id,
+            actor: 'cron@shorts-studio',
+            action: 'channel_auto_synced',
+            entity: `channel:${freshChannel.id}`,
+            payload: {
+              syncedCount: videos.length,
+              analyticsMatchedCount,
+              quotaUsed,
+              next_auto_sync_at: freshChannel.sync_schedule.next_auto_sync_at,
+            },
+            at: nowIso,
+          });
+        }
+
+        saveDb(freshDb);
+        return {
+          syncedCount: videos.length,
+          quotaUsed,
+          analyticsMatchedCount,
+          analyticsSource,
+          analyticsWarning,
+          analyticsEnableUrl,
+          analyticsNeedsReauth,
+          reconciledWorkbenchCount: reconciled.byBaseId.size,
+          sync_schedule: freshChannel.sync_schedule,
+        };
+      } catch (err: unknown) {
+        const failDb = loadDb();
+        const failCh = failDb.channels.find((c) => c.id === channelId);
+        if (failCh) {
+          if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {
+            failCh.status = 'reauth_required';
+          }
+          failCh.sync_schedule = recordAutoSyncOutcome(failCh.sync_schedule, {
+            ok: false,
+            error: err instanceof Error ? err.message : '同步远端视频失败',
+          });
+          saveDb(failDb);
+        }
+        throw err;
+      }
+    } finally {
+      syncInFlightChannels.delete(channelId);
+    }
+  }
+
   app.post('/api/channels/:id/sync', async (req, res) => {
     const db = loadDb();
     const channel = db.channels.find((c) => c.id === req.params.id);
@@ -524,86 +678,55 @@ async function startServer() {
     if (!channel.oauth_connected || !channel.oauth_refresh_token_enc) {
       return res.status(400).json({ error: '请先在「频道与设置」中点击「连接 YouTube 频道 (OAuth)」完成授权。' });
     }
-
     try {
-      const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
-      const {
-        videos,
-        quotaUsed,
-        analyticsMatchedCount,
-        analyticsSource,
-        analyticsWarning,
-        analyticsEnableUrl,
-        analyticsNeedsReauth,
-      } = await syncRemoteVideosFromYoutubeApi({
-        channelId: channel.id,
-        accessToken,
-      });
+      const out = await executeChannelRemoteSync(channel.id, 'manual');
+      res.json(out);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '同步远端视频失败' });
+    }
+  });
 
-      const datePt = getPacificDateString();
-      db.quota_ledger.push({
-        id: `ql-sync-${Date.now().toString(36)}`,
-        project_ref: channel.gcp_project_ref,
-        channel_id: channel.id,
-        date_pt: datePt,
-        units: quotaUsed,
-        op: 'videos.list',
-        ref: 'channel-sync',
-        created_at: new Date().toISOString(),
-      });
-
-      const others = db.remote_videos.filter((v) => v.channel_id !== channel.id);
-      const hasRealSyncVideos = videos.some((v) => !v.yt_video_id.startsWith('YT_'));
-      const existingMap = new Map(
-        db.remote_videos
-          .filter((v) => v.channel_id === channel.id && (!hasRealSyncVideos || !v.yt_video_id.startsWith('YT_')))
-          .map((v) => [v.yt_video_id, v])
+  app.post('/api/channels/:id/sync-schedule', async (req, res) => {
+    try {
+      const db = loadDb();
+      const channel = db.channels.find((c) => c.id === req.params.id);
+      if (!channel) return res.status(404).json({ error: 'Channel not found' });
+      const { enabled, runs_per_day, run_now } = req.body ?? {};
+      const nextSchedule = applySyncScheduleUpdate(
+        channel.sync_schedule,
+        { enabled, runs_per_day },
+        { lastSyncedAt: channel.last_synced_at ?? null }
       );
-      for (const rv of videos) {
-        const prev = existingMap.get(rv.yt_video_id);
-        const merged = { ...rv };
-        if (!merged.retention_curve && prev?.retention_curve?.length) {
-          merged.retention_curve = prev.retention_curve;
-        }
-        // Preserve authentic CSV-imported stayed_to_watch_pct when Analytics v2 lacked engagedViews
-        if (merged.stayed_is_estimated && prev && !prev.stayed_is_estimated && prev.stayed_to_watch_pct > 0) {
-          merged.stayed_to_watch_pct = prev.stayed_to_watch_pct;
-          merged.stayed_is_estimated = false;
-          if (merged.views > 0) {
-            merged.engaged_views = Math.round(merged.views * (prev.stayed_to_watch_pct / 100));
-          }
-        }
-        existingMap.set(rv.yt_video_id, merged);
-      }
-      const scored = scoreChannelVideos(pruneStaleMockRemoteVideos(Array.from(existingMap.values())));
-      db.remote_videos = [...others, ...scored];
-      channel.last_synced_at = new Date().toISOString();
-
-      const reconciled = reconcileRemoteVideosToWorkbench({
-        recipes: buildCatalog(),
-        remoteVideos: scored,
-        specs: db.specs.filter((s) => s.channel_id === channel.id),
-        videos: db.videos.filter((v) => v.channel_id === channel.id),
-        manualLinks: db.workbench_links?.[channel.id],
+      channel.sync_schedule = nextSchedule;
+      db.audit_log.unshift({
+        id: `aud-sched-${Date.now().toString(36)}`,
+        channel_id: channel.id,
+        actor: 'operator@shorts-studio',
+        action: 'channel_sync_schedule_updated',
+        entity: `channel:${channel.id}`,
+        payload: {
+          enabled: nextSchedule.enabled,
+          runs_per_day: nextSchedule.runs_per_day,
+          interval_hours: nextSchedule.interval_hours,
+          next_auto_sync_at: nextSchedule.next_auto_sync_at,
+        },
+        at: new Date().toISOString(),
       });
-
       saveDb(db);
+
+      let syncResult = null;
+      if (run_now === true && channel.oauth_connected && channel.oauth_refresh_token_enc) {
+        syncResult = await executeChannelRemoteSync(channel.id, 'manual');
+      }
+      const updatedDb = loadDb();
+      const finalChannel = updatedDb.channels.find((c) => c.id === channel.id);
       res.json({
-        syncedCount: videos.length,
-        quotaUsed,
-        analyticsMatchedCount,
-        analyticsSource,
-        analyticsWarning,
-        analyticsEnableUrl,
-        analyticsNeedsReauth,
-        reconciledWorkbenchCount: reconciled.byBaseId.size,
+        ok: true,
+        sync_schedule: finalChannel?.sync_schedule ?? nextSchedule,
+        syncResult,
       });
     } catch (err: unknown) {
-      if (err instanceof YoutubeAuthError && err.code === 'invalid_grant') {
-        channel.status = 'reauth_required';
-        saveDb(db);
-      }
-      res.status(400).json({ error: err instanceof Error ? err.message : '同步远端视频失败' });
+      res.status(400).json({ error: err instanceof Error ? err.message : '更新定时拉取配置失败' });
     }
   });
 
@@ -1421,6 +1544,18 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '更新音画配置失败';
+      res.status(msg === 'Spec not found' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/specs/:id/reopen', (req, res) => {
+    try {
+      const db = loadDb();
+      const result = reopenRejectedSpec(db, req.params.id);
+      saveDb(db);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '恢复审核失败';
       res.status(msg === 'Spec not found' ? 404 : 400).json({ error: msg });
     }
   });
@@ -3906,7 +4041,27 @@ async function startServer() {
     }
 
     saveDb(db);
-    res.json({ ok: true, ...summary, cacheCleaned: cacheClean.deletedCount, autoReplenishedCount, replenishWarnings });
+
+    const autoSyncedChannels: Array<{ channelId: string; syncedCount: number }> = [];
+    for (const ch of db.channels) {
+      if (isChannelSyncDue(ch)) {
+        try {
+          const syncOut = await executeChannelRemoteSync(ch.id, 'scheduled');
+          autoSyncedChannels.push({ channelId: ch.id, syncedCount: syncOut.syncedCount });
+        } catch (err: unknown) {
+          replenishWarnings.push(`${ch.slug} sync: ${err instanceof Error ? err.message : '同步失败'}`);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      ...summary,
+      cacheCleaned: cacheClean.deletedCount,
+      autoReplenishedCount,
+      autoSyncedChannels,
+      replenishWarnings,
+    });
   });
 
   app.post('/api/worker/claim', (req, res) => {
@@ -4015,8 +4170,30 @@ async function startServer() {
     });
   }
 
+  let autoSyncTickRunning = false;
+  const runDueAutoSyncs = async () => {
+    if (autoSyncTickRunning) return;
+    autoSyncTickRunning = true;
+    try {
+      const db = loadDb();
+      const now = new Date();
+      for (const ch of db.channels) {
+        if (!isChannelSyncDue(ch, now)) continue;
+        try {
+          await executeChannelRemoteSync(ch.id, 'scheduled');
+        } catch {
+          // Recorded on ch.sync_schedule.last_auto_sync_error
+        }
+      }
+    } finally {
+      autoSyncTickRunning = false;
+    }
+  };
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Shorts Studio control plane running on http://localhost:${PORT}`);
+    setTimeout(() => void runDueAutoSyncs(), 15_000).unref();
+    setInterval(() => void runDueAutoSyncs(), 60_000).unref();
   });
 }
 

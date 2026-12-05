@@ -183,7 +183,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const MELODIES_PAGE_SIZE = 12;
   const [specsQuery, setSpecsQuery] = useState('');
   const [specsStatusFilter, setSpecsStatusFilter] = useState<
-    'all' | 'spec_ready' | 'in_review' | 'scheduled' | 'published'
+    'all' | 'spec_ready' | 'in_review' | 'rejected' | 'scheduled' | 'published'
   >('all');
   const [specsPage, setSpecsPage] = useState(1);
   const [ideasStatusFilter, setIdeasStatusFilter] = useState<'all' | 'pending' | 'expanded'>('all');
@@ -205,6 +205,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return false;
       }
       if (specsStatusFilter === 'in_review' && item.status !== 'in_review') return false;
+      if (specsStatusFilter === 'rejected' && item.status !== 'rejected' && item.status !== 'qa_failed') return false;
       if (specsStatusFilter === 'scheduled' && item.status !== 'approved' && item.status !== 'scheduled') return false;
       if (specsStatusFilter === 'published' && item.status !== 'published' && item.status !== 'measured') return false;
       if (
@@ -570,9 +571,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return;
       }
       await onRefresh();
-      onNavigate('studio');
+      onNavigate('studio', data.render?.id ? `render:${data.render.id}` : `spec:${specId}`);
     } catch (err) {
       setAiMessage({ ok: false, text: err instanceof Error ? `发起渲染失败：${err.message}` : '发起渲染请求失败' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReopenSpec = async (specId: string) => {
+    setBusy(true);
+    setAiMessage(null);
+    try {
+      const res = await fetch(`/api/specs/${encodeURIComponent(specId)}/reopen`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAiMessage({ ok: false, text: data.error ?? '恢复审核失败' });
+        return;
+      }
+      await onRefresh();
+      setAiMessage({ ok: true, text: `已将 ${shortCode('规格', specId)} 重新放入审核队列，可直接修改参数或放行。` });
+    } catch (err) {
+      setAiMessage({ ok: false, text: err instanceof Error ? `恢复审核失败：${err.message}` : '恢复审核失败' });
     } finally {
       setBusy(false);
     }
@@ -784,6 +804,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   { id: 'all', label: `全部 (${state.specs.length})` },
                   { id: 'spec_ready', label: '待审前/已渲染' },
                   { id: 'in_review', label: '待审核' },
+                  {
+                    id: 'rejected',
+                    label: `已驳回 (${state.specs.filter((s) => s.status === 'rejected' || s.status === 'qa_failed').length})`,
+                  },
                   { id: 'scheduled', label: '已排期' },
                   { id: 'published', label: '已发 YT' },
                 ].map((flt) => (
@@ -846,13 +870,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const badgeTarget: { tab: string; intent?: string; tip: string } | null =
                   item.status === 'in_review' || item.status === 'rendered'
                     ? { tab: 'review', intent: `spec:${item.id}`, tip: '点击前往审核队列处理此条' }
-                    : item.status === 'scheduled' || item.status === 'approved'
-                      ? { tab: 'calendar', tip: '点击前往排期与配额' }
-                      : item.status === 'published' || item.status === 'measured'
-                        ? { tab: 'videos', tip: '点击前往频道视频与数据' }
-                        : linkedRender
-                          ? { tab: 'studio', intent: `render:${linkedRender.id}`, tip: '点击前往制作与渲染定位此条' }
-                          : null;
+                    : item.status === 'rejected' || item.status === 'qa_failed'
+                      ? {
+                          tab: 'studio',
+                          intent: linkedRender ? `render:${linkedRender.id}` : `spec:${item.id}`,
+                          tip: '点击前往制作与渲染修改参数/重渲或恢复重审',
+                        }
+                      : item.status === 'scheduled' || item.status === 'approved'
+                        ? { tab: 'calendar', tip: '点击前往排期与配额' }
+                        : item.status === 'published' || item.status === 'measured'
+                          ? { tab: 'videos', tip: '点击前往频道视频与数据' }
+                          : linkedRender
+                            ? { tab: 'studio', intent: `render:${linkedRender.id}`, tip: '点击前往制作与渲染定位此条' }
+                            : null;
                 return (
                   <tr
                     key={item.id}
@@ -924,15 +954,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleTriggerRender(item.id)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                      >
-                        <Play className="h-3 w-3" />
-                        渲染
-                      </button>
+                      {linkedRender ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onNavigate('studio', `render:${linkedRender.id}`)}
+                          title="前往音画调校/重渲覆盖成片"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          <Sliders className="h-3 w-3" />
+                          改参数/重渲
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleTriggerRender(item.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          <Play className="h-3 w-3" />
+                          渲染
+                        </button>
+                      )}
+                      {(item.status === 'rejected' || item.status === 'qa_failed') && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleReopenSpec(item.id)}
+                          title="恢复进入审核队列"
+                          className="ml-1.5 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                        >
+                          恢复重审
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busy}

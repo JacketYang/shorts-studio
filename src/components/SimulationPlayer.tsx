@@ -29,6 +29,8 @@ interface SimulationPlayerProps {
   workbenchMeta?: WorkbenchRecipeMeta | null;
   /** 浏览器工坊成片是否已渲染并存入统一存储目录 */
   mediaReady?: boolean;
+  /** 成片最后上传/覆写时间戳，用于破除浏览器 MP4 缓存 */
+  mediaUploadedAt?: string | null;
   /** 统一存储位置提示（如 data/media/renders） */
   storageHint?: string;
   /** 在播放器内触发“生成 1080p 成片并存入生产线存储”成功后的刷新回调 */
@@ -47,6 +49,7 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
   renderCompleted = false,
   workbenchMeta = null,
   mediaReady = false,
+  mediaUploadedAt = null,
   storageHint,
   onMediaUploaded,
 }) => {
@@ -749,7 +752,10 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
       >
         {viewMode === 'final' && canViewFinal && renderId ? (
           <video
-            src={`/api/renders/${encodeURIComponent(renderId)}/mp4`}
+            key={`${renderId}:${mediaUploadedAt ?? ''}`}
+            src={`/api/renders/${encodeURIComponent(renderId)}/mp4${
+              mediaUploadedAt ? `?v=${encodeURIComponent(mediaUploadedAt)}` : ''
+            }`}
             controls
             autoPlay={false}
             loop={spec.format.loop.enabled}

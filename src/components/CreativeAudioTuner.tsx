@@ -18,6 +18,7 @@ interface WorkbenchTunerProps {
   theme: number;
   seed: number;
   durationSec: number;
+  audioEndSec?: number;
   hookLine?: string;
   title?: string;
   showTextFields?: boolean;
@@ -76,6 +77,7 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
       theme,
       seed,
       durationSec,
+      audioEndSec,
       hookLine = '',
       title = '',
       showTextFields = true,
@@ -89,6 +91,31 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
     } = props;
 
     const isMelodyEngine = MELODY_ENGINES.has(engine);
+    const supportsTargetDur = new Set([
+      'rps',
+      'sortrace',
+      'pendwave',
+      'orbits',
+      'pi',
+      'spiro',
+      'lissa',
+      'epicycle',
+      'times',
+      'phyllo',
+      'dpend',
+      'lorenz',
+      'galton',
+      'chladni',
+      'gravity',
+      'polyrhythm',
+      'torus3d',
+      'plinko',
+      'race',
+      'sieve',
+      'sorting',
+    ]).has(engine);
+    const targetDur = typeof params.dur === 'number' && Number.isFinite(params.dur) ? params.dur : Math.round(durationSec);
+    const rpsPerFaction = typeof params.perFaction === 'number' && Number.isFinite(params.perFaction) ? Math.round(params.perFaction) : 25;
     const tempoScale = clampTempoScale(params.tempoScale);
     const curSongObj = params.song as { id?: string } | undefined;
     const songId = typeof curSongObj?.id === 'string' ? curSongObj.id : 'canon';
@@ -96,6 +123,7 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
     const scaleIdx = typeof params.scale === 'number' ? ((params.scale % SCALE_OPTIONS.length) + SCALE_OPTIONS.length) % SCALE_OPTIONS.length : 0;
     const transpose = typeof params.transpose === 'number' ? params.transpose : 0;
     const echoOn = typeof params.echo === 'boolean' ? params.echo : engine !== 'pi';
+    const tailGap = typeof audioEndSec === 'number' ? durationSec - audioEndSec : null;
 
     const handleRandomSong = () => {
       const candidates = SONGS.filter((s) => s.id !== songId);
@@ -113,10 +141,15 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-semibold text-slate-900">
             <SlidersHorizontal className="h-3.5 w-3.5 text-slate-600" />
-            <span>音乐速度 / 选曲 / 音色与画风微调</span>
+            <span>音乐速度 / 时长 / 选曲 / 音色与画风微调</span>
           </div>
           <span className="font-mono text-[11px] text-slate-600 tabular-nums">
-            预览时长 {durationSec.toFixed(1)}s · 倍速 {tempoScale.toFixed(2)}×
+            实际时长 {durationSec.toFixed(1)}s · 倍速 {tempoScale.toFixed(2)}×
+            {typeof audioEndSec === 'number' && (
+              <span className={tailGap !== null && tailGap > 2.0 ? ' text-rose-600 font-semibold' : ' text-emerald-700'}>
+                {' · '}音频至 {Math.min(durationSec, audioEndSec).toFixed(1)}s
+              </span>
+            )}
           </span>
         </div>
 
@@ -163,6 +196,53 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
             <span>2.2× 极速</span>
           </div>
         </div>
+
+        {(supportsTargetDur || engine === 'rps') && (
+          <div className={`grid grid-cols-1 gap-2.5 ${engine === 'rps' && supportsTargetDur ? 'sm:grid-cols-2' : ''}`}>
+            {supportsTargetDur && (
+              <div>
+                <div className="flex items-center justify-between">
+                  <label htmlFor={`wb-dur-${engine}`} className="font-medium text-slate-700">
+                    基础时长上限 (Dur)
+                  </label>
+                  <span className="font-mono text-[11px] text-slate-600 tabular-nums">{targetDur}s</span>
+                </div>
+                <input
+                  id={`wb-dur-${engine}`}
+                  type="range"
+                  min={12}
+                  max={30}
+                  step={1}
+                  value={targetDur}
+                  onChange={(e) => onChangeParams({ dur: Number(e.target.value) })}
+                  className="mt-1.5 h-1.5 w-full cursor-pointer accent-slate-900"
+                />
+              </div>
+            )}
+            {engine === 'rps' && (
+              <div>
+                <div className="flex items-center justify-between">
+                  <label htmlFor={`wb-rps-faction-${engine}`} className="font-medium text-slate-700">
+                    每阵营粒子数
+                  </label>
+                  <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                    {rpsPerFaction} × 3 = {rpsPerFaction * 3} 枚
+                  </span>
+                </div>
+                <input
+                  id={`wb-rps-faction-${engine}`}
+                  type="range"
+                  min={10}
+                  max={35}
+                  step={5}
+                  value={rpsPerFaction}
+                  onChange={(e) => onChangeParams({ perFaction: Number(e.target.value) })}
+                  className="mt-1.5 h-1.5 w-full cursor-pointer accent-slate-900"
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Song / Scale & Voice */}
         <div className={`grid grid-cols-1 gap-2.5 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-2'}`}>

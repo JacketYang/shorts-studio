@@ -57,6 +57,7 @@ import {
   normalizeDbConfig,
   normalizeStorageConfig,
 } from './storage.ts';
+import { normalizeSyncSchedule } from './auto-sync.ts';
 import { getAppBaseUrl, getYoutubeRedirectUri, isYoutubeApiKeyConfigured, isYoutubeOAuthConfigured } from './youtube.ts';
 import {
   bindSecretsSource,
@@ -1090,6 +1091,7 @@ export function getChannelScopedState(db: StudioDatabase, channelId: string) {
     oauth_connected_at: c.oauth_connected_at ?? null,
     token_scopes: c.token_scopes ?? [],
     last_synced_at: c.last_synced_at ?? null,
+    sync_schedule: normalizeSyncSchedule(c.sync_schedule),
     created_at: c.created_at,
   });
 
@@ -2329,7 +2331,9 @@ export function updateSpecCreative(
     const nextDurationSec =
       typeof patch.durationSec === 'number' && Number.isFinite(patch.durationSec)
         ? Math.max(5, Math.min(180, Math.round(patch.durationSec)))
-        : Math.max(5, Math.min(180, Math.round((baseMeta.duration_sec * oldScale) / newScale)));
+        : typeof mergedParams.dur === 'number' && Number.isFinite(mergedParams.dur)
+          ? Math.max(5, Math.min(180, Math.round(mergedParams.dur / newScale)))
+          : Math.max(5, Math.min(180, Math.round((baseMeta.duration_sec * oldScale) / newScale)));
 
     const enqueueItem: WorkbenchEnqueueItem = {
       id: baseMeta.id,
@@ -2511,6 +2515,13 @@ export function updateSpecCreative(
     activeRender = executeRenderForSpec(db, specId, 'local-creative-tuner');
   }
 
+  const reopenedFrom =
+    specRec.status === 'rejected' || specRec.status === 'qa_failed' ? specRec.status : null;
+  if (reopenedFrom) {
+    specRec.status = activeRender ? 'in_review' : 'spec_ready';
+    specRec.updated_at = now;
+  }
+
   for (const v of db.videos) {
     if (v.spec_id === specRec.id && v.state !== 'published') {
       v.title = specRec.spec.publish.title;
@@ -2538,11 +2549,44 @@ export function updateSpecCreative(
       instrument: specRec.spec.audio.music?.instrument,
       music_piece: specRec.spec.axes.music_piece,
       tempo_bpm: specRec.spec.audio.music?.tempo_bpm,
+      reopened_from: reopenedFrom,
     },
     at: now,
   });
 
   return { spec: specRec, render: activeRender, metadataAudit };
+}
+
+export function reopenRejectedSpec(
+  db: StudioDatabase,
+  specId: string
+): { spec: SpecRecord; render: RenderRecord | null } {
+  const specRec = db.specs.find((s) => s.id === specId);
+  if (!specRec) throw new Error('Spec not found');
+  const prevStatus = specRec.status;
+  const render =
+    db.renders.find((r) => r.spec_id === specId && r.workbench_meta) ??
+    db.renders.find((r) => r.spec_id === specId) ??
+    null;
+
+  if (prevStatus === 'rejected' || prevStatus === 'qa_failed' || prevStatus === 'spec_ready') {
+    specRec.status = render ? 'in_review' : 'spec_ready';
+    specRec.updated_at = new Date().toISOString();
+    db.audit_log.unshift({
+      id: `aud-${Date.now().toString(36)}`,
+      channel_id: specRec.channel_id,
+      actor: 'operator@shorts-studio',
+      action: 'spec_reopened_for_review',
+      entity: specRec.id,
+      payload: {
+        from_status: prevStatus,
+        to_status: specRec.status,
+        render_id: render?.id ?? null,
+      },
+      at: specRec.updated_at,
+    });
+  }
+  return { spec: specRec, render };
 }
 
 export function setWorkbenchPublishedLink(
@@ -2670,6 +2714,9 @@ export function mergeWorkspaceSnapshot(
       }
       if (incCh.last_synced_at && (!match.last_synced_at || incCh.last_synced_at > match.last_synced_at)) {
         match.last_synced_at = incCh.last_synced_at;
+      }
+      if (incCh.sync_schedule && !match.sync_schedule) {
+        match.sync_schedule = normalizeSyncSchedule(incCh.sync_schedule);
       }
       if (
         incCh.yt_channel_id &&

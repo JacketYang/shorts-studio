@@ -131,7 +131,9 @@ export function buildRenderedMediaItems(params: {
       fileBytes: rnd.media_bytes ?? null,
       ext: rnd.media_ext ?? 'mp4',
       createdAt: rnd.media_uploaded_at || rnd.ended_at || rnd.started_at,
-      inlineUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4?inline=1`,
+      inlineUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4?inline=1&v=${encodeURIComponent(
+        rnd.media_uploaded_at || rnd.ended_at || rnd.started_at
+      )}`,
       downloadUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4`,
       ytVideoId: realYtId,
       ytPrivacy: linkedVideo?.privacy ?? null,

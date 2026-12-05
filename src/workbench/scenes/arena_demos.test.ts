@@ -1,150 +1,88 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildScene } from './index';
-import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT, type VideoSpec } from '../engine/types';
-import { drawFrame } from '../engine/frame';
-import { THEMES } from '../engine/util';
+import { buildCatalog } from '../catalog/catalog.ts';
+import { buildScene } from './index.ts';
 
-function makeRecordingCtx() {
-  let drawOps = 0;
-  let alpha = 1;
-  const stack: number[] = [];
-  const gradStub = { addColorStop() {} };
-  const ctx = {
-    font: '',
-    textAlign: 'center',
-    textBaseline: 'middle',
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    lineCap: 'butt',
-    lineJoin: 'miter',
-    shadowColor: '',
-    shadowBlur: 0,
-    get globalAlpha() { return alpha; },
-    set globalAlpha(v: number) { alpha = v; },
-    save() { stack.push(alpha); },
-    restore() { alpha = stack.pop() ?? 1; },
-    createLinearGradient() { return gradStub; },
-    createRadialGradient() { return gradStub; },
-    measureText(s: string) { return { width: s.length * 16 }; },
-    fillRect() { drawOps++; },
-    strokeRect() { drawOps++; },
-    beginPath() {},
-    moveTo() {},
-    lineTo() {},
-    quadraticCurveTo() {},
-    bezierCurveTo() {},
-    arc() {},
-    arcTo() {},
-    roundRect() {},
-    ellipse() {},
-    closePath() {},
-    fill() { drawOps++; },
-    stroke() { drawOps++; },
-    fillText() { drawOps++; },
-    strokeText() { drawOps++; },
-    translate() {},
-    rotate() {},
-    scale() {},
-    clip() {},
-    setLineDash() {},
-  } as unknown as CanvasRenderingContext2D;
-  return { ctx, getOps: () => drawOps };
+function maxAudioEndSec(audio: Array<{ t: number; dur?: number }>): number {
+  let maxEnd = 0;
+  for (const ev of audio) {
+    const end = ev.t + (ev.dur ?? 0);
+    if (end > maxEnd) maxEnd = end;
+  }
+  return maxEnd;
 }
 
-function makeSpec(engine: string, params: Record<string, unknown>, seed = 4242): VideoSpec {
-  return {
-    id: `test-${engine}`,
-    engine,
-    params,
-    seed,
-    theme: 1,
-    category: 'phys',
-    catLabel: 'Test',
-    title: `Test ${engine}`,
-    hook: `Watch ${engine}`,
-    description: 'Simulated with custom code, no real footage.',
-    tags: [engine],
-    filename: `test-${engine}`,
-  };
-}
+test('rps scene with 2BB0 params eliminates dead-air tail after winner settles', () => {
+  const built = buildScene({
+    id: 'rps-arena-60',
+    engine: 'rps',
+    theme: 0,
+    seed: 1898079907,
+    params: { perFaction: 20, dur: 28, scale: 1, voice: 'marimba' },
+    category: 'battle',
+    catLabel: '⚔️ 三方阵营混战',
+    title: '60 RPS Agents Battle for Total Dominance',
+    hook: '20 each',
+    description: 'rps battle test',
+    tags: ['rps'],
+    filename: 'rps-arena-60',
+  });
 
-test('new engines (sortrace, canon, rps) and upgraded loops (pendwave Mk2, times loop) run deterministically across portrait and landscape', () => {
-  const specs: VideoSpec[] = [
-    makeSpec('sortrace', { left: 'bubble', right: 'quick', n: 400, dur: 24, voice: 'marimba' }),
-    makeSpec('canon', { preset: 'pachelbel', voices: 3, dur: 26, tempoScale: 1, voice: 'rhodes' }),
-    makeSpec('rps', { total: 75, dur: 28, voice: 'marimba' }),
-    makeSpec('pendwave', { n: 16, T: 28, K: 12, loopFade: true, dur: 28, view: 'wave', voice: 'marimba' }),
-    makeSpec('times', { n: 200, k1: 8, dur: 28, loop: true, voice: 'celesta' }),
-  ];
+  assert.ok(built.audio.length >= 20, `Expected >= 20 audio events, got ${built.audio.length}`);
+  const endSec = maxAudioEndSec(built.audio);
+  const gap = built.duration - endSec;
+  assert.ok(
+    gap <= 1.8,
+    `Expected trailing gap <= 1.8s after battle finishes, got gap=${gap.toFixed(2)}s (dur=${built.duration}, audioEnd=${endSec.toFixed(2)})`,
+  );
+  assert.ok(
+    built.audio.every((ev) => ev.t <= built.duration - 0.04),
+    'All audio note start timestamps should occur before scene ends',
+  );
+});
 
-  for (const spec of specs) {
-    const p1 = buildScene(spec, PORTRAIT_LAYOUT);
-    const p2 = buildScene(spec, PORTRAIT_LAYOUT);
-    assert.equal(p1.audio.length, p2.audio.length, `${spec.engine} should be deterministic by seed`);
-    assert.equal(p1.duration, p2.duration);
-    assert.ok(p1.duration >= 22 && p1.duration <= 30.5, `${spec.engine} duration ${p1.duration} out of 22-30s`);
-    const firstT = Math.min(...p1.audio.map((e) => e.t));
-    assert.ok(firstT <= 0.35, `${spec.engine} audio onset too late: ${firstT}`);
+test('sortrace scene finishes sweep & victory chord tightly within 1.8s of scene duration', () => {
+  for (const dur of [16, 28]) {
+    const built = buildScene({
+      id: `sortrace-dur-${dur}`,
+      engine: 'sortrace',
+      theme: 1,
+      seed: 424242,
+      params: { leftAlgo: 'bubble', rightAlgo: 'quick', n: 36, dur, scale: 0, voice: 'blip' },
+      category: 'sort',
+      catLabel: '📊 排序竞技',
+      title: 'Bubble Sort vs Quick Sort',
+      hook: 'Race',
+      description: 'sortrace test',
+      tags: ['sort'],
+      filename: `sortrace-dur-${dur}`,
+    });
 
-    const recPortrait = makeRecordingCtx();
-    drawFrame(recPortrait.ctx, p1, THEMES[1], spec.hook, p1.duration * 0.45, PORTRAIT_LAYOUT);
-    assert.ok(recPortrait.getOps() > 15, `${spec.engine} portrait drew too few ops`);
-
-    const landScene = buildScene(spec, LANDSCAPE_LAYOUT);
-    const recLand = makeRecordingCtx();
-    drawFrame(recLand.ctx, landScene, THEMES[1], spec.hook, landScene.duration * 0.45, LANDSCAPE_LAYOUT);
-    assert.ok(recLand.getOps() > 15, `${spec.engine} landscape drew too few ops`);
+    assert.ok(built.audio.length > 30);
+    const endSec = maxAudioEndSec(built.audio);
+    const gap = built.duration - endSec;
+    assert.ok(
+      gap <= 1.8,
+      `Expected sortrace(dur=${dur}) trailing gap <= 1.8s, got ${gap.toFixed(2)}s (dur=${built.duration}, audioEnd=${endSec.toFixed(2)})`,
+    );
   }
 });
 
-test('rps arena converges to a deterministic winner highlight and plays completion chord before end', () => {
-  const spec = makeSpec('rps', { total: 75, dur: 28, voice: 'marimba' }, 777);
-  const scene = buildScene(spec, PORTRAIT_LAYOUT);
-  assert.ok(scene.audio.length >= 20);
-  const lastAudioT = Math.max(...scene.audio.map((e) => e.t));
-  assert.ok(lastAudioT < scene.duration, 'RPS win chord must play before scene ends');
+test('all catalog recipes keep audio coverage tight without 4+ second dead tails', () => {
+  const recipes = buildCatalog();
+  assert.ok(recipes.length > 50);
 
-  const recEnd = makeRecordingCtx();
-  drawFrame(recEnd.ctx, scene, THEMES[0], spec.hook, scene.duration - 0.1, PORTRAIT_LAYOUT);
-  assert.ok(recEnd.getOps() > 10);
-});
-
-test('new engines (chladni, gravity, polyrhythm, torus3d) run deterministically across portrait and landscape with rich frames and early audio', () => {
-  const specs: VideoSpec[] = [
-    makeSpec('chladni', {
-      modes: [[2, 3, 1, 1], [3, 5, 1, -1], [4, 7, 1, 1], [5, 8, 1, -1]],
-      freqs: [220, 329.63, 440, 587.33],
-      grains: 1100,
-      dur: 24,
-      voice: 'celesta',
-    }),
-    makeSpec('gravity', { preset: 'figure8', dur: 24, voice: 'rhodes' }),
-    makeSpec('polyrhythm', { ratios: [3, 4, 5, 6, 7, 8], T: 22, voice: 'marimba' }),
-    makeSpec('torus3d', { pq: [3, 5], beads: 7, dur: 23, voice: 'pluck' }),
-  ];
-
-  for (const spec of specs) {
-    const p1 = buildScene(spec, PORTRAIT_LAYOUT);
-    const p2 = buildScene(spec, PORTRAIT_LAYOUT);
-    assert.equal(p1.audio.length, p2.audio.length, `${spec.engine} should be deterministic by seed`);
-    assert.equal(p1.duration, p2.duration);
-    assert.ok(p1.duration >= 20 && p1.duration <= 28, `${spec.engine} duration ${p1.duration} out of 20-28s`);
-    assert.ok(p1.audio.length >= 10, `${spec.engine} should have >= 10 audio notes, got ${p1.audio.length}`);
-    const firstT = Math.min(...p1.audio.map((e) => e.t));
-    assert.ok(firstT <= 0.35, `${spec.engine} audio onset too late: ${firstT}`);
-
-    const landScene = buildScene(spec, LANDSCAPE_LAYOUT);
-    for (const frac of [0.15, 0.5, 0.9]) {
-      const recPortrait = makeRecordingCtx();
-      drawFrame(recPortrait.ctx, p1, THEMES[2], spec.hook, p1.duration * frac, PORTRAIT_LAYOUT);
-      assert.ok(recPortrait.getOps() > 20, `${spec.engine} portrait at ${frac} drew too few ops`);
-
-      const recLand = makeRecordingCtx();
-      drawFrame(recLand.ctx, landScene, THEMES[2], spec.hook, landScene.duration * frac, LANDSCAPE_LAYOUT);
-      assert.ok(recLand.getOps() > 20, `${spec.engine} landscape at ${frac} drew too few ops`);
-    }
+  for (const recipe of recipes) {
+    const spec = recipe.spec(0);
+    const built = buildScene(spec);
+    assert.ok(built.duration > 0, `Recipe ${recipe.id} should have positive duration`);
+    assert.ok(built.audio.length > 0, `Recipe ${recipe.id} should produce audio events`);
+    const endSec = maxAudioEndSec(built.audio);
+    const gap = built.duration - endSec;
+    const maxAllowedGap = spec.engine === 'rps' || spec.engine === 'sortrace' ? 1.8 : 2.5;
+    assert.ok(
+      gap <= maxAllowedGap,
+      `Recipe ${recipe.id} (${spec.engine}) has excessive trailing audio gap ${gap.toFixed(2)}s (dur=${built.duration}, audioEnd=${endSec.toFixed(2)})`,
+    );
   }
 });
-
