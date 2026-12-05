@@ -5,8 +5,8 @@ import type {
   RenderRecord,
   SpecRecord,
   VideoRecord,
-} from './types';
-import { buildGateAActionPlan } from './strategy';
+} from './types.ts';
+import { buildGateAActionPlan } from './strategy.ts';
 
 export interface DailyTodoPublishItem {
   kind: 'scheduled_video' | 'failed_video' | 'recommended_review' | 'recommended_render';

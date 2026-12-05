@@ -1,4 +1,4 @@
-import { median } from './analytics';
+import { median } from './analytics.ts';
 import type {
   CommentRecord,
   CompilationRecord,
@@ -6,7 +6,7 @@ import type {
   RenderRecord,
   SpecRecord,
   VideoRecord,
-} from './types';
+} from './types.ts';
 
 export type StrategySeriesId =
   | 'pendulum'
