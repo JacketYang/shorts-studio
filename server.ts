@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseStudioCsv, scoreChannelVideos } from './src/domain/analytics.ts';
+import { buildDeterministicCommentReply } from './src/domain/daily-todo.ts';
 import { auditPublishMetadata, sanitizeMetadataCandidate } from './src/domain/metadata-guard.ts';
 import { checkPublishSpacing, computeQuotaSummary, getPacificDateString, YOUTUBE_QUOTA_COSTS } from './src/domain/quota.ts';
 import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_PENDULUM_WAVE, TEMPLATE_REGISTRY } from './src/domain/templates.ts';
@@ -622,22 +623,20 @@ async function startServer() {
           manualLinks: freshDb.workbench_links?.[freshChannel.id],
         });
 
-        if (trigger === 'scheduled') {
-          freshDb.audit_log.unshift({
-            id: `aud-sync-${Date.now().toString(36)}`,
-            channel_id: freshChannel.id,
-            actor: 'cron@shorts-studio',
-            action: 'channel_auto_synced',
-            entity: `channel:${freshChannel.id}`,
-            payload: {
-              syncedCount: videos.length,
-              analyticsMatchedCount,
-              quotaUsed,
-              next_auto_sync_at: freshChannel.sync_schedule.next_auto_sync_at,
-            },
-            at: nowIso,
-          });
-        }
+        freshDb.audit_log.unshift({
+          id: `aud-sync-${Date.now().toString(36)}`,
+          channel_id: freshChannel.id,
+          actor: trigger === 'scheduled' ? 'cron@shorts-studio' : 'operator@shorts-studio',
+          action: trigger === 'scheduled' ? 'channel_auto_synced' : 'channel_manual_synced',
+          entity: `channel:${freshChannel.id}`,
+          payload: {
+            syncedCount: videos.length,
+            analyticsMatchedCount,
+            quotaUsed,
+            next_auto_sync_at: freshChannel.sync_schedule.next_auto_sync_at,
+          },
+          at: nowIso,
+        });
 
         saveDb(freshDb);
         return {
@@ -2520,6 +2519,15 @@ async function startServer() {
         });
         specRec.status = 'rejected';
         specRec.updated_at = new Date().toISOString();
+        db.audit_log.unshift({
+          id: `aud-rej-${Date.now().toString(36)}`,
+          channel_id: specRec.channel_id,
+          actor: 'operator@shorts-studio',
+          action: 'review_rejected',
+          entity: specRec.id,
+          payload: { reason: tags.join(','), note: String(note || '').slice(0, 80) },
+          at: specRec.updated_at,
+        });
         saveDb(db);
         return res.json({ status: 'rejected' });
       }
@@ -3218,6 +3226,15 @@ async function startServer() {
         ref: channel.yt_channel_id,
         created_at: new Date().toISOString(),
       });
+      db.audit_log.unshift({
+        id: `aud-cmts-${Date.now().toString(36)}`,
+        channel_id: channel.id,
+        actor: 'operator@shorts-studio',
+        action: 'comments_synced',
+        entity: `channel:${channel.id}`,
+        payload: { syncedCount: fetched.length, addedCount: added },
+        at: new Date().toISOString(),
+      });
       saveDb(db);
       res.json({ syncedCount: fetched.length, addedCount: added });
     } catch (err: unknown) {
@@ -3230,6 +3247,16 @@ async function startServer() {
       const db = loadDb();
       const comment = db.comments.find((c) => c.id === req.params.id);
       if (!comment) return res.status(404).json({ error: '评论不存在' });
+      const mode = req.body?.mode === 'local' ? 'local' : 'ai';
+
+      if (mode === 'local') {
+        const local = buildDeterministicCommentReply(comment);
+        comment.ai_draft = local.text;
+        comment.ai_suggested_action = 'reply';
+        saveDb(db);
+        return res.json({ comment, source: 'local_rule', intentTagZh: local.intentTagZh });
+      }
+
       const profile = db.profiles.find((p) => p.channel_id === comment.channel_id)!;
       const monthPrefix = new Date().toISOString().slice(0, 7);
       const spend = db.ai_calls
@@ -3256,7 +3283,7 @@ async function startServer() {
         created_at: new Date().toISOString(),
       });
       saveDb(db);
-      res.json({ comment });
+      res.json({ comment, source: 'ai' });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'AI 起草回复失败' });
     }
@@ -3276,9 +3303,10 @@ async function startServer() {
         await replyToYoutubeComment({ accessToken, parentCommentId: comment.yt_comment_id, text });
       }
 
+      const nowIso = new Date().toISOString();
       comment.reply_text = text;
       comment.status = 'replied';
-      comment.replied_at = new Date().toISOString();
+      comment.replied_at = nowIso;
       db.quota_ledger.push({
         id: `ql-rep-${Date.now().toString(36)}`,
         project_ref: channel.gcp_project_ref,
@@ -3287,7 +3315,16 @@ async function startServer() {
         units: YOUTUBE_QUOTA_COSTS['comments.insert'],
         op: 'comments.insert',
         ref: comment.yt_comment_id,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+      });
+      db.audit_log.unshift({
+        id: `aud-rep-${Date.now().toString(36)}`,
+        channel_id: channel.id,
+        actor: 'operator@shorts-studio',
+        action: 'comment_replied',
+        entity: comment.yt_comment_id,
+        payload: { author: comment.author, title: comment.video_title.slice(0, 48) },
+        at: nowIso,
       });
       saveDb(db);
       res.json({ comment });
@@ -3315,6 +3352,15 @@ async function startServer() {
       }
 
       comment.status = action;
+      db.audit_log.unshift({
+        id: `aud-mod-${Date.now().toString(36)}`,
+        channel_id: channel.id,
+        actor: 'operator@shorts-studio',
+        action: 'comment_moderated',
+        entity: comment.yt_comment_id,
+        payload: { action, author: comment.author },
+        at: new Date().toISOString(),
+      });
       saveDb(db);
       res.json({ comment });
     } catch (err: unknown) {

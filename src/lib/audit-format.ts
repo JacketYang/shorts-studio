@@ -11,11 +11,17 @@ export interface AuditActionMeta {
 }
 
 export const AUDIT_ACTION_LABELS: Record<string, AuditActionMeta> = {
-  // 频道
+  // 频道与同步
   channel_initialized: { label: '频道初始化', tone: 'info' },
   channel_settings_updated: { label: '频道设置更新', tone: 'info' },
   youtube_channel_connected: { label: 'YouTube 频道已授权', tone: 'success' },
   youtube_credentials_deleted: { label: 'YouTube 凭据已解绑', tone: 'warn' },
+  channel_auto_synced: { label: '定时同步频道数据', tone: 'success' },
+  channel_manual_synced: { label: '手动同步频道数据', tone: 'success' },
+  channel_sync_schedule_updated: { label: '更新定时拉取策略', tone: 'info' },
+  channel_deleted_with_full_purge: { label: '彻底删除频道与文件', tone: 'danger' },
+  channel_removed_archive_kept: { label: '移除频道(保留归档)', tone: 'warn' },
+  workspace_snapshot_merged: { label: '同步工作台快照合并', tone: 'info' },
 
   // 创意
   idea_expanded_to_spec: { label: '创意展开为规格', tone: 'info' },
@@ -23,16 +29,22 @@ export const AUDIT_ACTION_LABELS: Record<string, AuditActionMeta> = {
   spec_deleted: { label: '创意规格已删除', tone: 'warn' },
   spec_metadata_updated: { label: '发布文案已更新', tone: 'info' },
   spec_creative_updated: { label: '音画调校已保存', tone: 'info' },
+  spec_reopened_for_review: { label: '驳回规格恢复审核', tone: 'info' },
+  workbench_enqueued: { label: '工坊配方入队', tone: 'success' },
   next_episode_generated: { label: '生成下一集续集', tone: 'success' },
   analytics_expand_batch: { label: '表现数据扩散创作', tone: 'success' },
 
   // 渲染
   render_completed: { label: '渲染完成', tone: 'success' },
+  render_media_uploaded: { label: '1080p MP4 成片已落盘', tone: 'success' },
   render_deleted: { label: '渲染记录已删除', tone: 'warn' },
 
   // 审核与发布
   review_approved_and_scheduled: { label: '审核通过并排期', tone: 'success' },
+  review_rejected: { label: '审核驳回', tone: 'warn' },
   resumable_upload_completed: { label: '视频上传完成', tone: 'success' },
+  upload_executed: { label: '执行视频上传', tone: 'success' },
+  upload_idempotent_recovered: { label: '断点续传恢复成功', tone: 'success' },
   video_rescheduled: { label: '发布计划已调整', tone: 'info' },
   video_emergency_withdrawn: { label: '视频紧急下架', tone: 'danger' },
   video_added_to_playlist: { label: '视频已加入播放列表', tone: 'info' },
@@ -52,6 +64,9 @@ export const AUDIT_ACTION_LABELS: Record<string, AuditActionMeta> = {
   secret_cleared: { label: '平台凭据清除', tone: 'warn' },
 
   // 评论
+  comments_synced: { label: '同步频道评论', tone: 'info' },
+  comment_replied: { label: '已回复观众评论', tone: 'success' },
+  comment_moderated: { label: '处理观众评论', tone: 'warn' },
   reply: { label: '评论已回复', tone: 'success' },
   hide: { label: '评论已隐藏', tone: 'warn' },
   upload: { label: '执行上传', tone: 'info' },
@@ -136,6 +151,11 @@ export function auditPayloadSummary(payload: unknown): string {
   });
   push('评论', p.parent_comment_id ?? p.comment_id);
   push('视频', p.video_id ?? p.yt_video_id);
+  push('同步视频', p.syncedCount, (v) => `${v} 条`);
+  push('Analytics匹配', p.analyticsMatchedCount, (v) => `${v} 条`);
+  push('新增评论', p.addedCount, (v) => `${v} 条`);
+  push('每日频次', p.runs_per_day, (v) => `${v} 次`);
+  push('作者', p.author);
 
   if (bits.length === 0) {
     // 兜底：只展示短的标量字段，跳过哈希/ID 类长字符串

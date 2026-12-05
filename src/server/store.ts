@@ -1157,10 +1157,21 @@ export function getChannelScopedState(db: StudioDatabase, channelId: string) {
     env_status: getServerEnvStatus(),
     compilations: db.compilations.filter((cmp) => cmp.channel_id === cid),
     quota: computeQuotaSummary(db.quota_ledger, rawChannel.gcp_project_ref),
-    quota_ledger: db.quota_ledger.filter((q) => q.channel_id === cid).slice(-25),
-    ai_calls: db.ai_calls.filter((a) => a.channel_id === cid),
-    audit_log: db.audit_log.filter((a) => a.channel_id === cid).slice(-30),
-    jobs: db.jobs.filter((j) => j.channel_id === cid).slice(-30),
+    quota_ledger: db.quota_ledger
+      .filter((q) => q.channel_id === cid)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      .slice(0, 25),
+    ai_calls: db.ai_calls
+      .filter((a) => a.channel_id === cid)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
+    audit_log: db.audit_log
+      .filter((a) => a.channel_id === cid)
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+      .slice(0, 80),
+    jobs: db.jobs
+      .filter((j) => j.channel_id === cid)
+      .sort((a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at))
+      .slice(0, 30),
     workbench_links: db.workbench_links?.[cid] ?? {},
   };
 }
@@ -3182,6 +3193,17 @@ export function mergeWorkspaceSnapshot(
   }
 
   if (!dryRun) {
+    if (Array.isArray(inc.audit_log) && inc.audit_log.length > 0) {
+      const existingAuditIds = new Set(working.audit_log.map((a) => a.id));
+      for (const aud of inc.audit_log) {
+        if (!aud?.id || existingAuditIds.has(aud.id)) continue;
+        working.audit_log.push({
+          ...structuredClone(aud),
+          channel_id: mapChannelId(aud.channel_id),
+        });
+        existingAuditIds.add(aud.id);
+      }
+    }
     working.audit_log.unshift({
       id: `aud-${Date.now().toString(36)}`,
       channel_id: defaultTargetChannelId,
@@ -3197,6 +3219,7 @@ export function mergeWorkspaceSnapshot(
       },
       at: new Date().toISOString(),
     });
+    working.audit_log.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   }
 
   return { summary };

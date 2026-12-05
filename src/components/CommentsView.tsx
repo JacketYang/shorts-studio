@@ -73,20 +73,30 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
     }
   };
 
-  const handleDraft = async (comment: CommentRecord) => {
+  const handleDraft = async (comment: CommentRecord, mode: 'ai' | 'local' = 'ai') => {
     setBusyId(comment.id);
     setStatusMsg(null);
     try {
-      const res = await fetch(`/api/comments/${comment.id}/draft`, { method: 'POST' });
-      const parsed = await readJsonResponse<{ comment?: { ai_draft?: string } }>(res, 'AI 起草失败');
+      const res = await fetch(`/api/comments/${comment.id}/draft`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      const parsed = await readJsonResponse<{ comment?: { ai_draft?: string }; source?: string }>(
+        res,
+        mode === 'local' ? '本地起草失败' : 'AI 起草失败'
+      );
       if (!parsed.ok) {
-        setStatusMsg({ ok: false, text: parsed.data.error ?? 'AI 起草失败' });
+        setStatusMsg({ ok: false, text: parsed.data.error ?? '起草失败' });
       } else {
         setDrafts((prev) => ({ ...prev, [comment.id]: parsed.data.comment?.ai_draft ?? '' }));
+        if (mode === 'local') {
+          setStatusMsg({ ok: true, text: '已使用本地规则生成 0 AI 额度草稿，可微调后发送。' });
+        }
         await onRefresh();
       }
     } catch (err) {
-      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : 'AI 起草失败' });
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '起草失败' });
     } finally {
       setBusyId(null);
     }
@@ -274,11 +284,19 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
                       placeholder="输入或点击「AI 起草」生成回复（≤ 200 字符）..."
                       className="flex-1 rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                     />
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => void handleDraft(c)}
+                        onClick={() => void handleDraft(c, 'local')}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        本地草稿 (0 AI)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDraft(c, 'ai')}
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Sparkles className="h-3.5 w-3.5" />

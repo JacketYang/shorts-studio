@@ -787,5 +787,35 @@ test('reopenRejectedSpec and updateSpecCreative restore rejected specs and sync 
   );
 });
 
+test('getChannelScopedState returns newest audit_log entries first even when >30 historical Nov 14 logs exist', () => {
+  const db = structuredClone(createSeedDatabase());
+  const chId = db.channels[0].id;
+  for (let i = 0; i < 40; i++) {
+    db.audit_log.push({
+      id: `aud-old-${i}`,
+      channel_id: chId,
+      actor: 'seed',
+      action: 'render_completed',
+      entity: `rnd-old-${i}`,
+      payload: {},
+      at: `2026-11-14T0${Math.floor(i / 10)}:${String(i % 10).padStart(2, '0')}:00.000Z`,
+    });
+  }
+  db.audit_log.unshift({
+    id: 'aud-today-latest',
+    channel_id: chId,
+    actor: 'operator@shorts-studio',
+    action: 'channel_manual_synced',
+    entity: `channel:${chId}`,
+    payload: { syncedCount: 53 },
+    at: '2026-12-05T09:30:00.000Z',
+  });
+
+  const state = getChannelScopedState(db, chId);
+  assert.equal(state.audit_log[0]?.id, 'aud-today-latest');
+  assert.equal(state.audit_log[0]?.at, '2026-12-05T09:30:00.000Z');
+});
+
+
 
 
