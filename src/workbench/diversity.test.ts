@@ -234,4 +234,29 @@ test('pickCompilationRecipeBatch selects diverse 20-35s high-retention chapters 
   }
 });
 
+test('pickCompilationRecipeBatch supports cohesive classical-arcade and pendulum-hypnosis theme curation', () => {
+  const recipes = buildCatalog();
+  const classical = pickCompilationRecipeBatch(recipes, 6, {
+    themeId: 'classical-arcade',
+  });
+  assert.equal(classical.picks.length, 6);
+  assert.equal(classical.themeId, 'classical-arcade');
+  assert.match(classical.recommendedTitle, /Classical Masterpieces/i);
+  const classicalAllowed = new Set(['hop', 'rain', 'ring', 'canon', 'multiply']);
+  for (const p of classical.picks) {
+    assert.ok(classicalAllowed.has(p.spec.engine), `Unexpected engine ${p.spec.engine} in classical theme`);
+  }
+
+  const pendulum = pickCompilationRecipeBatch(recipes, 6, {
+    themeId: 'pendulum-hypnosis',
+  });
+  assert.equal(pendulum.picks.length, 6);
+  assert.equal(pendulum.themeId, 'pendulum-hypnosis');
+  const pendAllowed = new Set(['pendwave', 'orbits', 'dpend', 'lissa', 'spiro', 'epicycle']);
+  for (const p of pendulum.picks) {
+    assert.ok(pendAllowed.has(p.spec.engine), `Unexpected engine ${p.spec.engine} in pendulum theme`);
+  }
+});
+
+
 

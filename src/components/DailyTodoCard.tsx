@@ -25,6 +25,7 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
     () =>
       buildDailyTodoPlan({
         oauthConnected: state.channel.oauth_connected,
+        channelTitle: state.channel.title,
         lastSyncedAt: state.channel.last_synced_at,
         autoSyncEnabled: Boolean(state.channel.sync_schedule?.enabled),
         remoteVideos: state.remote_videos,
@@ -37,6 +38,7 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
       }),
     [
       state.channel.oauth_connected,
+      state.channel.title,
       state.channel.last_synced_at,
       state.channel.sync_schedule?.enabled,
       state.remote_videos,

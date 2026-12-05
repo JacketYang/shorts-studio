@@ -17,7 +17,7 @@ import {
   formatMediaDuration,
   type RenderedMediaItem,
 } from '../lib/rendered-media';
-import { formatUtc8DateTime } from '../lib/studio-display';
+import { formatUtc8DateTime, matchesSearchTokens } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { PaginationBar, paginateSlice } from './PaginationBar';
 
@@ -75,19 +75,32 @@ export const RenderedMediaGallery: React.FC<RenderedMediaGalleryProps> = ({
   );
 
   const filteredItems = useMemo(() => {
-    const kw = query.trim().toLowerCase();
     return allItems.filter((item) => {
       if (aspectFilter !== 'all' && item.aspect !== aspectFilter) return false;
-      if (!kw) return true;
-      return (
-        item.title.toLowerCase().includes(kw) ||
-        item.shortLabel.toLowerCase().includes(kw) ||
-        item.id.toLowerCase().includes(kw) ||
-        (item.specShortLabel ?? '').toLowerCase().includes(kw) ||
-        item.subtitle.toLowerCase().includes(kw)
+      if (!query.trim()) return true;
+      const vid = state.videos.find(
+        (v) => v.render_id === item.id || (item.specId && v.spec_id === item.specId)
+      );
+      return matchesSearchTokens(
+        query,
+        [
+          item.title,
+          item.shortLabel,
+          item.id,
+          item.specShortLabel,
+          item.specId,
+          item.ytVideoId,
+          item.subtitle,
+          item.chaptersSummary,
+        ],
+        [
+          { prefix: item.kind === 'compilation' ? '合集' : '渲染', id: item.id },
+          { prefix: '规格', id: item.specId },
+          { prefix: '排期', id: vid?.id },
+        ]
       );
     });
-  }, [allItems, aspectFilter, query]);
+  }, [allItems, aspectFilter, query, state.videos]);
 
   const paged = useMemo(
     () => paginateSlice(filteredItems, page, pageSize),
@@ -157,7 +170,7 @@ export const RenderedMediaGallery: React.FC<RenderedMediaGalleryProps> = ({
             setQuery(e.target.value);
             setPage(1);
           }}
-          placeholder="搜索成片标题、编号或引擎…"
+          placeholder="搜索标题、渲染·2BB0 / 规格·053E / YT ID…"
           aria-label="搜索已渲染成片"
           className="w-full sm:w-56 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
         />

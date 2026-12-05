@@ -6,6 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseStudioCsv, scoreChannelVideos } from './src/domain/analytics.ts';
 import { buildDeterministicCommentReply } from './src/domain/daily-todo.ts';
+import {
+  isOwnerAuthoredComment,
+  reconcileChannelRecordsWithRemote,
+} from './src/domain/reconcile-local.ts';
 import { auditPublishMetadata, sanitizeMetadataCandidate } from './src/domain/metadata-guard.ts';
 import { checkPublishSpacing, computeQuotaSummary, getPacificDateString, YOUTUBE_QUOTA_COSTS } from './src/domain/quota.ts';
 import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_PENDULUM_WAVE, TEMPLATE_REGISTRY } from './src/domain/templates.ts';
@@ -538,6 +542,7 @@ async function startServer() {
     analyticsEnableUrl?: string;
     analyticsNeedsReauth?: boolean;
     reconciledWorkbenchCount: number;
+    reconciledVideos: number;
     sync_schedule: ReturnType<typeof recordAutoSyncOutcome>;
   }> {
     if (syncInFlightChannels.has(channelId)) {
@@ -615,6 +620,8 @@ async function startServer() {
           syncedCount: videos.length,
         });
 
+        const localReconcile = reconcileChannelRecordsWithRemote(freshDb, freshChannel.id);
+
         const reconciled = reconcileRemoteVideosToWorkbench({
           recipes: buildCatalog(),
           remoteVideos: scored,
@@ -633,6 +640,8 @@ async function startServer() {
             syncedCount: videos.length,
             analyticsMatchedCount,
             quotaUsed,
+            reconciledVideos: localReconcile.updatedVideos,
+            reconciledSpecs: localReconcile.updatedSpecs,
             next_auto_sync_at: freshChannel.sync_schedule.next_auto_sync_at,
           },
           at: nowIso,
@@ -648,6 +657,7 @@ async function startServer() {
           analyticsEnableUrl,
           analyticsNeedsReauth,
           reconciledWorkbenchCount: reconciled.byBaseId.size,
+          reconciledVideos: localReconcile.updatedVideos,
           sync_schedule: freshChannel.sync_schedule,
         };
       } catch (err: unknown) {
@@ -3205,11 +3215,46 @@ async function startServer() {
         accessToken,
       });
 
+      const postedFirstSet = new Set<string>();
+      for (const v of db.videos) {
+        if (v.channel_id === channel.id && v.first_comment?.trim()) {
+          postedFirstSet.add(v.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+        }
+      }
+      for (const sp of db.specs) {
+        if (sp.channel_id === channel.id && sp.spec.publish.first_comment?.trim()) {
+          postedFirstSet.add(sp.spec.publish.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+        }
+      }
+
+      // Prune previously synced owner first comments for this channel
+      db.comments = db.comments.filter((existing) => {
+        if (existing.channel_id !== channel.id || existing.status !== 'inbox') return true;
+        return !isOwnerAuthoredComment({
+          author: existing.author,
+          text: existing.text,
+          isReplyToFirstComment: existing.is_reply_to_first_comment,
+          channelTitle: channel.title,
+          postedFirstComments: postedFirstSet,
+        });
+      });
+
       const titleMap = new Map(
         db.remote_videos.filter((v) => v.channel_id === channel.id).map((v) => [v.yt_video_id, v.title])
       );
       let added = 0;
       for (const c of fetched) {
+        if (
+          isOwnerAuthoredComment({
+            author: c.author,
+            text: c.text,
+            isReplyToFirstComment: c.is_reply_to_first_comment,
+            channelTitle: channel.title,
+            postedFirstComments: postedFirstSet,
+          })
+        ) {
+          continue;
+        }
         c.video_title = titleMap.get(c.yt_video_id) ?? c.yt_video_id;
         if (!db.comments.some((existing) => existing.yt_comment_id === c.yt_comment_id)) {
           db.comments.unshift(c);

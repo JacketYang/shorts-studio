@@ -496,6 +496,68 @@ export function pickDiversePassBatch(
   return { picks, variantsUpdate, metaOverridesUpdate };
 }
 
+export type CompilationThemeId =
+  | 'pendulum-hypnosis'
+  | 'classical-arcade'
+  | 'kinetic-chain'
+  | 'satisfying-mix';
+
+export interface CompilationThemePreset {
+  id: CompilationThemeId;
+  labelZh: string;
+  summaryZh: string;
+  defaultTitle: string;
+  engines: string[];
+}
+
+export const COMPILATION_THEME_PRESETS: CompilationThemePreset[] = [
+  {
+    id: 'pendulum-hypnosis',
+    labelZh: '钟摆谐振 & 轨道催眠',
+    summaryZh: '全章统一为周期摆动、相位对齐与双摆/轨道几何运动，视觉气质高度一致，适合深度专注与助眠长播放。',
+    defaultTitle: 'Hypnotic Pendulum Waves & Orbital Harmonies (16:9 Deep Focus)',
+    engines: ['pendwave', 'orbits', 'dpend', 'lissa', 'spiro', 'epicycle'],
+  },
+  {
+    id: 'classical-arcade',
+    labelZh: '古典名曲物理奏乐马拉松',
+    summaryZh: '全章围绕可辨识古典名曲（弹跳/雨滴/圆环/卡农/裂变）按不重复曲目串联，靠“听歌+猜曲名”拉满完播。',
+    defaultTitle: 'Classical Masterpieces Played by Physics Simulations (16:9 No-Ads)',
+    engines: ['hop', 'rain', 'ring', 'canon', 'multiply'],
+  },
+  {
+    id: 'kinetic-chain',
+    labelZh: '声波驻波 & 几何共振精选',
+    summaryZh: '全章聚焦克拉尼驻波、引力井、多声部节奏与三维环面动力学，声画张力连贯统一。',
+    defaultTitle: 'Mind-Bending Geometry, Polyrhythms & Acoustic Resonance (16:9)',
+    engines: ['chladni', 'gravity', 'polyrhythm', 'torus3d', 'times', 'rps'],
+  },
+  {
+    id: 'satisfying-mix',
+    labelZh: '高留存数据驱动精选串烧',
+    summaryZh: '按当前频道 Analytics 留存加权挑选高表现引擎，自动平衡冷暖配色与节拍递增。',
+    defaultTitle: 'Top High-Retention Physics & Music Simulations (16:9 Compilation)',
+    engines: [
+      'pendwave',
+      'chladni',
+      'polyrhythm',
+      'orbits',
+      'rain',
+      'canon',
+      'hop',
+      'ring',
+      'gravity',
+      'torus3d',
+      'multiply',
+      'times',
+      'spiro',
+      'epicycle',
+      'lissa',
+      'rps',
+    ],
+  },
+];
+
 export interface CompilationRecipePick {
   recipeId: string;
   variant: number;
@@ -506,26 +568,9 @@ export interface CompilationRecipePick {
 export interface CompilationRecipeBatch {
   picks: CompilationRecipePick[];
   estimatedTotalSec: number;
+  themeId: CompilationThemeId;
+  recommendedTitle: string;
 }
-
-const DEFAULT_COMPILATION_ENGINES = [
-  'chladni',
-  'gravity',
-  'polyrhythm',
-  'torus3d',
-  'pendwave',
-  'rain',
-  'canon',
-  'ring',
-  'orbits',
-  'multiply',
-  'times',
-  'spiro',
-  'epicycle',
-  'hop',
-  'rps',
-  'lissa',
-];
 
 export function pickCompilationRecipeBatch(
   recipes: Recipe[],
@@ -534,43 +579,61 @@ export function pickCompilationRecipeBatch(
     excludeBaseIds?: Set<string>;
     analyticsBoost?: Record<string, number>;
     preferEngines?: string[];
+    themeId?: CompilationThemeId;
   }
 ): CompilationRecipeBatch {
   const excluded = new Set(options?.excludeBaseIds ?? []);
   const boost = options?.analyticsBoost ?? {};
+  const themePreset =
+    COMPILATION_THEME_PRESETS.find((t) => t.id === (options?.themeId ?? 'satisfying-mix')) ??
+    COMPILATION_THEME_PRESETS[3];
+  const strictEngines =
+    options?.themeId && options.themeId !== 'satisfying-mix'
+      ? new Set(themePreset.engines)
+      : null;
+
+  const engineOrder = options?.preferEngines ?? themePreset.engines;
   const engineRank = new Map<string, number>();
-  (options?.preferEngines ?? DEFAULT_COMPILATION_ENGINES).forEach((eng, idx) => {
-    engineRank.set(eng, 1 - idx * 0.05);
+  engineOrder.forEach((eng, idx) => {
+    engineRank.set(eng, 1.15 - idx * 0.05);
   });
 
-  const candidates: Array<{
-    recipe: Recipe;
-    spec: WorkbenchSpec;
-    durationSec: number;
-    score: number;
-    songName: string;
-    isLight: boolean;
-  }> = [];
+  const collectCandidates = (enforceStrictTheme: boolean) => {
+    const out: Array<{
+      recipe: Recipe;
+      spec: WorkbenchSpec;
+      durationSec: number;
+      score: number;
+      songName: string;
+      isLight: boolean;
+    }> = [];
+    for (const r of recipes) {
+      if (excluded.has(r.id)) continue;
+      if (GATE_A_BLOCKED_ENGINES.has(r.engine)) continue;
+      if (enforceStrictTheme && strictEngines && !strictEngines.has(r.engine)) continue;
+      const spec = r.spec(0);
+      const durationSec = Math.round(buildScene(spec).duration);
+      if (durationSec < 20 || durationSec > 35) continue;
+      const basePref = engineRank.get(r.engine) ?? 0.25;
+      const remoteBoost = boost[r.engine] ?? 0;
+      const sweetSpotBonus = durationSec >= 22 && durationSec <= 30 ? 0.45 : 0;
+      const songName = String((spec.params as { song?: { name?: string } })?.song?.name ?? '');
+      const isLight = THEMES[((spec.theme % THEMES.length) + THEMES.length) % THEMES.length].isLight;
+      out.push({
+        recipe: r,
+        spec,
+        durationSec,
+        score: basePref + remoteBoost * 0.6 + sweetSpotBonus,
+        songName,
+        isLight,
+      });
+    }
+    return out;
+  };
 
-  for (const r of recipes) {
-    if (excluded.has(r.id)) continue;
-    if (GATE_A_BLOCKED_ENGINES.has(r.engine)) continue;
-    const spec = r.spec(0);
-    const durationSec = Math.round(buildScene(spec).duration);
-    if (durationSec < 20 || durationSec > 35) continue;
-    const basePref = engineRank.get(r.engine) ?? 0.25;
-    const remoteBoost = boost[r.engine] ?? 0;
-    const sweetSpotBonus = durationSec >= 22 && durationSec <= 30 ? 0.45 : 0;
-    const songName = String((spec.params as { song?: { name?: string } })?.song?.name ?? '');
-    const isLight = THEMES[((spec.theme % THEMES.length) + THEMES.length) % THEMES.length].isLight;
-    candidates.push({
-      recipe: r,
-      spec,
-      durationSec,
-      score: basePref + remoteBoost * 0.6 + sweetSpotBonus,
-      songName,
-      isLight,
-    });
+  let candidates = collectCandidates(true);
+  if (candidates.length < count && strictEngines) {
+    candidates = collectCandidates(false);
   }
 
   candidates.sort((a, b) => b.score - a.score || b.durationSec - a.durationSec);
@@ -578,6 +641,7 @@ export function pickCompilationRecipeBatch(
   const picks: CompilationRecipePick[] = [];
   const usedIds = new Set<string>();
   const engineCounts = new Map<string, number>();
+  const songCounts = new Map<string, number>();
   let lastSong = '';
   let lastEngine = '';
   let wantLight: boolean | null = null;
@@ -589,9 +653,10 @@ export function pickCompilationRecipeBatch(
       const c = candidates[i];
       if (usedIds.has(c.recipe.id)) continue;
       const eCount = engineCounts.get(c.recipe.engine) ?? 0;
-      let slotScore = c.score - eCount * 1.4;
+      const sCount = c.songName ? songCounts.get(c.songName) ?? 0 : 0;
+      let slotScore = c.score - eCount * (strictEngines ? 0.9 : 1.4) - sCount * 2.2;
       if (c.recipe.engine === lastEngine) slotScore -= 2.0;
-      if (c.songName && c.songName === lastSong) slotScore -= 1.2;
+      if (c.songName && c.songName === lastSong) slotScore -= 2.5;
       if (wantLight !== null && c.isLight === wantLight) slotScore += 0.35;
       if (slotScore > bestSlotScore) {
         bestSlotScore = slotScore;
@@ -602,6 +667,9 @@ export function pickCompilationRecipeBatch(
     const chosen = candidates[bestIdx];
     usedIds.add(chosen.recipe.id);
     engineCounts.set(chosen.recipe.engine, (engineCounts.get(chosen.recipe.engine) ?? 0) + 1);
+    if (chosen.songName) {
+      songCounts.set(chosen.songName, (songCounts.get(chosen.songName) ?? 0) + 1);
+    }
     lastEngine = chosen.recipe.engine;
     lastSong = chosen.songName;
     wantLight = !chosen.isLight;
@@ -614,6 +682,12 @@ export function pickCompilationRecipeBatch(
   }
 
   const estimatedTotalSec = picks.reduce((sum, p) => sum + p.durationSec, 0);
-  return { picks, estimatedTotalSec };
+  return {
+    picks,
+    estimatedTotalSec,
+    themeId: themePreset.id,
+    recommendedTitle: themePreset.defaultTitle,
+  };
 }
+
 

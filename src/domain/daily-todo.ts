@@ -6,7 +6,9 @@ import type {
   SpecRecord,
   VideoRecord,
 } from './types.ts';
+import { isOwnerAuthoredComment } from './reconcile-local.ts';
 import { buildGateAActionPlan } from './strategy.ts';
+import { normalizeTitleKey } from '../workbench/reconcile.ts';
 
 export interface DailyTodoPublishItem {
   kind: 'scheduled_video' | 'failed_video' | 'recommended_review' | 'recommended_render';
@@ -153,6 +155,8 @@ export function buildDeterministicCommentReply(
 
 export function buildDailyTodoPlan(params: {
   oauthConnected: boolean;
+  channelTitle?: string;
+  channelHandle?: string;
   lastSyncedAt?: string | null;
   autoSyncEnabled?: boolean;
   remoteVideos: RemoteVideo[];
@@ -175,18 +179,55 @@ export function buildDailyTodoPlan(params: {
     }
   }
 
-  const publishedToday = params.videos
-    .filter((v) => v.state === 'published' && toUtc8DateKey(v.published_at ?? v.scheduled_at) === dateUtc8)
-    .map((v) => ({
-      id: v.id,
-      title: v.title,
-      ytVideoId: v.yt_video_id,
-      publishedAt: v.published_at,
-    }));
+  const publicRemoteByYtId = new Map<string, RemoteVideo>();
+  const publicRemoteByTitleKey = new Map<string, RemoteVideo>();
+  for (const rv of params.remoteVideos) {
+    if (rv.is_legacy || rv.yt_video_id.startsWith('YT_')) continue;
+    if (rv.privacy !== 'public' && rv.privacy !== 'unlisted') continue;
+    publicRemoteByYtId.set(rv.yt_video_id, rv);
+    const k = normalizeTitleKey(rv.title);
+    if (k && !publicRemoteByTitleKey.has(k)) {
+      publicRemoteByTitleKey.set(k, rv);
+    }
+  }
 
-  // 1. Concrete Videos Scheduled/Pending Today (or Overdue)
+  const findMatchedPublicRemote = (ytId: string | null | undefined, title: string): RemoteVideo | undefined => {
+    if (ytId && !ytId.startsWith('YT_') && publicRemoteByYtId.has(ytId)) {
+      return publicRemoteByYtId.get(ytId);
+    }
+    const k = normalizeTitleKey(title);
+    return k ? publicRemoteByTitleKey.get(k) : undefined;
+  };
+
+  const publishedTodayMap = new Map<
+    string,
+    { id: string; title: string; ytVideoId: string | null; publishedAt: string | null }
+  >();
+  for (const v of params.videos) {
+    if (v.state === 'withdrawn') continue;
+    const matchedRemote = findMatchedPublicRemote(v.yt_video_id, v.title);
+    const effectivePublished = v.state === 'published' || Boolean(matchedRemote);
+    if (!effectivePublished) continue;
+    const pubAt = v.published_at ?? matchedRemote?.published_at ?? v.scheduled_at;
+    if (toUtc8DateKey(pubAt) === dateUtc8) {
+      publishedTodayMap.set(v.id, {
+        id: v.id,
+        title: v.title,
+        ytVideoId: matchedRemote?.yt_video_id ?? v.yt_video_id,
+        publishedAt: pubAt,
+      });
+    }
+  }
+  const publishedToday = Array.from(publishedTodayMap.values());
+
+  // 1. Concrete Videos Scheduled/Pending Today (skip any already confirmed published on synced remote_videos)
   const publishQueueVideos = params.videos
-    .filter((v) => v.state === 'scheduled' || v.state === 'semi_manual_pending' || v.state === 'failed')
+    .filter((v) => {
+      if (v.state !== 'scheduled' && v.state !== 'semi_manual_pending' && v.state !== 'failed') {
+        return false;
+      }
+      return !findMatchedPublicRemote(v.yt_video_id, v.title);
+    })
     .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at));
 
   const publishItems: DailyTodoPublishItem[] = [];
@@ -226,7 +267,11 @@ export function buildDailyTodoPlan(params: {
 
   // Fallback recommendation if 0 videos queued AND 0 published today
   if (publishItems.length === 0 && publishedToday.length === 0) {
-    const inReviewSpecs = params.specs.filter((s) => s.status === 'in_review' || s.status === 'rendered');
+    const inReviewSpecs = params.specs.filter(
+      (s) =>
+        (s.status === 'in_review' || s.status === 'rendered') &&
+        !findMatchedPublicRemote(null, s.spec.publish.title)
+    );
     const scoredReview = inReviewSpecs
       .map((s) => {
         const r = renderBySpec.get(s.id);
@@ -265,7 +310,9 @@ export function buildDailyTodoPlan(params: {
         done: false,
       });
     } else {
-      const readySpecs = params.specs.filter((s) => s.status === 'spec_ready');
+      const readySpecs = params.specs.filter(
+        (s) => s.status === 'spec_ready' && !findMatchedPublicRemote(null, s.spec.publish.title)
+      );
       if (readySpecs.length > 0) {
         const topReady = readySpecs[0];
         publishItems.push({
@@ -289,9 +336,31 @@ export function buildDailyTodoPlan(params: {
     }
   }
 
-  // 2. Concrete Comments to Reply Today (Zero-AI deterministic fallback included!)
+  // 2. Concrete Viewer Comments to Reply Today (Zero-AI deterministic fallback; skips owner's own first-comments)
+  const postedFirstSet = new Set<string>();
+  for (const v of params.videos) {
+    if (v.first_comment?.trim()) {
+      postedFirstSet.add(v.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+    }
+  }
+  for (const sp of params.specs) {
+    if (sp.spec.publish.first_comment?.trim()) {
+      postedFirstSet.add(sp.spec.publish.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+    }
+  }
+
   const inboxComments = params.comments
-    .filter((c) => c.status === 'inbox')
+    .filter((c) => {
+      if (c.status !== 'inbox') return false;
+      return !isOwnerAuthoredComment({
+        author: c.author,
+        text: c.text,
+        isReplyToFirstComment: c.is_reply_to_first_comment,
+        channelTitle: params.channelTitle,
+        channelHandle: params.channelHandle,
+        postedFirstComments: postedFirstSet,
+      });
+    })
     .sort((a, b) => b.priority_score - a.priority_score || Date.parse(b.created_at) - Date.parse(a.created_at));
 
   const commentItems: DailyTodoCommentItem[] = inboxComments.slice(0, 4).map((c) => {

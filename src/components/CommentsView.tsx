@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { EyeOff, Info, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import type { CommentRecord } from '../domain/types';
+import { isOwnerAuthoredComment } from '../domain/reconcile-local';
 import { readJsonResponse } from '../lib/api-fetch';
-import { formatUtc8DateTime, shortCode } from '../lib/studio-display';
+import { formatUtc8DateTime, matchesSearchTokens, shortCode } from '../lib/studio-display';
 import type { StudioState } from '../types/ui';
 import { PaginationBar, paginateSlice } from './PaginationBar';
 
@@ -28,17 +29,48 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
+  const postedFirstSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of state.videos) {
+      if (v.first_comment?.trim()) {
+        set.add(v.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+      }
+    }
+    for (const sp of state.specs) {
+      if (sp.spec.publish.first_comment?.trim()) {
+        set.add(sp.spec.publish.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+      }
+    }
+    return set;
+  }, [state.videos, state.specs]);
+
+  const inboxOnlyComments = useMemo(
+    () =>
+      state.comments.filter(
+        (c) =>
+          c.status === 'inbox' &&
+          !isOwnerAuthoredComment({
+            author: c.author,
+            text: c.text,
+            isReplyToFirstComment: c.is_reply_to_first_comment,
+            channelTitle: state.channel.title,
+            postedFirstComments: postedFirstSet,
+          })
+      ),
+    [state.comments, state.channel.title, postedFirstSet]
+  );
+
   const visibleComments = useMemo(() => {
-    const base = filter === 'inbox' ? state.comments.filter((c) => c.status === 'inbox') : state.comments;
-    const kw = searchQuery.trim().toLowerCase();
-    if (!kw) return base;
-    return base.filter(
-      (c) =>
-        c.text.toLowerCase().includes(kw) ||
-        c.author.toLowerCase().includes(kw) ||
-        c.video_title.toLowerCase().includes(kw)
+    const base = filter === 'inbox' ? inboxOnlyComments : state.comments;
+    if (!searchQuery.trim()) return base;
+    return base.filter((c) =>
+      matchesSearchTokens(
+        searchQuery,
+        [c.text, c.author, c.video_title, c.yt_video_id, c.yt_comment_id],
+        [{ prefix: '评论', id: c.id }]
+      )
     );
-  }, [state.comments, filter, searchQuery]);
+  }, [inboxOnlyComments, state.comments, filter, searchQuery]);
 
   const pagedComments = useMemo(
     () => paginateSlice(visibleComments, page, PAGE_SIZE),
@@ -167,7 +199,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
               filter === 'inbox' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            待处理收件箱 ({state.comments.filter((c) => c.status === 'inbox').length})
+            待处理收件箱 ({inboxOnlyComments.length})
           </button>
           <button
             type="button"
@@ -191,7 +223,7 @@ export const CommentsView: React.FC<CommentsViewProps> = ({ state, onRefresh }) 
               setSearchQuery(e.target.value);
               setPage(1);
             }}
-            placeholder="搜索评论内容或视频…"
+            placeholder="搜索评论、作者、评论·XXXX 或 YT ID…"
             aria-label="搜索评论"
             className="w-44 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
           />

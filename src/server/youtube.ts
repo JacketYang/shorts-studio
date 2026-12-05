@@ -887,6 +887,7 @@ export async function fetchChannelCommentsFromYoutube(params: {
           id: string;
           snippet?: {
             authorDisplayName?: string;
+            authorChannelId?: { value?: string };
             textDisplay?: string;
             publishedAt?: string;
           };
@@ -905,8 +906,11 @@ export async function fetchChannelCommentsFromYoutube(params: {
     const isFirstCommentByOwner = top?.snippet?.authorChannelId?.value === params.ytChannelId;
     const videoId = thread.snippet?.videoId ?? '';
 
-    if (isFirstCommentByOwner && thread.replies?.comments?.length) {
-      for (const rep of thread.replies.comments) {
+    if (isFirstCommentByOwner) {
+      // Never put the channel owner's own pinned/first comment into the reply inbox;
+      // only collect viewer replies underneath it (skipping any follow-up by the owner).
+      for (const rep of thread.replies?.comments ?? []) {
+        if (rep.snippet?.authorChannelId?.value === params.ytChannelId) continue;
         const text = rep.snippet?.textDisplay ?? '';
         const isQ = text.includes('?');
         out.push({
@@ -924,7 +928,10 @@ export async function fetchChannelCommentsFromYoutube(params: {
           created_at: rep.snippet?.publishedAt ?? new Date().toISOString(),
         });
       }
-    } else if (top) {
+      continue;
+    }
+
+    if (top) {
       const text = top.snippet?.textDisplay ?? '';
       const isQ = text.includes('?');
       out.push({

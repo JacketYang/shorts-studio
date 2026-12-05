@@ -104,6 +104,30 @@ export function shortCode(prefix: string, rawId: string | null | undefined): str
   return `${prefix}·${hex4}`;
 }
 
+export function matchesSearchTokens(
+  query: string,
+  fields: Array<string | null | undefined>,
+  codedIds: Array<{ prefix: string; id: string | null | undefined }> = []
+): boolean {
+  const kw = query.trim().toLowerCase();
+  if (!kw) return true;
+  const compactKw = kw.replace(/[·•.\s_-]+/g, '');
+  for (const raw of fields) {
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (lower.includes(kw)) return true;
+    if (compactKw && lower.replace(/[·•.\s_-]+/g, '').includes(compactKw)) return true;
+  }
+  for (const { prefix, id } of codedIds) {
+    if (!id) continue;
+    if (id.toLowerCase().includes(kw)) return true;
+    const code = shortCode(prefix, id).toLowerCase();
+    if (code.includes(kw)) return true;
+    if (compactKw && code.replace(/[·•.\s_-]+/g, '').includes(compactKw)) return true;
+  }
+  return false;
+}
+
 export function formatAuditEntityLabel(entity: string): string {
   if (!entity) return '—';
   if (entity === 'ai_config') return 'AI 引擎配置';

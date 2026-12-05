@@ -31,6 +31,7 @@ import {
   formatUtc8DateTime,
   hookStyleLabel,
   licenseLabel,
+  matchesSearchTokens,
   mechanicLabel,
   ruleLabel,
   shortCode,
@@ -192,7 +193,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [melodiesPage, setMelodiesPage] = useState(1);
 
   const filteredSpecs = useMemo(() => {
-    const kw = specsQuery.trim().toLowerCase();
     return state.specs.filter((item) => {
       if (
         specsStatusFilter === 'spec_ready' &&
@@ -208,19 +208,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (specsStatusFilter === 'rejected' && item.status !== 'rejected' && item.status !== 'qa_failed') return false;
       if (specsStatusFilter === 'scheduled' && item.status !== 'approved' && item.status !== 'scheduled') return false;
       if (specsStatusFilter === 'published' && item.status !== 'published' && item.status !== 'measured') return false;
-      if (
-        kw &&
-        !item.spec.publish.title.toLowerCase().includes(kw) &&
-        !item.id.toLowerCase().includes(kw) &&
-        !item.spec.spec_key.toLowerCase().includes(kw) &&
-        !(item.workbench_id ?? '').toLowerCase().includes(kw) &&
-        !item.spec.axes.mechanic.toLowerCase().includes(kw)
-      ) {
-        return false;
-      }
-      return true;
+      if (!specsQuery.trim()) return true;
+      const linkedRender = state.renders.find((r) => r.spec_id === item.id);
+      const linkedVideo = state.videos.find((v) => v.spec_id === item.id);
+      return matchesSearchTokens(
+        specsQuery,
+        [
+          item.spec.publish.title,
+          item.spec.spec_key,
+          item.workbench_id,
+          item.spec.axes.mechanic,
+          linkedRender?.workbench_meta?.engine,
+          linkedVideo?.yt_video_id,
+        ],
+        [
+          { prefix: '规格', id: item.id },
+          { prefix: '渲染', id: linkedRender?.id },
+          { prefix: '排期', id: linkedVideo?.id },
+        ]
+      );
     });
-  }, [state.specs, specsStatusFilter, specsQuery]);
+  }, [state.specs, state.renders, state.videos, specsStatusFilter, specsQuery]);
 
   const pagedSpecs = useMemo(
     () => paginateSlice(filteredSpecs, specsPage, SPECS_PAGE_SIZE),
@@ -833,7 +841,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   setSpecsQuery(e.target.value);
                   setSpecsPage(1);
                 }}
-                placeholder="搜索标题、规格号或引擎…"
+                placeholder="搜索标题、规格·053E / 渲染·2BB0 / 引擎…"
                 aria-label="搜索创作规格"
                 className="w-44 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
               />

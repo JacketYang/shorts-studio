@@ -117,3 +117,118 @@ test('buildDailyTodoPlan prioritizes scheduled videos, fallback review recommend
   const syncOp = plan.opsItems.find((o) => o.id === 'sync_channel_metrics');
   assert.equal(syncOp?.done, true);
 });
+
+test('buildDailyTodoPlan excludes already-public remote videos from publishItems and excludes owner self-posted first-comments', () => {
+  const nowMs = Date.parse('2026-12-05T10:00:00.000Z');
+  const alreadyUploadedVideo: VideoRecord = {
+    id: 'vid-already-1',
+    channel_id: 'ch-1',
+    spec_id: 'spec-already-1',
+    render_id: 'rnd-already-1',
+    yt_video_id: null, // e.g. semi-manual or uploaded before sync linked ID
+    idempotency_key: 'idem-already-1',
+    scheduled_at: '2026-12-04T12:00:00.000Z',
+    published_at: null,
+    state: 'scheduled',
+    privacy: 'private',
+    title: '16 Pendulums Synced Live',
+    description: 'desc',
+    first_comment: 'Which pendulum hits first? Watch 0:19!',
+    first_comment_posted: true,
+    quota_deferred: false,
+  };
+
+  const syncedPublicRemote: RemoteVideo = {
+    id: 'rv-ch-1-abc',
+    channel_id: 'ch-1',
+    yt_video_id: 'abcRealYtId1',
+    title: '16 Pendulums Synced Live #shorts',
+    published_at: '2026-12-05T04:00:00.000Z',
+    privacy: 'public',
+    duration_sec: 25,
+    is_legacy: false,
+    series_tag: 'pendulum',
+    views: 520,
+    engaged_views: 300,
+    avg_view_pct: 90,
+    avg_view_sec: 22,
+    stayed_to_watch_pct: 58,
+    stayed_is_estimated: false,
+    likes: 20,
+    comments: 2,
+    shares: 1,
+    subs_gained: 2,
+    subs_lost: 0,
+    watch_hours: 3.1,
+    last_synced: '2026-12-05T09:00:00.000Z',
+  };
+
+  const comments: CommentRecord[] = [
+    {
+      id: 'cmt-owner-by-name',
+      channel_id: 'ch-1',
+      yt_comment_id: 'yt-owner-1',
+      yt_video_id: 'abcRealYtId1',
+      video_title: '16 Pendulums Synced Live',
+      author: '@PhysicsMusicLab',
+      text: 'Random pinned note from channel',
+      is_reply_to_first_comment: false,
+      is_question: false,
+      created_at: '2026-12-05T05:00:00.000Z',
+      status: 'inbox',
+      priority_score: 50,
+    },
+    {
+      id: 'cmt-owner-by-text',
+      channel_id: 'ch-1',
+      yt_comment_id: 'yt-owner-2',
+      yt_video_id: 'abcRealYtId1',
+      video_title: '16 Pendulums Synced Live',
+      author: 'Old Handle Name',
+      text: 'Which pendulum hits first? Watch 0:19!',
+      is_reply_to_first_comment: false,
+      is_question: true,
+      created_at: '2026-12-05T05:05:00.000Z',
+      status: 'inbox',
+      priority_score: 80,
+    },
+    {
+      id: 'cmt-viewer-reply',
+      channel_id: 'ch-1',
+      yt_comment_id: 'yt-viewer-1',
+      yt_video_id: 'abcRealYtId1',
+      video_title: '16 Pendulums Synced Live',
+      author: '@curious_viewer',
+      text: 'The middle wave at 0:19 was insane!',
+      is_reply_to_first_comment: true,
+      is_question: false,
+      created_at: '2026-12-05T06:00:00.000Z',
+      status: 'inbox',
+      priority_score: 100,
+    },
+  ];
+
+  const plan = buildDailyTodoPlan({
+    oauthConnected: true,
+    channelTitle: 'PhysicsMusicLab',
+    lastSyncedAt: '2026-12-05T09:00:00.000Z',
+    remoteVideos: [syncedPublicRemote],
+    specs: [] as SpecRecord[],
+    renders: [],
+    videos: [alreadyUploadedVideo],
+    compilations: [],
+    comments,
+    quota: { remaining_units: 10000, daily_limit: 10000 },
+    nowMs,
+  });
+
+  // Already-public video must NOT appear in pending publishItems, and SHOULD appear in publishedToday
+  assert.equal(plan.publishItems.length, 0);
+  assert.equal(plan.publishedToday.length, 1);
+  assert.equal(plan.publishedToday[0].ytVideoId, 'abcRealYtId1');
+
+  // Owner's own first-comments must be filtered out; only viewer reply remains
+  assert.equal(plan.totalInboxComments, 1);
+  assert.equal(plan.commentItems[0].id, 'cmt-viewer-reply');
+});
+

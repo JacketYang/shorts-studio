@@ -32,6 +32,7 @@ import {
   formatUtc8DateTime,
   formatUtc8Time,
   formatUtc8WeekdayLabel,
+  matchesSearchTokens,
   privacyLabel,
   shortCode,
   toUtc8WallDateKey,
@@ -117,7 +118,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   }, [state.videos]);
 
   const filteredVideos = useMemo(() => {
-    const kw = searchQuery.trim().toLowerCase();
     return state.videos.filter((v) => {
       const hasRealYt = Boolean(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_')));
       if (statusFilter === 'pending' && (hasRealYt || v.state === 'failed' || v.state === 'withdrawn')) {
@@ -129,15 +129,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       if (statusFilter === 'failed' && v.state !== 'failed') {
         return false;
       }
-      if (
-        kw &&
-        !v.title.toLowerCase().includes(kw) &&
-        !(v.yt_video_id ?? '').toLowerCase().includes(kw) &&
-        !v.id.toLowerCase().includes(kw)
-      ) {
-        return false;
-      }
-      return true;
+      if (!searchQuery.trim()) return true;
+      return matchesSearchTokens(
+        searchQuery,
+        [v.title, v.yt_video_id],
+        [
+          { prefix: '排期', id: v.id },
+          { prefix: '规格', id: v.spec_id },
+          { prefix: '渲染', id: v.render_id },
+        ]
+      );
     });
   }, [state.videos, statusFilter, searchQuery]);
 
@@ -526,7 +527,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="搜索标题或 YT ID…"
+              placeholder="搜索标题、排期/规格/渲染标识或 YT ID…"
               aria-label="搜索排期队列"
               className="w-48 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
             />

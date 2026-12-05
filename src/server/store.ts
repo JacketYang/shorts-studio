@@ -16,6 +16,10 @@ import {
   getPacificDateString,
   YOUTUBE_QUOTA_COSTS,
 } from '../domain/quota.ts';
+import {
+  isOwnerAuthoredComment,
+  reconcileChannelRecordsWithRemote,
+} from '../domain/reconcile-local.ts';
 import { runDeterministicSimulation } from '../domain/simulation.ts';
 import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_PENDULUM_WAVE, TEMPLATE_REGISTRY } from '../domain/templates.ts';
 import type {
@@ -1014,7 +1018,7 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
     return { ...p, allowed_templates: allowed };
   });
   const remoteVideos = pruneStaleMockRemoteVideos(raw.remote_videos ?? seed.remote_videos);
-  return {
+  const normalized: StudioDatabase = {
     channels: raw.channels ?? seed.channels,
     profiles,
     ai_config: normalizeAiConfig(raw.ai_config),
@@ -1039,6 +1043,40 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
     workbench_links: raw.workbench_links && typeof raw.workbench_links === 'object' ? raw.workbench_links : {},
     secrets: raw.secrets ?? ({} as Partial<AppSecrets>),
   };
+
+  for (const ch of normalized.channels) {
+    reconcileChannelRecordsWithRemote(normalized, ch.id);
+  }
+
+  // Strip previously cached channel-owner self-posted first comments from inbox
+  const channelTitleById = new Map(normalized.channels.map((c) => [c.id, c.title]));
+  const postedFirstCommentsByChannel = new Map<string, Set<string>>();
+  for (const v of normalized.videos) {
+    if (v.first_comment?.trim()) {
+      const set = postedFirstCommentsByChannel.get(v.channel_id) ?? new Set<string>();
+      set.add(v.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+      postedFirstCommentsByChannel.set(v.channel_id, set);
+    }
+  }
+  for (const sp of normalized.specs) {
+    if (sp.spec.publish.first_comment?.trim()) {
+      const set = postedFirstCommentsByChannel.get(sp.channel_id) ?? new Set<string>();
+      set.add(sp.spec.publish.first_comment.replace(/\s+/g, ' ').trim().toLowerCase());
+      postedFirstCommentsByChannel.set(sp.channel_id, set);
+    }
+  }
+  normalized.comments = normalized.comments.filter((c) => {
+    if (c.status !== 'inbox') return true;
+    return !isOwnerAuthoredComment({
+      author: c.author,
+      text: c.text,
+      isReplyToFirstComment: c.is_reply_to_first_comment,
+      channelTitle: channelTitleById.get(c.channel_id),
+      postedFirstComments: postedFirstCommentsByChannel.get(c.channel_id),
+    });
+  });
+
+  return normalized;
 }
 
 export function loadDb(): StudioDatabase {

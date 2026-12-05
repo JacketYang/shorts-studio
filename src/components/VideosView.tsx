@@ -5,6 +5,7 @@ import { postAiWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
   aiProviderLabel,
   formatUtc8DateTime,
+  matchesSearchTokens,
   performanceTierLabel,
   privacyLabel,
   shortCode,
@@ -134,20 +135,22 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
       subTab === 'legacy'
         ? state.remote_videos.filter((v) => v.is_legacy)
         : state.remote_videos;
-    const kw = searchQuery.trim().toLowerCase();
     return base.filter((v) => {
       if (privacyFilter !== 'all' && v.privacy !== privacyFilter) return false;
-      if (
-        kw &&
-        !v.title.toLowerCase().includes(kw) &&
-        !v.yt_video_id.toLowerCase().includes(kw) &&
-        !v.id.toLowerCase().includes(kw)
-      ) {
-        return false;
-      }
-      return true;
+      if (!searchQuery.trim()) return true;
+      const vid = state.videos.find((lv) => lv.yt_video_id === v.yt_video_id);
+      return matchesSearchTokens(
+        searchQuery,
+        [v.title, v.yt_video_id, v.series_tag],
+        [
+          { prefix: '视频', id: v.id },
+          { prefix: '排期', id: vid?.id },
+          { prefix: '规格', id: vid?.spec_id },
+          { prefix: '渲染', id: vid?.render_id },
+        ]
+      );
     });
-  }, [subTab, state.remote_videos, searchQuery, privacyFilter]);
+  }, [subTab, state.remote_videos, state.videos, searchQuery, privacyFilter]);
 
   const pagedVideos = useMemo(
     () => paginateSlice(displayedVideos, videosPage, VIDEOS_PAGE_SIZE),
@@ -933,7 +936,7 @@ export const VideosView: React.FC<VideosViewProps> = ({ state, onRefresh, onNavi
                 setSearchQuery(e.target.value);
                 setVideosPage(1);
               }}
-              placeholder="搜索标题或 YT ID…"
+              placeholder="搜索标题、视频/规格标识或 YT ID…"
               aria-label="搜索频道视频"
               className="w-48 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
             />

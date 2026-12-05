@@ -25,7 +25,12 @@ import type { VideoSpec, WorkbenchRecipeMeta } from '../domain/types';
 import type { StudioState } from '../types/ui';
 import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
 import { buildCatalog } from '../workbench/catalog/catalog';
-import { computeEngineBoostsFromRemote, pickCompilationRecipeBatch } from '../workbench/diversity';
+import {
+  COMPILATION_THEME_PRESETS,
+  computeEngineBoostsFromRemote,
+  pickCompilationRecipeBatch,
+  type CompilationThemeId,
+} from '../workbench/diversity';
 import { clampTempoScale } from '../workbench/engine/presets';
 import { drawStill, startPreview } from '../workbench/engine/preview';
 import { renderVideo } from '../workbench/engine/render';
@@ -42,6 +47,7 @@ import {
   arenaLabel,
   describeSpecPublishStage,
   formatUtc8DateTime,
+  matchesSearchTokens,
   mechanicLabel,
   shortCode,
 } from '../lib/studio-display';
@@ -135,11 +141,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const batchCancelRef = useRef({ cancelled: false });
 
   // Native 16:9 compilation state
+  const [nativeCompTheme, setNativeCompTheme] = useState<CompilationThemeId>('pendulum-hypnosis');
   const [nativeCompCount, setNativeCompCount] = useState<6 | 8 | 10>(8);
   const [nativeCompRes, setNativeCompRes] = useState<'720' | '1080'>('1080');
   const [nativeCompTitle, setNativeCompTitle] = useState(
-    'Satisfying Physics & Pendulum Music Compilation (16:9 No-Ads Loop)'
+    COMPILATION_THEME_PRESETS[0].defaultTitle
   );
+  const [nativeTitleCustom, setNativeTitleCustom] = useState(false);
   const [nativeExcludeOffset, setNativeExcludeOffset] = useState(0);
   const [previewChIdx, setPreviewChIdx] = useState(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -176,6 +184,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   const [studioTab, setStudioTab] = useState<'queue' | 'compilations' | 'media'>('queue');
   const [queueFilter, setQueueFilter] = useState<'all' | 'unrendered' | 'ready'>('all');
+  const [queueSearch, setQueueSearch] = useState('');
   const [queuePage, setQueuePage] = useState(1);
   const [modeBPage, setModeBPage] = useState(1);
   const [compListPage, setCompListPage] = useState(1);
@@ -330,14 +339,34 @@ export const StudioView: React.FC<StudioViewProps> = ({
   }, [state.renders, state.specs]);
 
   const filteredRenders = useMemo(() => {
-    if (queueFilter === 'unrendered') {
-      return state.renders.filter((r) => Boolean(r.workbench_meta && !r.media_ready));
-    }
-    if (queueFilter === 'ready') {
-      return state.renders.filter((r) => !r.workbench_meta || r.media_ready);
-    }
-    return state.renders;
-  }, [state.renders, queueFilter]);
+    const base =
+      queueFilter === 'unrendered'
+        ? state.renders.filter((r) => Boolean(r.workbench_meta && !r.media_ready))
+        : queueFilter === 'ready'
+          ? state.renders.filter((r) => !r.workbench_meta || r.media_ready)
+          : state.renders;
+    if (!queueSearch.trim()) return base;
+    return base.filter((r) => {
+      const sp = state.specs.find((s) => s.id === r.spec_id);
+      const vid = state.videos.find((v) => v.render_id === r.id || v.spec_id === r.spec_id);
+      return matchesSearchTokens(
+        queueSearch,
+        [
+          sp?.spec.publish.title,
+          sp?.spec.spec_key,
+          sp?.workbench_id,
+          r.workbench_meta?.engine,
+          sp?.spec.axes.mechanic,
+          vid?.yt_video_id,
+        ],
+        [
+          { prefix: '渲染', id: r.id },
+          { prefix: '规格', id: r.spec_id },
+          { prefix: '排期', id: vid?.id },
+        ]
+      );
+    });
+  }, [state.renders, state.specs, state.videos, queueFilter, queueSearch]);
 
   const pagedRenders = useMemo(
     () => paginateSlice(filteredRenders, queuePage, QUEUE_PAGE_SIZE),
@@ -362,8 +391,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
     return pickCompilationRecipeBatch(catalogRecipes, nativeCompCount, {
       excludeBaseIds,
       analyticsBoost,
+      themeId: nativeCompTheme,
     });
-  }, [catalogRecipes, nativeCompCount, nativeExcludeOffset, analyticsBoost]);
+  }, [catalogRecipes, nativeCompCount, nativeExcludeOffset, analyticsBoost, nativeCompTheme]);
+
+  const activeThemePreset = useMemo(
+    () => COMPILATION_THEME_PRESETS.find((t) => t.id === nativeCompTheme) ?? COMPILATION_THEME_PRESETS[0],
+    [nativeCompTheme]
+  );
 
   const activePreviewIdx = Math.min(previewChIdx, Math.max(0, nativeCompBatch.picks.length - 1));
   const activePreviewChapter = nativeCompBatch.picks[activePreviewIdx] ?? null;
@@ -1239,6 +1274,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </button>
               ))}
             </div>
+            <input
+              type="search"
+              value={queueSearch}
+              onChange={(e) => {
+                setQueueSearch(e.target.value);
+                setQueuePage(1);
+              }}
+              placeholder="搜索标题、渲染·2BB0 / 规格·053E 或编号…"
+              aria-label="搜索渲染队列"
+              className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            />
             <p className="mt-2 text-xs text-slate-500">
               相同 Spec + 种子 + 模板版本输出完全一致的仿真哈希与音画事件；右侧支持随时微调节奏/曲目/音色。
             </p>
@@ -1761,13 +1807,52 @@ export const StudioView: React.FC<StudioViewProps> = ({
             </span>
           </div>
 
+          <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800">合集主题企划（避免无关片段生硬拼接）</span>
+              <span className="text-[11px] text-slate-500">
+                原生 16:9 重排版 + 0.6s 音画平滑叠化转场 + 时间戳章节
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {COMPILATION_THEME_PRESETS.map((preset) => {
+                const active = preset.id === nativeCompTheme;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={nativeRendering || batchRendering}
+                    onClick={() => {
+                      setNativeCompTheme(preset.id);
+                      setPreviewChIdx(0);
+                      if (!nativeTitleCustom) {
+                        setNativeCompTitle(preset.defaultTitle);
+                      }
+                    }}
+                    className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset.labelZh}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">{activeThemePreset.summaryZh}</p>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
             <label className="sm:col-span-6 block text-xs">
               <span className="font-medium text-slate-700">16:9 长视频标题</span>
               <input
                 type="text"
                 value={nativeCompTitle}
-                onChange={(e) => setNativeCompTitle(e.target.value)}
+                onChange={(e) => {
+                  setNativeCompTitle(e.target.value);
+                  setNativeTitleCustom(true);
+                }}
                 className="mt-1 w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
               />
             </label>
