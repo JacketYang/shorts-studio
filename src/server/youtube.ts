@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { classifySeriesTag, median } from '../domain/analytics.ts';
+import { sanitizeYoutubeSnippet, sanitizeYoutubeText } from '../domain/metadata-guard.ts';
 import { decryptSecret, signOAuthState } from './crypto.ts';
 import type { CommentRecord, ReferenceVideoRecord, RemoteVideo, VideoRecord } from '../domain/types.ts';
 import { resolveSecret } from './secrets.ts';
@@ -634,11 +635,17 @@ export async function resumableUploadVideoToYoutube(params: {
     status.publishAt = when.toISOString();
   }
 
+  const cleanSnippet = sanitizeYoutubeSnippet({
+    title: params.video.title,
+    description: params.video.description,
+    tags: params.tags,
+  });
+
   const metadata = {
     snippet: {
-      title: params.video.title.slice(0, 100),
-      description: params.video.description.slice(0, 5000),
-      tags: params.tags.slice(0, 12),
+      title: cleanSnippet.title,
+      description: cleanSnippet.description,
+      tags: cleanSnippet.tags.slice(0, 12),
       categoryId: params.categoryId || '24',
       defaultLanguage: params.defaultLanguage || 'en',
       defaultAudioLanguage: params.defaultLanguage || 'en',
@@ -668,7 +675,7 @@ export async function resumableUploadVideoToYoutube(params: {
     if (errBody.includes('uploadLimitExceeded')) {
       throw new YoutubeAuthError('uploadLimitExceeded', '该频道今日上传数已达 YouTube 平台限制');
     }
-    throw new Error(`初始化可续传上传失败 (${initRes.status}): ${errBody.slice(0, 200)}`);
+    throw new Error(`初始化可续传上传失败 (${initRes.status}): ${errBody.slice(0, 600)}`);
   }
 
   const uploadUrl = initRes.headers.get('location');
@@ -810,6 +817,11 @@ export async function updateYoutubeVideoMetadata(params: {
   }
 
   const prev = existingData.items[0].snippet;
+  const cleanSnippet = sanitizeYoutubeSnippet({
+    title: params.title,
+    description: params.description ?? prev.description ?? '',
+    tags: params.tags ?? prev.tags ?? [],
+  });
   const putRes = await fetch('https://www.googleapis.com/youtube/v3/videos?part=snippet', {
     method: 'PUT',
     headers: {
@@ -819,9 +831,9 @@ export async function updateYoutubeVideoMetadata(params: {
     body: JSON.stringify({
       id: params.ytVideoId,
       snippet: {
-        title: params.title.slice(0, 100),
-        description: (params.description ?? prev.description ?? '').slice(0, 5000),
-        tags: (params.tags ?? prev.tags ?? []).slice(0, 15),
+        title: cleanSnippet.title,
+        description: cleanSnippet.description,
+        tags: cleanSnippet.tags,
         categoryId: prev.categoryId || '24',
         defaultLanguage: prev.defaultLanguage || 'en',
       },
@@ -1107,8 +1119,11 @@ export async function addVideoToYoutubePlaylist(params: {
       },
       body: JSON.stringify({
         snippet: {
-          title: params.playlistTitle.slice(0, 150),
-          description: (params.playlistDescription ?? 'Automated series playlist by Shorts Studio').slice(0, 5000),
+          title: sanitizeYoutubeText(params.playlistTitle, { multiline: false, maxChars: 150 }) || 'Shorts Studio Series',
+          description: sanitizeYoutubeText(
+            params.playlistDescription ?? 'Automated series playlist by Shorts Studio',
+            { multiline: true, maxChars: 5000 }
+          ),
         },
         status: { privacyStatus: 'public' },
       }),

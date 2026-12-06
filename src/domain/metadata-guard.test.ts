@@ -5,6 +5,9 @@ import {
   DEFAULT_METADATA_REWRITE_PROMPT,
   diversifyMetadataLocal,
   sanitizeMetadataCandidate,
+  sanitizeYoutubeSnippet,
+  sanitizeYoutubeTags,
+  sanitizeYoutubeText,
 } from './metadata-guard.ts';
 import { buildCatalog } from '../workbench/catalog/catalog.ts';
 
@@ -136,6 +139,67 @@ test('auditPublishMetadata detects unverified % claims and repeated description 
     overlapReport.issues.some((i) => i.code === 'DESC_TEMPLATE_OVERLAP'),
     `Expected DESC_TEMPLATE_OVERLAP warning, got ${JSON.stringify(overlapReport.issues)}`
   );
+});
+
+test('sanitizeYoutubeSnippet strips <, >, control chars, lone surrogates and keeps surrogate-safe limits', () => {
+  const dirty = sanitizeYoutubeSnippet({
+    title: '  Can Scissors Survive? R>S & <=18s\u0007\nLine2  ',
+    description:
+      '60 elastic particles.\nPredator-prey cyclic encounters (R>S, S>P, P>R) simulated live.\u0000\n\uD83D',
+    tags: ['#rock paper scissors', 'R>S', 'physics<sim>', 'physics simulation', 'emergence'],
+  });
+
+  assert.equal(/[<>]/.test(dirty.title), false);
+  assert.equal(/[<>]/.test(dirty.description), false);
+  assert.equal(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(dirty.description), false);
+  assert.ok(dirty.description.includes('R›S, S›P, P›R'));
+  assert.equal(dirty.title.includes('\n'), false);
+  assert.equal(dirty.tags.some((t) => /[<>]/.test(t)), false);
+
+  // Surrogate-safe 100-char title slicing (must not leave trailing unpaired high surrogate)
+  const emojiBoundaryTitle = 'A'.repeat(99) + '⚔️🔥';
+  const safeTitle = sanitizeYoutubeText(emojiBoundaryTitle, { multiline: false, maxChars: 100 });
+  assert.ok(safeTitle.length <= 100);
+  const lastCode = safeTitle.charCodeAt(safeTitle.length - 1);
+  assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false);
+
+  // Tag total budget respects quoted multi-word tags
+  const manyTags = Array.from({ length: 30 }, (_, i) => `physics simulation tag ${i}`);
+  const trimmedTags = sanitizeYoutubeTags(manyTags, 460, 15);
+  assert.ok(trimmedTags.length > 0 && trimmedTags.length <= 15);
+
+  // auditPublishMetadata flags raw < / >
+  const badAudit = auditPublishMetadata({
+    title: 'Normal Title',
+    hookLine: '60 agents · 1 survivor',
+    description: 'Predator-prey (R>S, S>P, P>R) in 2D space.\n\n#rps #physics',
+    tags: ['rps'],
+  });
+  assert.equal(badAudit.passed, false);
+  assert.ok(badAudit.issues.some((i) => i.code === 'YT_INVALID_DESCRIPTION_CHAR'));
+});
+
+test('all 247 catalog recipes across 4 variants produce YouTube-API-clean titles, descriptions, and tags', () => {
+  const catalog = buildCatalog();
+  for (const recipe of catalog) {
+    for (const v of [0, 1, 2, 3]) {
+      const spec = recipe.spec(v);
+      assert.equal(/[<>]/.test(spec.title), false, `${recipe.id} v${v} title has < or >: ${spec.title}`);
+      assert.equal(
+        /[<>]/.test(spec.description),
+        false,
+        `${recipe.id} v${v} description has < or >: ${spec.description}`
+      );
+      assert.ok(spec.title.length > 0 && spec.title.length <= 100, `${recipe.id} v${v} invalid title length`);
+      assert.ok(
+        spec.description.length > 0 && spec.description.length <= 5000,
+        `${recipe.id} v${v} invalid description length`
+      );
+      for (const tag of spec.tags) {
+        assert.equal(/[<>]/.test(tag), false, `${recipe.id} v${v} tag has < or >: ${tag}`);
+      }
+    }
+  }
 });
 
 

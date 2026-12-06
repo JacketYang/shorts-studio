@@ -109,6 +109,131 @@ function stripExcessEmojis(text: string, maxKeep: number): string {
     .trim();
 }
 
+const YT_FORBIDDEN_ANGLE_RE = /[<>]/;
+const YT_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+function stripLoneSurrogates(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop unmatched low surrogate
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+function safeSliceUtf16(text: string, maxChars: number): string {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Sanitizes text for YouTube Data API v3 `snippet.title` / `snippet.description` / `tags`:
+ * - Removes lone UTF-16 surrogates and ASCII control characters
+ * - Eliminates `<` and `>` (forbidden by YouTube Data API v3, triggering HTTP 400 invalidDescription/invalidTitle)
+ * - Enforces surrogate-safe character bounds
+ */
+export function sanitizeYoutubeText(
+  raw: string,
+  options?: { multiline?: boolean; maxChars?: number }
+): string {
+  const multiline = options?.multiline ?? true;
+  let text = stripLoneSurrogates(String(raw ?? ''))
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/<=>|<->|<-->/g, '↔')
+    .replace(/<=/g, '≤')
+    .replace(/>=/g, '≥')
+    .replace(/-->|->/g, '→')
+    .replace(/<--|<-/g, '←')
+    .replace(/</g, '‹')
+    .replace(/>/g, '›');
+
+  if (!multiline) {
+    text = text.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+  } else {
+    text = text
+      .split('\n')
+      .map((line) => line.replace(/[ ]{2,}/g, ' ').trimEnd())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  if (typeof options?.maxChars === 'number' && options.maxChars > 0) {
+    text = safeSliceUtf16(text, options.maxChars).trimEnd();
+  }
+  return text;
+}
+
+export function sanitizeYoutubeTags(
+  rawTags: readonly string[],
+  maxTotalChars = 460,
+  maxCount = 15
+): string[] {
+  const cleanTags: string[] = [];
+  const seen = new Set<string>();
+  let usedBudget = 0;
+
+  for (const raw of rawTags ?? []) {
+    const cleaned = sanitizeYoutubeText(String(raw ?? '').replace(/^#+/, ''), {
+      multiline: false,
+      maxChars: 60,
+    })
+      .replace(/,/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+
+    // YouTube counts quotes around tags containing spaces + separating comma against the 500-char cap
+    const tagCost = cleaned.includes(' ') ? cleaned.length + 2 : cleaned.length;
+    const sepCost = cleanTags.length > 0 ? 1 : 0;
+    if (cleanTags.length >= maxCount || usedBudget + sepCost + tagCost > maxTotalChars) {
+      break;
+    }
+
+    seen.add(key);
+    cleanTags.push(cleaned);
+    usedBudget += sepCost + tagCost;
+  }
+
+  return cleanTags;
+}
+
+export function sanitizeYoutubeSnippet(input: {
+  title: string;
+  description: string;
+  tags?: readonly string[];
+}): { title: string; description: string; tags: string[] } {
+  const title =
+    sanitizeYoutubeText(input.title, { multiline: false, maxChars: 100 }) ||
+    'Physics & Music Simulation';
+  const description = sanitizeYoutubeText(input.description, {
+    multiline: true,
+    maxChars: 5000,
+  });
+  const tags = sanitizeYoutubeTags(input.tags ?? []);
+  return { title, description, tags };
+}
+
 export function extractHashtags(text: string): string[] {
   return Array.from(new Set((text.match(/#[A-Za-z0-9_\u4e00-\u9fa5]+/g) ?? []).map((t) => t.toLowerCase())));
 }
@@ -135,6 +260,9 @@ export function auditPublishMetadata(input: MetadataInput): MetadataAuditReport 
     } else if (title.length > 68) {
       issues.push({ code: 'TITLE_TRUNCATE_RISK', level: 'warn', field: 'title', message: `标题 ${title.length} 字符，Shorts 竖屏移动端约在 60-68 字符处截断` });
     }
+    if (YT_FORBIDDEN_ANGLE_RE.test(title) || YT_CONTROL_CHAR_RE.test(title)) {
+      issues.push({ code: 'YT_INVALID_TITLE_CHAR', level: 'error', field: 'title', message: '标题包含 YouTube API 禁用的尖括号 (< / >) 或控制字符，上传会返回 400 错误' });
+    }
     if (/#\w+/.test(title)) {
       issues.push({ code: 'TITLE_HASHTAG_SPAM', level: 'warn', field: 'title', message: '标题中含 #标签（易显廉价且触发重复指纹，建议移至描述底部）' });
     }
@@ -159,6 +287,14 @@ export function auditPublishMetadata(input: MetadataInput): MetadataAuditReport 
   } else if (desc.length > 5000) {
     issues.push({ code: 'DESC_TOO_LONG', level: 'error', field: 'description', message: '描述超过 5000 字符上限' });
   }
+  if (YT_FORBIDDEN_ANGLE_RE.test(desc) || YT_CONTROL_CHAR_RE.test(desc)) {
+    issues.push({
+      code: 'YT_INVALID_DESCRIPTION_CHAR',
+      level: 'error',
+      field: 'description',
+      message: '描述包含 YouTube API 禁用的尖括号 (< / >) 或控制字符，上传会返回 400 invalidDescription',
+    });
+  }
 
   if (hashtags.length > 10) {
     issues.push({ code: 'DESC_HASHTAG_SPAM', level: 'error', field: 'description', message: `描述含 ${hashtags.length} 个 #标签，易触发 YouTube 垃圾标签惩罚（建议 3-4 个）` });
@@ -170,6 +306,14 @@ export function auditPublishMetadata(input: MetadataInput): MetadataAuditReport 
     issues.push({ code: 'TAGS_TOO_LONG', level: 'error', field: 'tags', message: `Tags 总长度 ${tagChars} 字符，超过 500 上限` });
   } else if (tags.length > 20) {
     issues.push({ code: 'TAGS_EXCESS', level: 'warn', field: 'tags', message: `Tags 数量 ${tags.length} 过多，建议精选 8-15 个高相关词` });
+  }
+  if (tags.some((t) => YT_FORBIDDEN_ANGLE_RE.test(t) || YT_CONTROL_CHAR_RE.test(t))) {
+    issues.push({
+      code: 'YT_INVALID_TAG_CHAR',
+      level: 'error',
+      field: 'tags',
+      message: 'Tags 包含 YouTube API 禁用的尖括号 (< / >) 或控制字符',
+    });
   }
 
   const combinedText = `${title}\n${hook}\n${desc}\n${tags.join(' ')}`;
@@ -359,23 +503,20 @@ export function sanitizeMetadataCandidate(input: {
 
   while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '') bodyLines.pop();
   const cappedHashtags = (collectedHashtags.length > 0 ? collectedHashtags : ['#physics', '#simulation', '#kineticart', '#acoustics']).slice(0, 4);
-  const cleanDesc = [...bodyLines, '', cappedHashtags.join(' ')].join('\n').trim().slice(0, 4900);
+  const rawJoinedDesc = [...bodyLines, '', cappedHashtags.join(' ')].join('\n').trim();
+  const ytClean = sanitizeYoutubeSnippet({
+    title,
+    description: rawJoinedDesc,
+    tags: input.tags ?? [],
+  });
+  hookLine = sanitizeYoutubeText(hookLine, { multiline: false, maxChars: 48 });
 
-  // Dedupe tags & enforce <= 450 chars and <= 15 tags
-  const cleanTags: string[] = [];
-  const seenTag = new Set<string>();
-  for (const rawTag of input.tags ?? []) {
-    const t = rawTag.replace(/^#/, '').trim();
-    if (!t) continue;
-    const key = t.toLowerCase();
-    if (seenTag.has(key)) continue;
-    const nextLen = [...cleanTags, t].join(',').length;
-    if (nextLen > 450 || cleanTags.length >= 15) break;
-    seenTag.add(key);
-    cleanTags.push(t);
-  }
-
-  return { title, hookLine, description: cleanDesc, tags: cleanTags };
+  return {
+    title: ytClean.title,
+    hookLine,
+    description: sanitizeYoutubeText(ytClean.description, { multiline: true, maxChars: 4900 }),
+    tags: ytClean.tags,
+  };
 }
 
 function hashSeed(str: string): number {

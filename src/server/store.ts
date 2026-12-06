@@ -71,7 +71,11 @@ import {
   SECRET_LABELS,
   type AppSecrets,
 } from './secrets.ts';
-import { auditPublishMetadata, DEFAULT_METADATA_REWRITE_PROMPT } from '../domain/metadata-guard.ts';
+import {
+  auditPublishMetadata,
+  DEFAULT_METADATA_REWRITE_PROMPT,
+  sanitizeYoutubeSnippet,
+} from '../domain/metadata-guard.ts';
 import {
   extractWorkbenchMetaFromSpec,
   WORKBENCH_ENGINE_LABELS,
@@ -1075,6 +1079,36 @@ function normalizeDbShape(raw: Partial<StudioDatabase>): StudioDatabase {
       postedFirstComments: postedFirstCommentsByChannel.get(c.channel_id),
     });
   });
+
+  for (const sp of normalized.specs) {
+    const clean = sanitizeYoutubeSnippet({
+      title: sp.spec.publish.title,
+      description: sp.spec.publish.description,
+      tags: sp.spec.publish.tags,
+    });
+    sp.spec.publish.title = clean.title;
+    sp.spec.publish.description = clean.description;
+    sp.spec.publish.tags = clean.tags;
+    if (sp.spec.concept) {
+      sp.spec.concept.working_title = clean.title;
+    }
+  }
+  for (const v of normalized.videos) {
+    const clean = sanitizeYoutubeSnippet({
+      title: v.title,
+      description: v.description,
+    });
+    v.title = clean.title;
+    v.description = clean.description;
+  }
+  for (const cmp of normalized.compilations) {
+    const clean = sanitizeYoutubeSnippet({
+      title: cmp.title,
+      description: cmp.description_text,
+    });
+    cmp.title = clean.title;
+    cmp.description_text = clean.description;
+  }
 
   return normalized;
 }

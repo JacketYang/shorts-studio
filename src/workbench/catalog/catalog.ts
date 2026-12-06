@@ -1118,7 +1118,7 @@ function physRecipes(): Recipe[] {
           `${total} elastic particles (${rcItem.perFaction} Rock, ${rcItem.perFaction} Paper, ${rcItem.perFaction} Scissors) bounce and convert on impact.`,
           `Cyclic dominance creates dramatic swings before one faction flips the entire arena.`,
         ],
-        detail: `Predator-prey cyclic encounters (R>S, S>P, P>R) simulated in 2D elastic collision space.`,
+        detail: `Predator-prey cyclic encounters (Rock beats Scissors, Scissors beats Paper, Paper beats Rock) simulated in 2D elastic collision space.`,
         tags: ['rock paper scissors', 'emergence', 'particle battle', 'simulation'],
         hash: '#emergence #rockpaperscissors #simulation',
       })

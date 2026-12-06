@@ -10,7 +10,7 @@ import {
   isOwnerAuthoredComment,
   reconcileChannelRecordsWithRemote,
 } from './src/domain/reconcile-local.ts';
-import { auditPublishMetadata, sanitizeMetadataCandidate } from './src/domain/metadata-guard.ts';
+import { auditPublishMetadata, sanitizeMetadataCandidate, sanitizeYoutubeSnippet } from './src/domain/metadata-guard.ts';
 import { checkPublishSpacing, computeQuotaSummary, getPacificDateString, YOUTUBE_QUOTA_COSTS } from './src/domain/quota.ts';
 import { FIXTURE_BALL_SORT, FIXTURE_MELODY_BOUNCE, FIXTURE_ORBIT_SYNC, FIXTURE_PENDULUM_WAVE, TEMPLATE_REGISTRY } from './src/domain/templates.ts';
 import type { AiProviderType, Channel, ChannelProfile, CompilationChapter, CompilationRecord, QaReport, RejectionReasonTag, RenderRecord, SpecRecord, VideoRecord } from './src/domain/types.ts';
@@ -1515,9 +1515,15 @@ async function startServer() {
         forbiddenTopics: profile?.brand.forbidden_topics,
       });
 
-      specRec.spec.publish.title = finalMeta.title.slice(0, 100);
-      specRec.spec.publish.description = finalMeta.description.slice(0, 5000);
-      specRec.spec.publish.tags = finalMeta.tags;
+      const ytClean = sanitizeYoutubeSnippet({
+        title: finalMeta.title,
+        description: finalMeta.description,
+        tags: finalMeta.tags,
+      });
+
+      specRec.spec.publish.title = ytClean.title;
+      specRec.spec.publish.description = ytClean.description;
+      specRec.spec.publish.tags = ytClean.tags;
       specRec.spec.concept.working_title = specRec.spec.publish.title;
       specRec.spec.concept.hook_line = finalMeta.hookLine.slice(0, 80);
       specRec.updated_at = new Date().toISOString();
@@ -2073,14 +2079,20 @@ async function startServer() {
         }
 
         const fileBytes = fs.existsSync(outMp4Path) ? fs.statSync(outMp4Path).size : null;
-        const compTitle = String(
+        const rawCompTitle = String(
           title || `Satisfying Physics & Music Simulations (${chapters.length} Loops, 16:9)`
         )
           .trim()
           .slice(0, 100);
-        const descriptionText = `${compTitle}\n\nChapters:\n${chapters
+        const rawDescriptionText = `${rawCompTitle}\n\nChapters:\n${chapters
           .map((c) => `${c.timecode} ${c.title}`)
           .join('\n')}\n\nWatch in 16:9 widescreen — pure deterministic physics & synthesized acoustic audio.\n#satisfying #physics #music`;
+        const cleanCompMeta = sanitizeYoutubeSnippet({
+          title: rawCompTitle,
+          description: rawDescriptionText,
+        });
+        const compTitle = cleanCompMeta.title;
+        const descriptionText = cleanCompMeta.description;
 
         const latestDb = loadDb();
         const record: CompilationRecord = {
@@ -2232,12 +2244,18 @@ async function startServer() {
         }
 
         const fileBytes = fs.existsSync(outMp4Path) ? fs.statSync(outMp4Path).size : null;
-        const compTitle = String(title || `Physics & Music Compilation (${chapters.length} Simulations)`)
+        const rawCompTitle = String(title || `Physics & Music Compilation (${chapters.length} Simulations)`)
           .trim()
           .slice(0, 100);
-        const descriptionText = `${compTitle}\n\nChapters:\n${chapters
+        const rawDescriptionText = `${rawCompTitle}\n\nChapters:\n${chapters
           .map((c) => `${c.timecode} ${c.title}`)
           .join('\n')}\n\n#satisfying #physics #music`;
+        const cleanCompMeta = sanitizeYoutubeSnippet({
+          title: rawCompTitle,
+          description: rawDescriptionText,
+        });
+        const compTitle = cleanCompMeta.title;
+        const descriptionText = cleanCompMeta.description;
 
         const latestDb = loadDb();
         const record: CompilationRecord = {
