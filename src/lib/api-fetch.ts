@@ -5,6 +5,32 @@ export interface SafeJsonResult<T = Record<string, unknown>> {
 }
 
 /**
+ * 精简前端展示用错误文案：过滤 ffmpeg / subprocess 命令行参数炸屏、编译参数横幅，并限制最大展示长度。
+ */
+export function sanitizeUiErrorMessage(raw: unknown, fallback = '操作失败', maxLen = 360): string {
+  const text = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : '';
+  const trimmed = text.trim();
+  if (!trimmed) return fallback;
+
+  if (/Command failed:|ffmpeg version|-filter_complex|configuration:\s+--/i.test(trimmed)) {
+    const cleaned = trimmed
+      .split(/\r?\n/)
+      .filter(
+        (line) =>
+          !/^(Command failed:|ffmpeg version |Copyright |built with |configuration:|lib(av|sw|postproc)\w+\s+|Input #\d+|Output #\d+|Metadata:|Duration:|Stream #\d+:\d+|Stream mapping:|Press \[q\]|frame=\s*\d+)/i.test(
+            line.trim()
+          )
+      )
+      .map((line) => line.replace(/\[[^\]]+@\s*0x[0-9a-f]+\]\s*/gi, '').trim())
+      .filter(Boolean);
+    const tail = cleaned.slice(-2).join(' | ') || fallback;
+    return tail.length > maxLen ? `${tail.slice(0, maxLen - 1)}…` : tail;
+  }
+
+  return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
+}
+
+/**
  * 安全解析后端 JSON 响应：即使网关/沙箱返回纯文本或 HTML 错误页（例如 "The sandbox..." / 502 / 504），
  * 也不会抛出 "Unexpected token ... is not valid JSON"，而是返回结构化中文错误提示。
  */

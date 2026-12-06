@@ -60,6 +60,7 @@ import {
   postCompilationWithPolling,
   postUploadWithPolling,
   readJsonResponse,
+  sanitizeUiErrorMessage,
 } from '../lib/api-fetch';
 import { buildRenderedMediaItems, formatMediaBytes } from '../lib/rendered-media';
 import {
@@ -131,9 +132,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
   onNavigate,
 }) => {
   const catalogRecipes = useMemo(() => buildCatalog(), []);
-  const analyticsBoost = useMemo(
-    () => computeEngineBoostsFromRemote(state.remote_videos),
+  const analyticsBoostSignature = useMemo(
+    () => JSON.stringify(computeEngineBoostsFromRemote(state.remote_videos)),
     [state.remote_videos]
+  );
+  const analyticsBoost = useMemo(
+    () => JSON.parse(analyticsBoostSignature) as Record<string, number>,
+    [analyticsBoostSignature]
   );
 
   const [selectedRenderId, setSelectedRenderId] = useState<string>(state.renders[0]?.id ?? '');
@@ -300,7 +305,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
           }
         } else if (t.status === 'failed') {
           setServerStitchStatus(null);
-          setCompMsg({ ok: false, text: t.error || '后台 16:9 合集合成失败' });
+          setCompMsg({ ok: false, text: sanitizeUiErrorMessage(t.error, '后台 16:9 合集合成失败') });
         }
       } catch {
         if (!cancelled) {
@@ -1024,7 +1029,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         }
       );
       if (!parsed.ok || !parsed.data.compilation) {
-        setCompMsg({ ok: false, text: parsed.data.error ?? '生成合集失败' });
+        setCompMsg({ ok: false, text: sanitizeUiErrorMessage(parsed.data.error, '生成合集失败') });
       } else {
         const cmp = parsed.data.compilation;
         setLastBuiltCompilationId(cmp.id);
@@ -1035,7 +1040,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         await onRefresh();
       }
     } catch (err) {
-      setCompMsg({ ok: false, text: err instanceof Error ? err.message : '生成合集请求失败' });
+      setCompMsg({ ok: false, text: sanitizeUiErrorMessage(err, '生成合集请求失败') });
     } finally {
       setBusy(false);
     }
@@ -1361,12 +1366,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
       });
       await onRefresh();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '原生 16:9 节目合成失败';
-      if (msg !== 'cancelled') {
+      const rawMsg = err instanceof Error ? err.message : '原生 16:9 节目合成失败';
+      if (rawMsg !== 'cancelled') {
         setNativeChapterStates((prev) =>
           prev.map((row, idx) => (idx === currentIdx && row.status !== 'done' ? { ...row, status: 'error' } : row))
         );
-        setCompMsg({ ok: false, text: msg });
+        setCompMsg({ ok: false, text: sanitizeUiErrorMessage(err, '原生 16:9 节目合成失败') });
       }
     } finally {
       setNativeRendering(false);
@@ -2662,31 +2667,44 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
         {compMsg && (
           <div
-            className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs font-medium ${
+            data-testid="compilation-status-banner"
+            className={`flex flex-wrap items-start justify-between gap-2 rounded border px-3 py-2 text-xs font-medium ${
               compMsg.ok
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-rose-200 bg-rose-50 text-rose-800'
             }`}
           >
-            <span className="min-w-0 flex-1">{compMsg.text}</span>
-            {compMsg.ok && lastBuiltCompilationId && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setStudioTab('media')}
-                  className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
-                >
-                  去「已渲染成片」试播 ↗
-                </button>
-                <a
-                  href={`/api/compilations/${lastBuiltCompilationId}/mp4`}
-                  className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
-                >
-                  <Download className="h-3 w-3" />
-                  下载 MP4
-                </a>
-              </div>
-            )}
+            <div className="min-w-0 flex-1 max-h-32 overflow-y-auto break-words whitespace-pre-line">
+              {compMsg.text}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {compMsg.ok && lastBuiltCompilationId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setStudioTab('media')}
+                    className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    去「已渲染成片」试播 ↗
+                  </button>
+                  <a
+                    href={`/api/compilations/${lastBuiltCompilationId}/mp4`}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                  >
+                    <Download className="h-3 w-3" />
+                    下载 MP4
+                  </a>
+                </>
+              )}
+              <button
+                type="button"
+                aria-label="关闭合成提示"
+                onClick={() => setCompMsg(null)}
+                className="rounded p-0.5 text-current opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

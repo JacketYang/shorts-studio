@@ -50,6 +50,14 @@ import {
   UploadTaskRunner,
 } from './src/server/upload-tasks.ts';
 import {
+  buildChunkFilterComplex,
+  computeCompilationFadeSec,
+  formatSubprocessError,
+  parseFfprobeOutput,
+  planCompilationStitch,
+  type StitchInputMeta,
+} from './src/server/ffmpeg-stitch.ts';
+import {
   cleanupStorageArtifacts,
   normalizeDbConfig,
   normalizeStorageConfig,
@@ -203,7 +211,7 @@ async function ensureRenderedMp4(
       if (msg.includes('No module named')) {
         throw new Error('当前环境缺少 numpy/Pillow Python 依赖，无法按需导出；请在「制作与渲染」使用浏览器渲染并存入成片。');
       }
-      throw pyErr;
+      throw new Error(formatSubprocessError(pyErr, 'Python 渲染脚本执行失败', 'python3'));
     }
     if (storageConfig.driver !== 'local') {
       try {
@@ -1838,132 +1846,214 @@ async function startServer() {
     try {
       const { stdout } = await execFileAsync(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', filePath],
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration:stream=codec_type,width,height,duration,r_frame_rate,avg_frame_rate',
+          '-of',
+          'json',
+          filePath,
+        ],
         { timeout: 15_000 }
       );
-      const parsed = JSON.parse(stdout) as {
-        format?: { duration?: string };
-        streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
-      };
-      const dur = Number(parsed.format?.duration ?? 0);
-      const vStream = parsed.streams?.find((s) => s.codec_type === 'video');
-      const hasAudio = Boolean(parsed.streams?.some((s) => s.codec_type === 'audio'));
+      const base = parseFfprobeOutput(stdout);
+      if (base.durationSec > 0) {
+        return base;
+      }
+      // Fallback for headerless WebM (e.g. MediaRecorder) where format/stream duration is N/A
+      const { stdout: pktStdout } = await execFileAsync(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-count_packets',
+          '-show_entries',
+          'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,nb_read_packets',
+          '-of',
+          'json',
+          filePath,
+        ],
+        { timeout: 20_000 }
+      );
+      const pktParsed = parseFfprobeOutput(pktStdout);
       return {
-        durationSec: Number.isFinite(dur) && dur > 0 ? dur : 0,
-        hasAudio,
-        width: Number(vStream?.width ?? 0) || 0,
-        height: Number(vStream?.height ?? 0) || 0,
+        durationSec: pktParsed.durationSec,
+        hasAudio: base.hasAudio,
+        width: base.width || pktParsed.width,
+        height: base.height || pktParsed.height,
       };
     } catch {
       return { durationSec: 0, hasAudio: true, width: 0, height: 0 };
     }
   }
 
-  function computeCompilationFadeSec(inputs: Array<{ durationSec: number }>): number {
-    if (inputs.length < 2) return 0;
-    const minDur = Math.min(...inputs.map((x) => x.durationSec || 0));
-    return minDur >= 1.8 ? 0.45 : 0;
-  }
-
   async function stitchNormalizedCompilation(params: {
-    inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width?: number; height?: number }>;
+    inputs: StitchInputMeta[];
     outMp4Path: string;
     aspect: '16:9' | '9:16';
     resolution?: '720' | '1080';
     fadeSec?: number;
-  }): Promise<void> {
-    const isLand = params.aspect === '16:9';
-    const is1080 = params.resolution === '1080';
-    const width = isLand ? (is1080 ? 1920 : 1280) : is1080 ? 1080 : 720;
-    const height = isLand ? (is1080 ? 1080 : 720) : is1080 ? 1920 : 1280;
-    const fadeSec =
-      typeof params.fadeSec === 'number'
-        ? params.fadeSec
-        : computeCompilationFadeSec(params.inputs);
-
-    const args: string[] = ['-y'];
-    for (const inp of params.inputs) {
-      args.push('-i', inp.path);
-    }
-
-    const filterParts: string[] = [];
-    const concatRefs: string[] = [];
-    params.inputs.forEach((inp, i) => {
-      const needsAmbientBlur =
-        isLand && inp.width && inp.height && inp.width > 0 && inp.height > 0 && inp.width / inp.height < 1.25;
-      if (needsAmbientBlur) {
-        filterParts.push(
-          `[${i}:v]split=2[bg${i}][fg${i}];` +
-            `[bg${i}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=32,eq=brightness=-0.26:saturation=0.82[bgb${i}];` +
-            `[fg${i}]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs${i}];` +
-            `[bgb${i}][fgs${i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
-        );
-      } else {
-        filterParts.push(
-          `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1020,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
-        );
-      }
-      if (inp.hasAudio) {
-        filterParts.push(
-          `[${i}:a]aresample=44100:async=1,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
-        );
-      } else {
-        const dur = Math.max(1, inp.durationSec || 22);
-        filterParts.push(
-          `anullsrc=channel_layout=stereo:sample_rate=44100:d=${dur.toFixed(3)}[a${i}]`
-        );
-      }
-      concatRefs.push(`[v${i}][a${i}]`);
+    tempDir?: string;
+    setPhase?: (phase: string) => void;
+  }): Promise<{ estimatedTotalSec: number }> {
+    const targetRes = params.resolution === '1080' ? '1080' : '720';
+    const plan = planCompilationStitch(params.inputs, {
+      aspect: params.aspect,
+      resolution: targetRes,
+      fadeSec: params.fadeSec,
+      maxChunkInputs: 5,
     });
 
-    const canXfade = fadeSec > 0 && params.inputs.length >= 2 && params.inputs.every((x) => x.durationSec >= fadeSec * 2.8);
-    if (canXfade) {
-      let curV = '[v0]';
-      let curA = '[a0]';
-      let accDur = Math.max(1, params.inputs[0].durationSec);
-      for (let i = 1; i < params.inputs.length; i++) {
-        const isLast = i === params.inputs.length - 1;
-        const offset = Math.max(0.1, accDur - fadeSec);
-        const outV = isLast ? '[outv_raw]' : `[vx${i}]`;
-        const outA = isLast ? '[outa]' : `[ax${i}]`;
-        filterParts.push(
-          `${curV}[v${i}]xfade=transition=fade:duration=${fadeSec.toFixed(3)}:offset=${offset.toFixed(3)}${outV}`
-        );
-        filterParts.push(
-          `${curA}[a${i}]acrossfade=d=${fadeSec.toFixed(3)}:c1=tri:c2=tri${outA}`
-        );
-        curV = outV;
-        curA = outA;
-        accDur += Math.max(1, params.inputs[i].durationSec) - fadeSec;
+    if (plan.chunks.length === 1) {
+      const chunk = plan.chunks[0];
+      const built = buildChunkFilterComplex(chunk, {
+        width: plan.width,
+        height: plan.height,
+        aspect: params.aspect,
+      });
+      const args: string[] = ['-y'];
+      for (const inp of chunk.inputs) {
+        args.push('-i', inp.path);
       }
-      filterParts.push(`[outv_raw]format=yuv420p[outv]`);
-    } else {
-      filterParts.push(`${concatRefs.join('')}concat=n=${params.inputs.length}:v=1:a=1[outv][outa]`);
+      args.push(
+        '-filter_complex',
+        built.filterComplex,
+        '-map',
+        built.videoMap,
+        '-map',
+        built.audioMap,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '20',
+        '-r',
+        '30',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-ar',
+        '44100',
+        '-ac',
+        '2',
+        '-movflags',
+        '+faststart',
+        params.outMp4Path
+      );
+      try {
+        await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
+      } catch (err: unknown) {
+        throw new Error(formatSubprocessError(err, 'ffmpeg 拼接 16:9 成片失败', 'ffmpeg'));
+      }
+      return { estimatedTotalSec: plan.estimatedTotalSec };
     }
 
-    args.push(
-      '-filter_complex',
-      filterParts.join(';'),
-      '-map',
-      '[outv]',
-      '-map',
-      '[outa]',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '20',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-movflags',
-      '+faststart',
-      params.outMp4Path
-    );
+    const workDirBase = params.tempDir || path.dirname(params.outMp4Path);
+    const workDir = path.join(workDirBase, `stitch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+    fs.mkdirSync(workDir, { recursive: true });
+    const tsPaths: string[] = [];
 
-    await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
+    try {
+      for (let idx = 0; idx < plan.chunks.length; idx++) {
+        const chunk = plan.chunks[idx];
+        params.setPhase?.(
+          `正在用 ffmpeg 拼接第 ${idx + 1}/${plan.chunks.length} 组片段（${chunk.inputs.length} 段 · ${plan.width}×${plan.height}）…`
+        );
+        const built = buildChunkFilterComplex(chunk, {
+          width: plan.width,
+          height: plan.height,
+          aspect: params.aspect,
+        });
+        const tsPath = path.join(workDir, `chunk-${idx}.ts`);
+        const args: string[] = ['-y'];
+        for (const inp of chunk.inputs) {
+          args.push('-i', inp.path);
+        }
+        args.push(
+          '-filter_complex',
+          built.filterComplex,
+          '-map',
+          built.videoMap,
+          '-map',
+          built.audioMap,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '20',
+          '-r',
+          '30',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          '-f',
+          'mpegts',
+          tsPath
+        );
+        try {
+          await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
+        } catch (err: unknown) {
+          throw new Error(
+            formatSubprocessError(err, `第 ${idx + 1}/${plan.chunks.length} 组片段拼接失败`, 'ffmpeg')
+          );
+        }
+        tsPaths.push(tsPath);
+      }
+
+      params.setPhase?.(`正在无损合并 ${tsPaths.length} 组分段并生成 16:9 完整 MP4…`);
+      const listPath = path.join(workDir, 'concat-list.txt');
+      fs.writeFileSync(
+        listPath,
+        tsPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'),
+        'utf8'
+      );
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-f',
+            'concat',
+            '-safe',
+            '0',
+            '-i',
+            listPath,
+            '-c',
+            'copy',
+            '-bsf:a',
+            'aac_adtstoasc',
+            '-movflags',
+            '+faststart',
+            params.outMp4Path,
+          ],
+          { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }
+        );
+      } catch (err: unknown) {
+        throw new Error(formatSubprocessError(err, '合并分段 MP4 失败', 'ffmpeg'));
+      }
+      return { estimatedTotalSec: plan.estimatedTotalSec };
+    } finally {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // best-effort temp dir cleanup
+      }
+    }
   }
 
   app.post(
@@ -2040,7 +2130,7 @@ async function startServer() {
       const runBuildFromChapters = async (setPhase: (phase: string) => void) => {
         const curDb = loadDb();
         const curDirs = resolveMediaDirectories(curDb.storage_config);
-        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width: number; height: number }> = [];
+        const inputs: StitchInputMeta[] = [];
         const rawMeta: Array<{ ch: (typeof rawChapters)[number]; safeName: string; dur: number }> = [];
 
         setPhase(`正在校验 ${rawChapters.length} 个 16:9 片段切片…`);
@@ -2052,16 +2142,29 @@ async function startServer() {
           }
           const probed = await probeMediaFile(fullPath);
           const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(1.8, Number(ch.duration_sec ?? 24));
-          inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height });
+          inputs.push({
+            path: fullPath,
+            durationSec: dur,
+            hasAudio: probed.hasAudio,
+            width: probed.width,
+            height: probed.height,
+            kind: ch.kind ?? 'chapter',
+          });
           rawMeta.push({ ch, safeName, dur });
         }
 
         const fadeSec = computeCompilationFadeSec(inputs);
+        const stitchPlan = planCompilationStitch(inputs, {
+          aspect: '16:9',
+          resolution: resolution === '1080' ? '1080' : '720',
+          fadeSec,
+          maxChunkInputs: 5,
+        });
         const chapters: CompilationChapter[] = [];
         const seenChapterNums = new Set<number>();
-        let cursorSec = 0;
         rawMeta.forEach(({ ch, safeName, dur }, idx) => {
           const segKind = ch.kind ?? 'chapter';
+          const startSec = stitchPlan.inputStartOffsetsSec[idx] ?? 0;
           if (segKind === 'intro') {
             chapters.push({
               timecode: formatTimecode(0),
@@ -2075,7 +2178,7 @@ async function startServer() {
             if (!seenChapterNums.has(cNum)) {
               seenChapterNums.add(cNum);
               chapters.push({
-                timecode: formatTimecode(cursorSec),
+                timecode: formatTimecode(startSec),
                 title: String(ch.title || `Chapter ${cNum}`).trim().slice(0, 100),
                 spec_id: String(ch.spec_id || `wb-${cNum}`),
                 render_id: safeName,
@@ -2087,7 +2190,7 @@ async function startServer() {
             if (!seenChapterNums.has(cNum)) {
               seenChapterNums.add(cNum);
               chapters.push({
-                timecode: formatTimecode(cursorSec),
+                timecode: formatTimecode(startSec),
                 title: String(ch.title || `Chapter ${chapters.length + 1}`).trim().slice(0, 100),
                 spec_id: String(ch.spec_id || `wb-${chapters.length + 1}`),
                 render_id: safeName,
@@ -2103,18 +2206,22 @@ async function startServer() {
             }
           }
           // segKind === 'outro' folds cleanly into the final chapter so YouTube timestamps remain clean
-          cursorSec += idx < rawMeta.length - 1 ? Math.max(0.5, dur - fadeSec) : dur;
         });
+        const totalDurationSec = stitchPlan.estimatedTotalSec;
 
         const compId = `cmp-${Date.now().toString(36)}`;
         const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
-        setPhase(`正在用 ffmpeg 平滑叠化拼接 ${rawMeta.length} 个片段为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 完整节目（约 ${Math.round(cursorSec)}s）…`);
+        setPhase(
+          `正在用 ffmpeg 分组平滑叠化拼接 ${rawMeta.length} 个片段为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 完整节目（约 ${Math.round(totalDurationSec)}s）…`
+        );
         await stitchNormalizedCompilation({
           inputs,
           outMp4Path,
           aspect: '16:9',
           resolution: resolution === '1080' ? '1080' : '720',
           fadeSec,
+          tempDir: curDirs.cacheDir,
+          setPhase,
         });
 
         for (const inp of inputs) {
@@ -2164,7 +2271,7 @@ async function startServer() {
           title: compTitle,
           aspect: '16:9',
           render_ids: chapters.map((c) => c.spec_id),
-          duration_sec: Math.round(cursorSec),
+          duration_sec: Math.round(totalDurationSec),
           chapters,
           description_text: descriptionText,
           remote_url: remoteUrl,
@@ -2214,7 +2321,7 @@ async function startServer() {
       const result = await runBuildFromChapters(() => {});
       res.json(result);
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '合成 16:9 原生合集失败' });
+      res.status(500).json({ error: formatSubprocessError(err, '合成 16:9 原生合集失败', 'ffmpeg') });
     }
   });
 
@@ -2238,7 +2345,7 @@ async function startServer() {
         const curDb = loadDb();
         const curDirs = resolveMediaDirectories(curDb.storage_config);
         const compId = `cmp-${Date.now().toString(36)}`;
-        const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width: number; height: number }> = [];
+        const inputs: StitchInputMeta[] = [];
         const rawMeta: Array<{ specRec: (typeof curDb.specs)[number]; rnd: (typeof selectedRenders)[number]; dur: number }> = [];
 
         setPhase(`正在准备 ${selectedRenders.length} 条已渲染片段…`);
@@ -2262,23 +2369,29 @@ async function startServer() {
           }
           const probed = await probeMediaFile(mp4File);
           const dur = probed.durationSec > 0 ? probed.durationSec : specRec.spec.format.duration_sec;
-          inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height });
+          inputs.push({ path: mp4File, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height, kind: 'chapter' });
           rawMeta.push({ specRec, rnd, dur });
         }
 
         const fadeSec = computeCompilationFadeSec(inputs);
+        const stitchPlan = planCompilationStitch(inputs, {
+          aspect: targetAspect,
+          resolution: targetRes,
+          fadeSec,
+          maxChunkInputs: 5,
+        });
         const chapters: CompilationChapter[] = [];
-        let cursorSec = 0;
         rawMeta.forEach(({ specRec, rnd, dur }, idx) => {
+          const startSec = stitchPlan.inputStartOffsetsSec[idx] ?? 0;
           chapters.push({
-            timecode: formatTimecode(cursorSec),
+            timecode: formatTimecode(startSec),
             title: specRec.spec.publish.title,
             spec_id: specRec.id,
             render_id: rnd.id,
             duration_sec: Math.round(dur),
           });
-          cursorSec += idx < rawMeta.length - 1 ? Math.max(1, dur - fadeSec) : dur;
         });
+        const totalDurationSec = stitchPlan.estimatedTotalSec;
 
         const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
         setPhase(`正在用 ffmpeg 叠化拼接 ${chapters.length} 条片段为 ${targetAspect} 合集…`);
@@ -2288,6 +2401,8 @@ async function startServer() {
           aspect: targetAspect,
           resolution: targetRes,
           fadeSec,
+          tempDir: curDirs.cacheDir,
+          setPhase,
         });
 
         let remoteUrl: string | null = null;
@@ -2327,7 +2442,7 @@ async function startServer() {
           title: compTitle,
           aspect: targetAspect,
           render_ids: selectedRenders.map((r) => r.id),
-          duration_sec: Math.round(cursorSec),
+          duration_sec: Math.round(totalDurationSec),
           chapters,
           description_text: descriptionText,
           remote_url: remoteUrl,
@@ -2376,7 +2491,7 @@ async function startServer() {
       const result = await runStitchExisting(() => {});
       res.json(result);
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '生成合集视频失败' });
+      res.status(500).json({ error: formatSubprocessError(err, '生成合集视频失败', 'ffmpeg') });
     }
   });
 

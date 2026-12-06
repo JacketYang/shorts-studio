@@ -1,5 +1,6 @@
 import type { StudioDatabase } from './store.ts';
 import type { VideoRecord } from '../domain/types.ts';
+import { formatSubprocessError } from './ffmpeg-stitch.ts';
 
 export type UploadTaskStatus = 'running' | 'completed' | 'failed';
 export type UploadTaskKind = 'video_publish' | 'compilation_publish' | 'compilation_build';
@@ -127,7 +128,14 @@ export class UploadTaskRunner {
           record.phase = kind === 'compilation_build' ? '合成失败' : '上传失败';
           record.finished_at = new Date(doneMs).toISOString();
           record.finished_ms = doneMs;
-          record.error = err instanceof Error ? err.message : '后台任务执行失败';
+          const rawMsg = err instanceof Error ? err.message : '后台任务执行失败';
+          const looksLikeSubprocessDump =
+            /Command failed:|ffmpeg version|-filter_complex|configuration:\s+--/i.test(rawMsg);
+          record.error = looksLikeSubprocessDump
+            ? formatSubprocessError(err, kind === 'compilation_build' ? '16:9 拼接失败' : '后台任务执行失败')
+            : rawMsg.length > 420
+              ? `${rawMsg.slice(0, 417)}…`
+              : rawMsg;
         }
       )
       .finally(() => {

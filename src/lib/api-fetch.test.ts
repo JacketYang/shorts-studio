@@ -6,6 +6,7 @@ import {
   postCompilationWithPolling,
   postUploadWithPolling,
   readJsonResponse,
+  sanitizeUiErrorMessage,
 } from './api-fetch.ts';
 
 test('readJsonResponse handles non-JSON sandbox timeout plain text cleanly', async () => {
@@ -226,4 +227,17 @@ test('postCompilationWithPolling polls /api/compilations/tasks and postBinaryWit
   }
 });
 
+test('sanitizeUiErrorMessage strips giant ffmpeg CLI dumps and clamps long errors', () => {
+  const dump =
+    'Command failed: ffmpeg -y -i a.mp4 -filter_complex "' +
+    '[0:v]scale=1920:1080[v0];'.repeat(40) +
+    '" out.mp4\nffmpeg version 4.4.2\nconfiguration: --enable-gpl\nInvalid data found when processing input';
+  const clean = sanitizeUiErrorMessage(dump, '拼接失败');
+  assert.ok(clean.length <= 360);
+  assert.ok(!clean.includes('-filter_complex'));
+  assert.ok(!clean.includes('configuration:'));
+  assert.match(clean, /Invalid data found/);
 
+  const longNormal = 'X'.repeat(500);
+  assert.equal(sanitizeUiErrorMessage(longNormal).length, 360);
+});
