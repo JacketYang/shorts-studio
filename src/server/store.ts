@@ -2335,6 +2335,7 @@ export function updateSpecCreative(
   spec: SpecRecord;
   render: RenderRecord | null;
   metadataAudit: ReturnType<typeof auditPublishMetadata>;
+  invalidatedRenderIds: string[];
 } {
   const specRec = db.specs.find((s) => s.id === specId);
   if (!specRec) throw new Error('Spec not found');
@@ -2373,6 +2374,7 @@ export function updateSpecCreative(
   const fallbackWbMeta = !wbRender ? extractWorkbenchMetaFromSpec(specRec.spec) : null;
 
   let activeRender: RenderRecord | null = wbRender ?? db.renders.find((r) => r.spec_id === specId) ?? null;
+  const invalidatedRenderIds: string[] = [];
 
   if (wbRender?.workbench_meta || fallbackWbMeta) {
     const baseMeta = wbRender?.workbench_meta ?? fallbackWbMeta!;
@@ -2513,6 +2515,10 @@ export function updateSpecCreative(
         wbRender.media_ext = null;
         wbRender.media_bytes = null;
         wbRender.media_uploaded_at = null;
+        wbRender.remote_url = null;
+        wbRender.auto_qa = undefined;
+        wbRender.visual_qa = undefined;
+        invalidatedRenderIds.push(wbRender.id);
       }
       activeRender = wbRender;
     }
@@ -2595,7 +2601,14 @@ export function updateSpecCreative(
 
     specRec.spec_hash = computeSpecHash(specRec.spec);
     specRec.updated_at = now;
+    const prevRenderId = activeRender?.id ?? null;
     activeRender = executeRenderForSpec(db, specId, 'local-creative-tuner');
+    if (prevRenderId && prevRenderId !== activeRender?.id) {
+      invalidatedRenderIds.push(prevRenderId);
+    }
+    if (activeRender?.id) {
+      invalidatedRenderIds.push(activeRender.id);
+    }
   }
 
   const reopenedFrom =
@@ -2609,6 +2622,9 @@ export function updateSpecCreative(
     if (v.spec_id === specRec.id && v.state !== 'published') {
       v.title = specRec.spec.publish.title;
       v.description = specRec.spec.publish.description;
+      if (activeRender?.id) {
+        v.render_id = activeRender.id;
+      }
     }
   }
 
@@ -2637,7 +2653,7 @@ export function updateSpecCreative(
     at: now,
   });
 
-  return { spec: specRec, render: activeRender, metadataAudit };
+  return { spec: specRec, render: activeRender, metadataAudit, invalidatedRenderIds };
 }
 
 export function reopenRejectedSpec(

@@ -602,7 +602,7 @@ export const buildPolyrhythm: Builder = (c, p) => {
   const ratios: number[] = Array.isArray(p.ratios) && p.ratios.length >= 3
     ? p.ratios
     : [3, 4, 5, 6, 7, 8];
-  const T = clamp(Number(p.T ?? 22), 16, 26);
+  const T = clamp(Number(p.dur ?? p.T ?? 22), 10, 45);
   const dur = T + 1.4;
   const N = ratios.length;
   const voice: AudioEvent['voice'] = p.voice ?? 'marimba';

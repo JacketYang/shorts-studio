@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,31 +12,48 @@ import {
   MonitorPlay,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
+  Shuffle,
   SlidersHorizontal,
   Trash2,
   UploadCloud,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from 'lucide-react';
 import type { VideoSpec, WorkbenchRecipeMeta } from '../domain/types';
 import type { StudioState } from '../types/ui';
-import { workbenchMetaToWorkbenchSpec } from '../workbench/bridge';
+import { workbenchMetaToWorkbenchSpec, WORKBENCH_ENGINE_LABELS } from '../workbench/bridge';
 import { buildCatalog } from '../workbench/catalog/catalog';
+import {
+  EPISODE_DEFAULT_THEME_IDX,
+  buildEpisodePlan,
+  formatEpisodeTimecode,
+  toEpisodeChapterItems,
+  type EpisodeChapterItem,
+  type EpisodeContinuityMode,
+} from '../workbench/compilation-plan';
 import {
   COMPILATION_THEME_PRESETS,
   computeEngineBoostsFromRemote,
   pickCompilationRecipeBatch,
   type CompilationThemeId,
 } from '../workbench/diversity';
-import { clampTempoScale } from '../workbench/engine/presets';
+import {
+  buildChapterBumperScene,
+  buildEpisodeIntroScene,
+  buildEpisodeOutroScene,
+} from '../workbench/engine/episode-cards';
+import { clampTempoScale, VOICE_OPTIONS } from '../workbench/engine/presets';
 import { drawStill, startPreview } from '../workbench/engine/preview';
 import { renderVideo } from '../workbench/engine/render';
-import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT } from '../workbench/engine/types';
+import { LANDSCAPE_LAYOUT, PORTRAIT_LAYOUT, type Voice } from '../workbench/engine/types';
+import { THEMES } from '../workbench/engine/util';
 import { buildScene, themeOf } from '../workbench/scenes';
 import {
   postBinaryWithRetry,
@@ -149,10 +168,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
   );
   const [nativeTitleCustom, setNativeTitleCustom] = useState(false);
   const [nativeExcludeOffset, setNativeExcludeOffset] = useState(0);
-  const [previewChIdx, setPreviewChIdx] = useState(0);
+  const [episodeContinuity, setEpisodeContinuity] = useState<EpisodeContinuityMode>('unified_dark');
+  const [episodeThemeIdx, setEpisodeThemeIdx] = useState<number>(EPISODE_DEFAULT_THEME_IDX['pendulum-hypnosis']);
+  const [includeIntro, setIncludeIntro] = useState(true);
+  const [includeBumpers, setIncludeBumpers] = useState(true);
+  const [includeOutro, setIncludeOutro] = useState(true);
+  const [episodeChapters, setEpisodeChapters] = useState<EpisodeChapterItem[]>([]);
+  const [previewSegId, setPreviewSegId] = useState<string>('intro');
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSound, setPreviewSound] = useState(true);
-  const [previewTime, setPreviewTime] = useState(7.5);
+  const [previewTime, setPreviewTime] = useState(1.8);
   const nativePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [nativeRendering, setNativeRendering] = useState(false);
   const [nativeProgress, setNativeProgress] = useState<{
@@ -164,8 +189,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
   } | null>(null);
   const [nativeChapterStates, setNativeChapterStates] = useState<
     Array<{
+      id: string;
       title: string;
-      engine: string;
+      kind: 'intro' | 'bumper' | 'chapter' | 'outro';
       status: 'pending' | 'rendering' | 'uploading' | 'done' | 'error';
       pct: number;
     }>
@@ -400,48 +426,152 @@ export const StudioView: React.FC<StudioViewProps> = ({
     [nativeCompTheme]
   );
 
-  const activePreviewIdx = Math.min(previewChIdx, Math.max(0, nativeCompBatch.picks.length - 1));
-  const activePreviewChapter = nativeCompBatch.picks[activePreviewIdx] ?? null;
+  // Sync editable chapter sequence when theme preset / count / shuffle offset changes
+  useEffect(() => {
+    setEpisodeChapters(toEpisodeChapterItems(nativeCompBatch.picks));
+    setPreviewSegId('intro');
+  }, [nativeCompBatch]);
+
+  const episodePlan = useMemo(
+    () =>
+      buildEpisodePlan(episodeChapters, {
+        episodeTitle: nativeCompTitle || activeThemePreset.defaultTitle,
+        episodeSubtitle: activeThemePreset.summaryZh,
+        continuityMode: episodeContinuity,
+        unifiedThemeIdx: episodeThemeIdx,
+        includeIntro,
+        includeBumpers,
+        includeOutro,
+      }),
+    [
+      episodeChapters,
+      nativeCompTitle,
+      activeThemePreset.defaultTitle,
+      activeThemePreset.summaryZh,
+      episodeContinuity,
+      episodeThemeIdx,
+      includeIntro,
+      includeBumpers,
+      includeOutro,
+    ]
+  );
+
+  const activePreviewSegIdx = useMemo(() => {
+    const idx = episodePlan.segments.findIndex((s) => s.id === previewSegId);
+    if (idx >= 0) return idx;
+    const firstChap = episodePlan.segments.findIndex((s) => s.kind === 'chapter');
+    return firstChap >= 0 ? firstChap : 0;
+  }, [episodePlan.segments, previewSegId]);
+
+  const activePreviewSeg = episodePlan.segments[activePreviewSegIdx] ?? null;
 
   useEffect(() => {
     setPreviewPlaying(false);
-  }, [activePreviewIdx, nativeExcludeOffset, nativeCompCount]);
+    if (activePreviewSeg) {
+      setPreviewTime(Math.min(Math.max(0.4, activePreviewSeg.durationSec * 0.35), activePreviewSeg.durationSec - 0.2));
+    }
+  }, [activePreviewSeg?.id]);
 
   const activePreviewBuilt = useMemo(() => {
-    if (!activePreviewChapter) return null;
+    if (!activePreviewSeg) return null;
     try {
-      const scene = buildScene(activePreviewChapter.spec, LANDSCAPE_LAYOUT);
-      const theme = themeOf(activePreviewChapter.spec);
-      return { scene, theme, ch: activePreviewChapter };
+      const th = THEMES[activePreviewSeg.themeIdx % THEMES.length];
+      const totalDurationLabel = formatEpisodeTimecode(episodePlan.estimatedTotalSec);
+      if (activePreviewSeg.kind === 'intro') {
+        const scene = buildEpisodeIntroScene({
+          title: nativeCompTitle || activeThemePreset.defaultTitle,
+          subtitle: activeThemePreset.summaryZh,
+          theme: th,
+          totalDurationLabel,
+          chapters: episodeChapters.map((c, idx) => ({
+            index: idx + 1,
+            title: c.spec.title,
+            engineLabel: WORKBENCH_ENGINE_LABELS[c.spec.engine] ?? c.spec.engine,
+            durationSec: c.durationSec,
+          })),
+        });
+        return {
+          scene,
+          theme: th,
+          hook: '',
+          badge: undefined,
+          label: `片头序幕 · ${activePreviewSeg.durationSec.toFixed(1)}s`,
+          meta: `${th.labelZh} · 目录导览`,
+        };
+      }
+      if (activePreviewSeg.kind === 'bumper') {
+        const chItem = activePreviewSeg.chapterItem;
+        const scene = buildChapterBumperScene({
+          chapterIndex: activePreviewSeg.chapterIndex,
+          totalChapters: activePreviewSeg.totalChapters,
+          title: chItem.spec.title,
+          hook: chItem.spec.hook,
+          engineLabel: WORKBENCH_ENGINE_LABELS[chItem.spec.engine] ?? chItem.spec.engine,
+          theme: th,
+        });
+        return {
+          scene,
+          theme: th,
+          hook: '',
+          badge: undefined,
+          label: `第 ${activePreviewSeg.chapterIndex} 章转场导视`,
+          meta: `${th.labelZh} · ${chItem.spec.engine}`,
+        };
+      }
+      if (activePreviewSeg.kind === 'outro') {
+        const scene = buildEpisodeOutroScene({
+          title: nativeCompTitle || activeThemePreset.defaultTitle,
+          chaptersCount: episodeChapters.length,
+          totalDurationLabel,
+          theme: th,
+        });
+        return {
+          scene,
+          theme: th,
+          hook: '',
+          badge: undefined,
+          label: `片尾 YouTube 导流安全区卡`,
+          meta: `${th.labelZh} · 结束卡`,
+        };
+      }
+      const chItem = activePreviewSeg.chapterItem;
+      const scene = buildScene(chItem.spec, LANDSCAPE_LAYOUT);
+      const badge = {
+        index: activePreviewSeg.chapterIndex,
+        total: activePreviewSeg.totalChapters,
+      };
+      return {
+        scene,
+        theme: th,
+        hook: chItem.spec.hook,
+        badge,
+        label: `第 ${activePreviewSeg.chapterIndex} 章 · ${chItem.spec.title}`,
+        meta: `${chItem.spec.engine} · ${th.labelZh}`,
+      };
     } catch {
       return null;
     }
-  }, [activePreviewChapter]);
+  }, [
+    activePreviewSeg,
+    episodePlan.estimatedTotalSec,
+    nativeCompTitle,
+    activeThemePreset.defaultTitle,
+    activeThemePreset.summaryZh,
+    episodeChapters,
+  ]);
 
   useEffect(() => {
     if (studioTab !== 'compilations') return;
     const canvas = nativePreviewCanvasRef.current;
     if (!canvas || !activePreviewBuilt) return;
-    const { scene, theme, ch } = activePreviewBuilt;
-    const badge = {
-      index: activePreviewIdx + 1,
-      total: nativeCompBatch.picks.length,
-    };
+    const { scene, theme, hook, badge } = activePreviewBuilt;
     if (previewPlaying) {
-      const handle = startPreview(canvas, scene, theme, ch.spec.hook, previewSound, LANDSCAPE_LAYOUT, badge);
+      const handle = startPreview(canvas, scene, theme, hook, previewSound, LANDSCAPE_LAYOUT, badge);
       return () => handle.stop();
     }
-    const t = Math.min(previewTime, Math.max(0.1, scene.duration - 0.2));
-    drawStill(canvas, scene, theme, ch.spec.hook, t, LANDSCAPE_LAYOUT, badge);
-  }, [
-    studioTab,
-    activePreviewBuilt,
-    activePreviewIdx,
-    nativeCompBatch.picks.length,
-    previewPlaying,
-    previewSound,
-    previewTime,
-  ]);
+    const t = Math.min(previewTime, Math.max(0.1, scene.duration - 0.15));
+    drawStill(canvas, scene, theme, hook, t, LANDSCAPE_LAYOUT, badge);
+  }, [studioTab, activePreviewBuilt, previewPlaying, previewSound, previewTime]);
 
   useEffect(() => {
     if (!initialIntent) return;
@@ -980,17 +1110,71 @@ export const StudioView: React.FC<StudioViewProps> = ({
     }
   };
 
+  const moveEpisodeChapter = (idx: number, dir: -1 | 1) => {
+    setEpisodeChapters((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
+  const removeEpisodeChapter = (idx: number) => {
+    setEpisodeChapters((prev) => (prev.length <= 2 ? prev : prev.filter((_, i) => i !== idx)));
+  };
+
+  const rerollEpisodeChapterSeed = (idx: number) => {
+    setEpisodeChapters((prev) =>
+      prev.map((ch, i) =>
+        i === idx
+          ? {
+              ...ch,
+              spec: {
+                ...ch.spec,
+                seed: Math.floor(1000 + Math.random() * 899999),
+              },
+            }
+          : ch
+      )
+    );
+  };
+
+  const setEpisodeChapterVoice = (idx: number, voice: Voice) => {
+    setEpisodeChapters((prev) =>
+      prev.map((ch, i) => (i === idx ? { ...ch, voiceOverride: voice } : ch))
+    );
+  };
+
+  const addCandidateChapterToEpisode = (recipeId: string) => {
+    const rec = catalogRecipes.find((r) => r.id === recipeId);
+    if (!rec) return;
+    const spec = rec.spec(Math.floor(Math.random() * 6));
+    const dur = Math.round(buildScene(spec).duration);
+    setEpisodeChapters((prev) => [
+      ...prev,
+      {
+        key: `${rec.id}:${Date.now().toString(36)}:${spec.seed}`,
+        recipeId: rec.id,
+        spec,
+        durationSec: dur,
+      },
+    ]);
+  };
+
   const handleBuildNative16x9Compilation = async () => {
-    const picks = nativeCompBatch.picks;
-    if (picks.length < 2) return;
+    const segments = episodePlan.segments;
+    if (episodeChapters.length < 2 || segments.length < 2) return;
     nativeCancelRef.current = { cancelled: false };
     setNativeRendering(true);
     setCompMsg(null);
     setLastBuiltCompilationId(null);
     setNativeChapterStates(
-      picks.map((ch) => ({
-        title: ch.spec.title,
-        engine: ch.spec.engine,
+      segments.map((seg) => ({
+        id: seg.id,
+        title: seg.label,
+        kind: seg.kind,
         status: 'pending',
         pct: 0,
       }))
@@ -998,80 +1182,145 @@ export const StudioView: React.FC<StudioViewProps> = ({
     const width = nativeCompRes === '1080' ? 1920 : 1280;
     const height = nativeCompRes === '1080' ? 1080 : 720;
     const bitrate = nativeCompRes === '1080' ? 7e6 : 3.5e6;
-    const uploadedChapters: Array<{ fileName: string; title: string; spec_id: string; duration_sec: number }> = [];
+    const uploadedSegments: Array<{
+      fileName: string;
+      title: string;
+      spec_id: string;
+      duration_sec: number;
+      kind: 'intro' | 'bumper' | 'chapter' | 'outro';
+      chapter_index?: number;
+    }> = [];
     let currentIdx = 0;
+    const totalDurationLabel = formatEpisodeTimecode(episodePlan.estimatedTotalSec);
 
     try {
-      for (let i = 0; i < picks.length; i++) {
+      for (let i = 0; i < segments.length; i++) {
         currentIdx = i;
         if (nativeCancelRef.current.cancelled) break;
-        const ch = picks[i];
-        const scene = buildScene(ch.spec, LANDSCAPE_LAYOUT);
-        const theme = themeOf(ch.spec);
+        const seg = segments[i];
+        const th = THEMES[seg.themeIdx % THEMES.length];
+
+        let scene;
+        let hook = '';
+        let chapterBadge: { index: number; total: number } | undefined;
+        let segTitle = seg.label;
+        let specId = seg.id;
+
+        if (seg.kind === 'intro') {
+          scene = buildEpisodeIntroScene({
+            title: nativeCompTitle || activeThemePreset.defaultTitle,
+            subtitle: activeThemePreset.summaryZh,
+            theme: th,
+            totalDurationLabel,
+            chapters: episodeChapters.map((c, idx) => ({
+              index: idx + 1,
+              title: c.spec.title,
+              engineLabel: WORKBENCH_ENGINE_LABELS[c.spec.engine] ?? c.spec.engine,
+              durationSec: c.durationSec,
+            })),
+          });
+          segTitle = 'Episode Opening & Roadmap';
+          specId = 'episode-intro';
+        } else if (seg.kind === 'bumper') {
+          const chItem = seg.chapterItem;
+          scene = buildChapterBumperScene({
+            chapterIndex: seg.chapterIndex,
+            totalChapters: seg.totalChapters,
+            title: chItem.spec.title,
+            hook: chItem.spec.hook,
+            engineLabel: WORKBENCH_ENGINE_LABELS[chItem.spec.engine] ?? chItem.spec.engine,
+            theme: th,
+          });
+          segTitle = chItem.spec.title;
+          specId = chItem.recipeId;
+        } else if (seg.kind === 'outro') {
+          scene = buildEpisodeOutroScene({
+            title: nativeCompTitle || activeThemePreset.defaultTitle,
+            chaptersCount: episodeChapters.length,
+            totalDurationLabel,
+            theme: th,
+          });
+          segTitle = 'Outro & Next Episode';
+          specId = 'episode-outro';
+        } else {
+          const chItem = seg.chapterItem;
+          scene = buildScene(chItem.spec, LANDSCAPE_LAYOUT);
+          hook = chItem.spec.hook;
+          chapterBadge = { index: seg.chapterIndex, total: seg.totalChapters };
+          segTitle = chItem.spec.title;
+          specId = chItem.recipeId;
+        }
+
         setNativeChapterStates((prev) =>
           prev.map((row, idx) => (idx === i ? { ...row, status: 'rendering', pct: 0 } : row))
         );
         setNativeProgress({
           idx: i + 1,
-          total: picks.length,
-          title: ch.spec.title,
-          stage: `正在浏览器编码 16:9 章节 ${i + 1}/${picks.length}`,
+          total: segments.length,
+          title: seg.label,
+          stage: `正在编码 16:9 片段 ${i + 1}/${segments.length}`,
           p: 0,
         });
-        const out = await renderVideo(scene, theme, ch.spec.hook, {
+
+        const out = await renderVideo(scene, th, hook, {
           width,
           height,
           fps: 30,
           bitrate,
-          chapter: { index: i + 1, total: picks.length },
+          chapter: chapterBadge,
           token: nativeCancelRef.current,
           onProgress: (p, stage) => {
-            setNativeProgress({ idx: i + 1, total: picks.length, title: ch.spec.title, stage, p });
+            setNativeProgress({ idx: i + 1, total: segments.length, title: seg.label, stage, p });
             setNativeChapterStates((prev) =>
               prev.map((row, idx) => (idx === i ? { ...row, status: 'rendering', pct: Math.round(p * 100) } : row))
             );
           },
         });
+
         setNativeChapterStates((prev) =>
           prev.map((row, idx) => (idx === i ? { ...row, status: 'uploading', pct: 99 } : row))
         );
         setNativeProgress({
           idx: i + 1,
-          total: picks.length,
-          title: ch.spec.title,
-          stage: `正在上传章节切片 (${(out.blob.size / 1048576).toFixed(1)} MB)…`,
+          total: segments.length,
+          title: seg.label,
+          stage: `正在上传切片 (${(out.blob.size / 1048576).toFixed(1)} MB)…`,
           p: 0.99,
         });
+
         const upParsed = await postBinaryWithRetry<{ fileName: string; durationSec?: number }>(
           `/api/compilations/chapters?ext=${out.ext}`,
           out.blob,
           out.ext === 'webm' ? 'video/webm' : 'video/mp4',
-          `上传章节 ${ch.spec.title} 失败`
+          `上传片段 ${seg.label} 失败`
         );
         if (!upParsed.ok || !upParsed.data.fileName) {
-          throw new Error(upParsed.data.error ?? `上传章节 ${ch.spec.title} 失败`);
+          throw new Error(upParsed.data.error ?? `上传片段 ${seg.label} 失败`);
         }
-        uploadedChapters.push({
+
+        uploadedSegments.push({
           fileName: upParsed.data.fileName,
-          title: ch.spec.title,
-          spec_id: ch.recipeId,
-          duration_sec: upParsed.data.durationSec ?? ch.durationSec,
+          title: segTitle,
+          spec_id: specId,
+          duration_sec: upParsed.data.durationSec ?? seg.durationSec,
+          kind: seg.kind,
+          chapter_index: 'chapterIndex' in seg ? seg.chapterIndex : undefined,
         });
         setNativeChapterStates((prev) =>
           prev.map((row, idx) => (idx === i ? { ...row, status: 'done', pct: 100 } : row))
         );
       }
 
-      if (nativeCancelRef.current.cancelled || uploadedChapters.length < 2) {
-        setCompMsg({ ok: false, text: '16:9 原生合集合成已取消（未满 2 章）。' });
+      if (nativeCancelRef.current.cancelled || uploadedSegments.length < 2) {
+        setCompMsg({ ok: false, text: '16:9 原生横版节目合成已取消。' });
         return;
       }
 
       setNativeProgress({
-        idx: picks.length,
-        total: picks.length,
+        idx: segments.length,
+        total: segments.length,
         title: nativeCompTitle,
-        stage: '已提交后台 ffmpeg 异步拼接队列（可放心等待，不会因超时中断）…',
+        stage: '已提交后台 ffmpeg 异步拼接队列（含序幕/转场/尾声平滑叠化）…',
         p: 0.99,
       });
 
@@ -1083,7 +1332,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
           channelId: state.channel.id,
           title: nativeCompTitle,
           resolution: nativeCompRes,
-          chapters: uploadedChapters,
+          chapters: uploadedSegments,
         },
         {
           channelId: state.channel.id,
@@ -1091,8 +1340,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
           onProgress: (prog) => {
             const sec = Math.floor(prog.elapsed_ms / 1000);
             setNativeProgress({
-              idx: picks.length,
-              total: picks.length,
+              idx: segments.length,
+              total: segments.length,
               title: nativeCompTitle,
               stage: `${prog.phase}（已等待 ${sec}s）`,
               p: 0.99,
@@ -1108,11 +1357,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
       setLastBuiltCompilationId(builtComp.id);
       setCompMsg({
         ok: true,
-        text: `16:9 原生横版合集「${builtComp.title}」(${builtComp.chapters.length} 章 · ${builtComp.duration_sec}s) 已合成完毕！可直接在线试播、下载 MP4 或上传至 YouTube。`,
+        text: `16:9 完整节目「${builtComp.title}」(${episodeChapters.length} 章 · ${builtComp.duration_sec}s) 已合成完毕！含片头目录、章节转场与片尾导流卡，可试播或传 YouTube。`,
       });
       await onRefresh();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '原生 16:9 合集合成失败';
+      const msg = err instanceof Error ? err.message : '原生 16:9 节目合成失败';
       if (msg !== 'cancelled') {
         setNativeChapterStates((prev) =>
           prev.map((row, idx) => (idx === currentIdx && row.status !== 'done' ? { ...row, status: 'error' } : row))
@@ -1548,7 +1797,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     {tunerOpen ? '收起音画调校' : '调速/换曲/换音色'}
                   </button>
                   <a
-                    href={`/api/renders/${selectedRender.id}/mp4`}
+                    href={`/api/renders/${selectedRender.id}/mp4?v=${encodeURIComponent(
+                      selectedRender.media_uploaded_at ?? selectedSpec.updated_at ?? ''
+                    )}`}
                     className={`inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 ${
                       selectedRender.workbench_meta && !selectedRender.media_ready ? 'opacity-60' : ''
                     }`}
@@ -1788,30 +2039,30 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         )}
 
-        {/* Mode A: Native 16:9 Workbench Compilation Builder */}
+        {/* Mode A: Native 16:9 Widescreen Episode Production Studio */}
         <div
           data-testid="native-16x9-compilation-builder"
-          className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3.5"
+          className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
-                模式 A · 推荐
+                模式 A · 完整节目制作
               </span>
               <span className="text-xs font-semibold text-slate-900">
-                原生 16:9 横屏双栏/全景工坊合成（全 26 引擎原生重构 + 0.6s 平滑叠化转场）
+                16:9 长片整期编排（统一视觉基调 + 片头目录卡 + 章节导视转场 + 片尾 YouTube 导流卡）
               </span>
             </div>
             <span className="font-mono text-xs text-slate-600 tabular-nums">
-              {nativeCompBatch.picks.length} 章 · 预计 {(nativeCompBatch.estimatedTotalSec / 60).toFixed(1)} 分钟 ({nativeCompBatch.estimatedTotalSec}s)
+              {episodeChapters.length} 章 ({episodePlan.segments.length} 片段) · 预计 {formatEpisodeTimecode(episodePlan.estimatedTotalSec)} ({episodePlan.estimatedTotalSec}s)
             </span>
           </div>
 
-          <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
+          <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800">合集主题企划（避免无关片段生硬拼接）</span>
+              <span className="text-xs font-semibold text-slate-800">1. 选择节目主题与叙事连贯模式</span>
               <span className="text-[11px] text-slate-500">
-                原生 16:9 重排版 + 0.6s 音画平滑叠化转场 + 时间戳章节
+                告别短片硬拼 · 从开场目录到片尾订阅一体成片
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -1824,7 +2075,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     disabled={nativeRendering || batchRendering}
                     onClick={() => {
                       setNativeCompTheme(preset.id);
-                      setPreviewChIdx(0);
+                      setEpisodeThemeIdx(EPISODE_DEFAULT_THEME_IDX[preset.id] ?? 4);
                       if (!nativeTitleCustom) {
                         setNativeCompTitle(preset.defaultTitle);
                       }
@@ -1841,6 +2092,95 @@ export const StudioView: React.FC<StudioViewProps> = ({
               })}
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">{activeThemePreset.summaryZh}</p>
+
+            {/* Packaging Continuity & Structure Controls */}
+            <div className="grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-2.5 sm:grid-cols-12">
+              <div className="sm:col-span-5 space-y-1">
+                <span className="block text-[11px] font-medium text-slate-700">画面视觉连贯性（消除黑白跳切感）</span>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { id: 'unified_dark', label: '统一影院暗色 (推荐)' },
+                    { id: 'unified_light', label: '统一纸感浅色' },
+                    { id: 'recipe_mix', label: '保留各题原配色' },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      disabled={nativeRendering}
+                      onClick={() => setEpisodeContinuity(mode.id as EpisodeContinuityMode)}
+                      className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        episodeContinuity === mode.id
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {episodeContinuity !== 'recipe_mix' && (
+                <div className="sm:col-span-3 space-y-1">
+                  <label htmlFor="episode-theme-select" className="block text-[11px] font-medium text-slate-700">
+                    整期主色调画风
+                  </label>
+                  <select
+                    id="episode-theme-select"
+                    value={episodePlan.episodeThemeIdx}
+                    disabled={nativeRendering}
+                    onChange={(e) => {
+                      const nextIdx = Number(e.target.value);
+                      setEpisodeThemeIdx(nextIdx);
+                      setEpisodeContinuity(THEMES[nextIdx]?.isLight ? 'unified_light' : 'unified_dark');
+                    }}
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900"
+                  >
+                    {THEMES.map((th, idx) => (
+                      <option key={th.name} value={idx}>
+                        {th.labelZh} ({th.isLight ? '浅色' : '深色'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className={`${episodeContinuity !== 'recipe_mix' ? 'sm:col-span-4' : 'sm:col-span-7'} space-y-1`}>
+                <span className="block text-[11px] font-medium text-slate-700">长片包装结构</span>
+                <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] text-slate-700">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={includeIntro}
+                      disabled={nativeRendering}
+                      onChange={(e) => setIncludeIntro(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-slate-900"
+                    />
+                    <span>片头序幕目录 (3.6s)</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={includeBumpers}
+                      disabled={nativeRendering}
+                      onChange={(e) => setIncludeBumpers(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-slate-900"
+                    />
+                    <span>章节导视转场 (2.3s)</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={includeOutro}
+                      disabled={nativeRendering}
+                      onChange={(e) => setIncludeOutro(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-slate-900"
+                    />
+                    <span>片尾 YT 导流卡 (4s)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
@@ -1857,16 +2197,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
               />
             </label>
             <label className="sm:col-span-3 block text-xs">
-              <span className="font-medium text-slate-700">章节数量与目标时长</span>
+              <span className="font-medium text-slate-700">初始章节数量</span>
               <select
                 aria-label="合集章节数量"
                 value={nativeCompCount}
                 onChange={(e) => setNativeCompCount(Number(e.target.value) as 6 | 8 | 10)}
                 className="mt-1 w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
               >
-                <option value={6}>6 章 (~2.5 分钟)</option>
-                <option value={8}>8 章 (~3.5 分钟)</option>
-                <option value={10}>10 章 (~4.3 分钟)</option>
+                <option value={6}>6 章 (~2.8 分钟)</option>
+                <option value={8}>8 章 (~3.8 分钟)</option>
+                <option value={10}>10 章 (~4.7 分钟)</option>
               </select>
             </label>
             <label className="sm:col-span-3 block text-xs">
@@ -1883,154 +2223,305 @@ export const StudioView: React.FC<StudioViewProps> = ({
             </label>
           </div>
 
-          {/* Interactive 16:9 Chapter Preview Monitor */}
-          {activePreviewBuilt && (
-            <div
-              data-testid="native-16x9-preview-monitor"
-              className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 flex items-center gap-2">
-                  <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shrink-0">
-                    16:9 实时预览
-                  </span>
-                  <span className="truncate text-xs font-semibold text-slate-900">
-                    #{activePreviewIdx + 1} · {activePreviewBuilt.ch.spec.title}
-                  </span>
-                  <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
-                    ({activePreviewBuilt.ch.spec.engine} · {activePreviewBuilt.theme.labelZh})
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    aria-label="上一章"
-                    onClick={() =>
-                      setPreviewChIdx((idx) => (idx - 1 + nativeCompBatch.picks.length) % nativeCompBatch.picks.length)
-                    }
-                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="native-16x9-preview-play-btn"
-                    onClick={() => setPreviewPlaying((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                  >
-                    {previewPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                    {previewPlaying ? '暂停' : '试播章节'}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={previewSound ? '静音' : '开启声音'}
-                    onClick={() => setPreviewSound((s) => !s)}
-                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
-                  >
-                    {previewSound ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="下一章"
-                    onClick={() => setPreviewChIdx((idx) => (idx + 1) % nativeCompBatch.picks.length)}
-                    className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-950">
-                <canvas
-                  ref={nativePreviewCanvasRef}
-                  data-testid="native-16x9-preview-canvas"
-                  width={960}
-                  height={540}
-                  className="aspect-video w-full block"
-                />
-              </div>
-
-              <div className="flex items-center gap-3 text-[11px] text-slate-600">
-                <span className="font-mono tabular-nums shrink-0">
-                  {previewPlaying
-                    ? '实时播放中'
-                    : `${Math.min(previewTime, activePreviewBuilt.scene.duration).toFixed(1)}s / ${activePreviewBuilt.scene.duration.toFixed(1)}s`}
-                </span>
-                <input
-                  type="range"
-                  aria-label="拖动章节预览进度"
-                  min={0.1}
-                  max={Math.max(1, Number((activePreviewBuilt.scene.duration - 0.1).toFixed(1)))}
-                  step={0.1}
-                  value={Math.min(previewTime, activePreviewBuilt.scene.duration - 0.1)}
-                  onChange={(e) => {
-                    setPreviewPlaying(false);
-                    setPreviewTime(Number(e.target.value));
-                  }}
-                  className="h-1.5 flex-1 accent-slate-900 cursor-pointer"
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
-            {nativeCompBatch.picks.map((ch, idx) => {
-              const chState = nativeRendering ? nativeChapterStates[idx] : undefined;
-              const isSelectedPreview = idx === activePreviewIdx;
-              const statusLabel =
-                chState?.status === 'done'
-                  ? '已完成'
-                  : chState?.status === 'uploading'
-                    ? '上传中'
-                    : chState?.status === 'rendering'
-                      ? `${chState.pct}%`
-                      : chState?.status === 'error'
-                        ? '失败'
-                        : chState?.status === 'pending'
-                          ? '排队中'
-                          : null;
-              const statusClass =
-                chState?.status === 'done'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : chState?.status === 'rendering' || chState?.status === 'uploading'
-                    ? 'border-sky-200 bg-sky-50 text-sky-700'
-                    : chState?.status === 'error'
-                      ? 'border-rose-200 bg-rose-50 text-rose-700'
-                      : 'border-slate-200 bg-slate-50 text-slate-500';
-              return (
-                <button
-                  type="button"
-                  key={ch.recipeId}
-                  onClick={() => setPreviewChIdx(idx)}
-                  className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
-                    isSelectedPreview
-                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
+          {/* Interactive 16:9 Episode Preview Monitor + Sequence Timeline */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* Left 7 cols: 16:9 Live Preview Monitor */}
+            <div className="lg:col-span-7">
+              {activePreviewBuilt && (
+                <div
+                  data-testid="native-16x9-preview-monitor"
+                  className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-mono text-[10px] text-slate-500">
-                      #{idx + 1} · {ch.spec.engine} · {ch.durationSec}s
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 flex items-center gap-2">
+                      <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shrink-0">
+                        16:9 监视器
+                      </span>
+                      <span className="min-w-0 truncate text-xs font-semibold text-slate-900">
+                        {activePreviewBuilt.label}
+                      </span>
+                      <span className="hidden xl:inline shrink-0 font-mono text-[11px] text-slate-500">
+                        ({activePreviewBuilt.meta})
+                      </span>
                     </div>
-                    <div className="truncate font-medium text-slate-800" title={ch.spec.title}>
-                      {ch.spec.title}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-label="上一片段"
+                        onClick={() => {
+                          const next =
+                            episodePlan.segments[
+                              (activePreviewSegIdx - 1 + episodePlan.segments.length) % episodePlan.segments.length
+                            ];
+                          if (next) setPreviewSegId(next.id);
+                        }}
+                        className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="native-16x9-preview-play-btn"
+                        onClick={() => setPreviewPlaying((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                      >
+                        {previewPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                        {previewPlaying ? '暂停' : '试播片段'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={previewSound ? '静音' : '开启声音'}
+                        onClick={() => setPreviewSound((s) => !s)}
+                        className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                      >
+                        {previewSound ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="下一片段"
+                        onClick={() => {
+                          const next = episodePlan.segments[(activePreviewSegIdx + 1) % episodePlan.segments.length];
+                          if (next) setPreviewSegId(next.id);
+                        }}
+                        className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-50"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                  {statusLabel && (
-                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] shrink-0 ${statusClass}`}>
-                      {statusLabel}
+
+                  <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-950">
+                    <canvas
+                      ref={nativePreviewCanvasRef}
+                      data-testid="native-16x9-preview-canvas"
+                      width={960}
+                      height={540}
+                      className="aspect-video w-full block"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px] text-slate-600">
+                    <span className="font-mono tabular-nums shrink-0">
+                      {previewPlaying
+                        ? '实时播放中'
+                        : `${Math.min(previewTime, activePreviewBuilt.scene.duration).toFixed(1)}s / ${activePreviewBuilt.scene.duration.toFixed(1)}s`}
                     </span>
-                  )}
-                </button>
-              );
-            })}
+                    <input
+                      type="range"
+                      aria-label="拖动片段预览进度"
+                      min={0.1}
+                      max={Math.max(0.8, Number((activePreviewBuilt.scene.duration - 0.1).toFixed(1)))}
+                      step={0.1}
+                      value={Math.min(previewTime, Math.max(0.2, activePreviewBuilt.scene.duration - 0.1))}
+                      onChange={(e) => {
+                        setPreviewPlaying(false);
+                        setPreviewTime(Number(e.target.value));
+                      }}
+                      className="h-1.5 flex-1 accent-slate-900 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right 5 cols: Editable Episode Sequence & Chapter Curation */}
+            <div className="lg:col-span-5 flex flex-col rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  节目编排时间线 ({episodeChapters.length} 章)
+                </span>
+                <select
+                  aria-label="追加章节到节目单"
+                  value=""
+                  disabled={nativeRendering}
+                  onChange={(e) => {
+                    if (e.target.value) addCandidateChapterToEpisode(e.target.value);
+                  }}
+                  className="max-w-[165px] rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700"
+                >
+                  <option value="">+ 追加章节…</option>
+                  {catalogRecipes.slice(0, 36).map((rec) => {
+                    const s = rec.spec(0);
+                    return (
+                      <option key={rec.id} value={rec.id}>
+                        [{s.engine}] {s.title.slice(0, 28)}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div className="max-h-[385px] overflow-y-auto space-y-1.5 pr-1">
+                {includeIntro && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSegId('intro')}
+                    className={`flex w-full items-center justify-between rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                      activePreviewSeg?.id === 'intro'
+                        ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
+                        : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] font-semibold text-sky-700">00:00 · 序幕</span>
+                    <span className="truncate flex-1 mx-2 font-medium text-slate-800">片头主题卡与全章索引目录</span>
+                    <span className="font-mono text-[10px] text-slate-500 tabular-nums">3.6s</span>
+                  </button>
+                )}
+
+                {episodeChapters.map((ch, idx) => {
+                  const marker = episodePlan.chapterMarkers.find((m) => m.index === idx + 1);
+                  const bumperId = `bumper:${ch.key}`;
+                  const chapId = `chapter:${ch.key}`;
+                  const isPreviewChap = activePreviewSeg?.id === chapId;
+                  const isPreviewBump = activePreviewSeg?.id === bumperId;
+                  const segState = nativeRendering
+                    ? nativeChapterStates.find((s) => s.id === chapId)
+                    : undefined;
+                  const activeVoice =
+                    ch.voiceOverride ??
+                    (typeof (ch.spec.params as { voice?: string })?.voice === 'string'
+                      ? (ch.spec.params as { voice: string }).voice
+                      : 'marimba');
+
+                  return (
+                    <div
+                      key={ch.key}
+                      className={`rounded border p-2 text-[11px] space-y-1.5 transition-colors ${
+                        isPreviewChap || isPreviewBump
+                          ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewSegId(chapId)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-500 tabular-nums">
+                            <span className="font-semibold text-slate-900">
+                              {marker?.timecode ?? '--:--'}
+                            </span>
+                            <span>· #{idx + 1}</span>
+                            <span>· {ch.spec.engine}</span>
+                            <span>· {ch.durationSec}s</span>
+                          </div>
+                          <div className="truncate font-medium text-slate-800" title={ch.spec.title}>
+                            {ch.spec.title}
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {includeBumpers && (idx > 0 || !includeIntro) && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewSegId(bumperId)}
+                              title="预览此章转场导视卡"
+                              className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                                isPreviewBump
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              导视
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="上移章节"
+                            disabled={idx === 0 || nativeRendering}
+                            onClick={() => moveEpisodeChapter(idx, -1)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-35"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="下移章节"
+                            disabled={idx === episodeChapters.length - 1 || nativeRendering}
+                            onClick={() => moveEpisodeChapter(idx, 1)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-35"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="移除章节"
+                            disabled={episodeChapters.length <= 2 || nativeRendering}
+                            onClick={() => removeEpisodeChapter(idx)}
+                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                        <select
+                          aria-label={`第 ${idx + 1} 章音色`}
+                          value={activeVoice}
+                          disabled={nativeRendering}
+                          onChange={(e) => setEpisodeChapterVoice(idx, e.target.value as Voice)}
+                          className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-700"
+                        >
+                          {VOICE_OPTIONS.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.labelZh}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={nativeRendering}
+                          onClick={() => rerollEpisodeChapterSeed(idx)}
+                          title="重掷此章随机物理种子"
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 hover:bg-slate-100"
+                        >
+                          <Shuffle className="h-2.5 w-2.5" />
+                          #{ch.spec.seed % 10000}
+                        </button>
+                        {segState && (
+                          <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-700">
+                            {segState.status === 'done'
+                              ? '已完成'
+                              : segState.status === 'uploading'
+                                ? '上传中'
+                                : segState.status === 'rendering'
+                                  ? `${segState.pct}%`
+                                  : segState.status === 'error'
+                                    ? '失败'
+                                    : '排队'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {includeOutro && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSegId('outro')}
+                    className={`flex w-full items-center justify-between rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                      activePreviewSeg?.id === 'outro'
+                        ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
+                        : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] font-semibold text-emerald-700">片尾卡</span>
+                    <span className="truncate flex-1 mx-2 font-medium text-slate-800">YouTube 结束画面双框导流与订阅卡</span>
+                    <span className="font-mono text-[10px] text-slate-500 tabular-nums">4.0s</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {nativeProgress && (
             <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
                 <span className="truncate font-semibold">
-                  章节 [{nativeProgress.idx}/{nativeProgress.total}] {nativeProgress.title}
+                  片段 [{nativeProgress.idx}/{nativeProgress.total}] {nativeProgress.title}
                 </span>
                 <span className="tabular-nums shrink-0">
                   {Math.round(nativeProgress.p * 100)}% · 已耗时 {nativeElapsedSec}s
@@ -2074,12 +2565,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
               <button
                 type="button"
                 data-testid="build-native-16x9-comp-btn"
-                disabled={nativeRendering || batchRendering || busy || nativeCompBatch.picks.length < 2}
+                disabled={nativeRendering || batchRendering || busy || episodeChapters.length < 2}
                 onClick={() => void handleBuildNative16x9Compilation()}
                 className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 <Film className="h-3.5 w-3.5" />
-                {nativeRendering ? '正在渲染并拼接 16:9 合集…' : `一键渲染并合成 ${nativeCompBatch.picks.length} 章 16:9 长片`}
+                {nativeRendering
+                  ? '正在渲染并拼接 16:9 完整节目…'
+                  : `一键渲染并合成 ${episodeChapters.length} 章 16:9 完整长片`}
               </button>
             </div>
           </div>

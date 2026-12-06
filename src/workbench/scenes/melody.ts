@@ -60,7 +60,8 @@ export const buildHop: Builder = (c, p) => {
   const theme = c.theme;
   const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layoutSpec.kind === 'landscape';
-  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const targetDur = clamp(Number(p.dur ?? p.target ?? 21.5), 10, 45);
+  const plan = planNotes(p.song, { target: targetDur, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
   const R = p.ballR ?? (isLand ? 26 : 30);
@@ -197,7 +198,8 @@ export const buildRain: Builder = (c, p) => {
   const theme = c.theme;
   const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layoutSpec.kind === 'landscape';
-  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const targetDur = clamp(Number(p.dur ?? p.target ?? 21.5), 10, 45);
+  const plan = planNotes(p.song, { target: targetDur, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const { n, rankOf } = ranks(plan);
   const xLeft = isLand ? 140 : 80;
@@ -303,7 +305,8 @@ export const buildRing: Builder = (c, p) => {
   const theme = c.theme;
   const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layoutSpec.kind === 'landscape';
-  const plan = planNotes(p.song, { target: p.target ?? 21.5, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
+  const targetDur = clamp(Number(p.dur ?? p.target ?? 21.5), 10, 45);
+  const plan = planNotes(p.song, { target: targetDur, rounds: p.rounds, speedup: p.speedup, transpose: p.transpose ?? 0 });
   const { notes } = plan;
   const CX = isLand ? 620 : 540;
   const CY = isLand ? 565 : 900;
@@ -415,7 +418,7 @@ export const buildMultiply: Builder = (c, p) => {
   const theme = c.theme;
   const layoutSpec = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layoutSpec.kind === 'landscape';
-  const D: number = p.duration ?? 22;
+  const D: number = clamp(Number(p.dur ?? p.duration ?? 22), 10, 45);
   const cap: number = p.cap ?? 70;
   const g: number = p.gravity ?? 0;
   const R0 = isLand ? 360 : 430;
@@ -423,7 +426,7 @@ export const buildMultiply: Builder = (c, p) => {
   const CY = isLand ? 565 : 900;
   const br: number = p.ballR ?? (isLand ? 16 : 19);
   const speed: number = (p.speed ?? 680) * (isLand ? 0.86 : 1);
-  const plan = planNotes(p.song, { target: 21.5, rounds: 1, transpose: p.transpose ?? 0 });
+  const plan = planNotes(p.song, { target: Math.max(8, D - 0.5), rounds: 1, transpose: p.transpose ?? 0 });
   const fs = plan.notes.map((n) => n.f);
   const rng = c.rng;
   const dt = 1 / 240;

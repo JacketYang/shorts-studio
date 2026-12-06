@@ -208,7 +208,7 @@ export function drawFrame(
     lines.slice(0, isLand ? 2 : 3).forEach((l, i) => ctx.fillText(l, w / 2, y0 + i * lh));
     ctx.restore();
   }
-  if (scene.duration > 0) {
+  if (scene.duration > 0 && !scene.hideHudBar) {
     const p = clamp(t / scene.duration, 0, 1);
     const barW = isLand ? 960 : 540;
     const barX = (w - barW) / 2;

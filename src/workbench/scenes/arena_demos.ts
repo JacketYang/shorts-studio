@@ -285,17 +285,59 @@ export const buildCanon: Builder = (c, p) => {
   const presetKey: string = p.preset && CANON_PRESETS[p.preset] ? p.preset : 'pachelbel';
   const preset = CANON_PRESETS[presetKey];
   const voicesCount = clamp(Math.round(p.voices ?? 3), 2, 4);
-  const beatSec = clamp(Number(p.beatSec ?? 0.58), 0.42, 0.72);
   const startAtBeat = 1; // lead-in 1 bass beat so onset is instant (~0.08s)
   const delayBeats = 8;
   const maxVoiceBeat = startAtBeat + delayBeats * (voicesCount - 1) + 26;
-  const dur = clamp(maxVoiceBeat * beatSec + 2.2, 22, 29.5);
+  const requestedDur = typeof p.dur === 'number' && Number.isFinite(p.dur) ? clamp(p.dur, 12, 45) : null;
+  const beatSec =
+    requestedDur !== null
+      ? clamp((requestedDur - 2.2) / Math.max(12, maxVoiceBeat), 0.25, 0.95)
+      : clamp(Number(p.beatSec ?? 0.58), 0.42, 0.72);
+  const dur =
+    requestedDur !== null
+      ? clamp(requestedDur, 12, 45)
+      : clamp(maxVoiceBeat * beatSec + 2.2, 22, 29.5);
   const totalBeats = Math.floor((dur - 1.8) / beatSec);
+
+  const scaleIdx = typeof p.scale === 'number' && Number.isFinite(p.scale) ? ((Math.trunc(p.scale) % 8) + 8) % 8 : 0;
+  const scaleModOffset = [0, 2, 5, -3, -2, -5, -9, 1][scaleIdx] ?? 0;
+  const remapCanonMidi = (midi: number): number => {
+    if (scaleIdx === 0) return midi;
+    const base = midi + scaleModOffset;
+    if (scaleIdx === 3 || scaleIdx === 6) {
+      // Shift 3rd/6th degrees to create distinct minor/harmonic-minor color
+      const rel = ((midi - (presetKey === 'pachelbel' ? 62 : 60)) % 12 + 12) % 12;
+      if (rel === 4 || rel === 9 || (scaleIdx === 3 && rel === 11)) return base - 1;
+    } else if (scaleIdx === 2 && ((midi - (presetKey === 'pachelbel' ? 62 : 60)) % 12 + 12) % 12 === 5) {
+      return base + 1; // Lydian #4
+    } else if (scaleIdx === 4 || scaleIdx === 7) {
+      // Japanese Hirajoshi / Insen modal inflections
+      const rel = ((midi - (presetKey === 'pachelbel' ? 62 : 60)) % 12 + 12) % 12;
+      if (rel === 4 || rel === 9) return base - 1;
+      if (scaleIdx === 7 && rel === 2) return base - 1;
+    }
+    return base;
+  };
+
+  const activeKeys = preset.keys.map(remapCanonMidi);
+  const activeBass = preset.bass.map(remapCanonMidi);
+  const activeEndChord = preset.endChord.map(remapCanonMidi);
 
   const keyIndex = new Map<number, number>();
   preset.keys.forEach((m, idx) => keyIndex.set(m, idx));
 
-  const voiceTimbres: AudioEvent['voice'][] = ['marimba', 'pluck', 'bell', 'kalimba'];
+  const chosenVoice: AudioEvent['voice'] | null =
+    typeof p.voice === 'string' && p.voice.trim() ? (p.voice.trim() as AudioEvent['voice']) : null;
+  const voiceTimbres: AudioEvent['voice'][] = chosenVoice
+    ? [
+        chosenVoice,
+        chosenVoice,
+        chosenVoice === 'bell' ? 'celesta' : chosenVoice === 'click' ? 'marimba' : chosenVoice,
+        chosenVoice,
+      ]
+    : ['marimba', 'pluck', 'bell', 'kalimba'];
+  const bassVoice: AudioEvent['voice'] =
+    chosenVoice === 'thud' || chosenVoice === 'pad' || chosenVoice === 'rhodes' ? chosenVoice : 'pluck';
   const voicePans = voicesCount === 2 ? [-0.35, 0.35] : voicesCount === 3 ? [-0.42, 0, 0.42] : [-0.48, -0.16, 0.16, 0.48];
   const voiceNames = ['VOICE 1', 'VOICE 2', 'VOICE 3', 'VOICE 4'];
 
@@ -303,9 +345,9 @@ export const buildCanon: Builder = (c, p) => {
   const bassNotes: Array<{ t: number; beatIdx: number; midi: number }> = [];
   for (let b = 0; b < totalBeats; b++) {
     const t = 0.08 + b * beatSec;
-    const midi = preset.bass[b % preset.bass.length];
+    const midi = activeBass[b % activeBass.length];
     bassNotes.push({ t, beatIdx: b, midi });
-    audio.push({ t, f: midiFreq(midi), voice: 'pluck', v: 0.34, pan: 0 });
+    audio.push({ t, f: midiFreq(midi), voice: bassVoice, v: 0.34, pan: 0 });
   }
 
   interface CanonNote {
@@ -324,9 +366,10 @@ export const buildCanon: Builder = (c, p) => {
     let mi = 0;
     let prevKey = keyIndex.get(preset.melody[0][0]) ?? 0;
     while (curBeat * beatSec < dur - 2.0) {
-      const [midi, bLen] = preset.melody[mi % preset.melody.length];
+      const [rawMidi, bLen] = preset.melody[mi % preset.melody.length];
+      const midi = remapCanonMidi(rawMidi);
       const t = 0.08 + curBeat * beatSec;
-      const kIdx = keyIndex.get(midi) ?? 0;
+      const kIdx = keyIndex.get(rawMidi) ?? 0;
       canonNotes.push({
         voice: v,
         t,
@@ -349,8 +392,14 @@ export const buildCanon: Builder = (c, p) => {
   }
 
   const endT = dur - 1.65;
-  preset.endChord.forEach((m, idx) => {
-    audio.push({ t: endT + idx * 0.03, f: midiFreq(m), voice: 'bell', v: 0.42, pan: (idx - 2) * 0.18 });
+  activeEndChord.forEach((m, idx) => {
+    audio.push({
+      t: endT + idx * 0.03,
+      f: midiFreq(m),
+      voice: chosenVoice ?? 'bell',
+      v: 0.42,
+      pan: (idx - 2) * 0.18,
+    });
   });
 
   const K = preset.keys.length;
@@ -400,7 +449,7 @@ export const buildCanon: Builder = (c, p) => {
         ctx.stroke();
         text(
           ctx,
-          midiName(preset.keys[i]),
+          midiName(activeKeys[i]),
           pt.x,
           pt.y + glow * 8,
           isLand ? 28 : 24,
@@ -485,10 +534,10 @@ export const buildCanon: Builder = (c, p) => {
       // 8-beat ground bass indicator bar at bottom
       const bassY = isLand ? 930 : 1560;
       const dotSpacing = isLand ? 78 : 74;
-      const bassStartX = layout.w / 2 - ((preset.bass.length - 1) * dotSpacing) / 2;
+      const bassStartX = layout.w / 2 - ((activeBass.length - 1) * dotSpacing) / 2;
       text(ctx, 'GROUND BASS (8-BEAT LOOP)', layout.w / 2, bassY - 52, 26, theme.subInk, { weight: 700 });
-      const activeBassIdx = currentBeat % preset.bass.length;
-      preset.bass.forEach((bm, bi) => {
+      const activeBassIdx = currentBeat % activeBass.length;
+      activeBass.forEach((bm, bi) => {
         const dx = bassStartX + bi * dotSpacing;
         const isNow = bi === activeBassIdx;
         ctx.save();

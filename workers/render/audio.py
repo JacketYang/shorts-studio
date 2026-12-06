@@ -164,11 +164,70 @@ def synth_synth(freq: float, n: int, rng) -> np.ndarray:
     return filtered * _env_exp(n, 0.30, attack_sec=0.008)
 
 
+def synth_celesta(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    base = np.sin(2.0 * np.pi * freq * t) * _env_exp(n, 0.32, attack_sec=0.003)
+    h4 = 0.28 * np.sin(2.0 * np.pi * freq * 4.0 * t) * _env_exp(n, 0.12)
+    return base + h4
+
+
+def synth_rhodes(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    base = np.sin(2.0 * np.pi * freq * t) * _env_exp(n, 0.42, attack_sec=0.012)
+    h2 = 0.28 * np.sin(2.0 * np.pi * freq * 2.0 * t) * _env_exp(n, 0.24)
+    return base + h2
+
+
+def synth_pizzicato(freq: float, n: int, rng) -> np.ndarray:
+    return synth_pluck(freq, n, rng) * _env_exp(n, 0.18)
+
+
+def synth_click(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    f = max(400.0, freq * 1.3)
+    return np.sin(2.0 * np.pi * f * t) * _env_exp(n, 0.025)
+
+
+def synth_blip(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    sq = np.sign(np.sin(2.0 * np.pi * freq * t))
+    return sq * 0.45 * _env_exp(n, 0.08)
+
+
+def synth_thud(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    f0 = max(50.0, freq * 0.45)
+    f_sweep = f0 * np.exp(-t / 0.08) + 42.0
+    return np.sin(2.0 * np.pi * f_sweep * t) * _env_exp(n, 0.11)
+
+
+def synth_pad(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    a = np.sin(2.0 * np.pi * freq * t)
+    b = np.sin(2.0 * np.pi * (freq * 1.004) * t)
+    return 0.5 * (a + b) * _env_exp(n, 0.85, attack_sec=0.08)
+
+
+def synth_tick(freq: float, n: int, rng) -> np.ndarray:
+    t = _t_array(n)
+    f = max(900.0, freq * 1.8)
+    sq = np.sign(np.sin(2.0 * np.pi * f * t))
+    return sq * 0.4 * _env_exp(n, 0.018)
+
+
 INSTRUMENTS = {
     "marimba": (synth_marimba, 0.55),
     "kalimba": (synth_kalimba, 0.70),
+    "celesta": (synth_celesta, 0.85),
+    "rhodes": (synth_rhodes, 0.90),
+    "pizzicato": (synth_pizzicato, 0.45),
     "pluck": (synth_pluck, 0.90),
     "bell": (synth_bell, 1.40),
+    "click": (synth_click, 0.12),
+    "blip": (synth_blip, 0.25),
+    "thud": (synth_thud, 0.25),
+    "pad": (synth_pad, 1.40),
+    "tick": (synth_tick, 0.10),
     "synth": (synth_synth, 0.50),
 }
 

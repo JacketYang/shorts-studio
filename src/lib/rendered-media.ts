@@ -76,8 +76,8 @@ export function buildRenderedMediaItems(params: {
       fileBytes: cmp.file_bytes ?? null,
       ext: 'mp4',
       createdAt: cmp.created_at,
-      inlineUrl: `/api/compilations/${encodeURIComponent(cmp.id)}/mp4?inline=1`,
-      downloadUrl: `/api/compilations/${encodeURIComponent(cmp.id)}/mp4`,
+      inlineUrl: `/api/compilations/${encodeURIComponent(cmp.id)}/mp4?inline=1&v=${encodeURIComponent(cmp.created_at)}`,
+      downloadUrl: `/api/compilations/${encodeURIComponent(cmp.id)}/mp4?v=${encodeURIComponent(cmp.created_at)}`,
       ytVideoId: cmp.yt_video_id ?? null,
       ytPrivacy: cmp.privacy ?? null,
       stageLabel: ytUploaded
@@ -134,7 +134,9 @@ export function buildRenderedMediaItems(params: {
       inlineUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4?inline=1&v=${encodeURIComponent(
         rnd.media_uploaded_at || rnd.ended_at || rnd.started_at
       )}`,
-      downloadUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4`,
+      downloadUrl: `/api/renders/${encodeURIComponent(rnd.id)}/mp4?v=${encodeURIComponent(
+        rnd.media_uploaded_at || rnd.ended_at || rnd.started_at
+      )}`,
       ytVideoId: realYtId,
       ytPrivacy: linkedVideo?.privacy ?? null,
       stageLabel: stage.label,

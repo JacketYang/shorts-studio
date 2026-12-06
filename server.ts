@@ -303,6 +303,9 @@ async function startServer() {
 
     const hydratedRenders = scoped.renders.map((r) => {
       if (r.media_ready && r.media_bytes) return r;
+      if (r.worker === 'browser-workbench' && r.media_ready === false && !r.media_uploaded_at && !r.remote_url) {
+        return r;
+      }
       const mp4 = path.join(dirs.rendersDir, `${r.id}.mp4`);
       const webm = path.join(dirs.rendersDir, `${r.id}.webm`);
       const legacy = path.resolve(process.cwd(), 'data', 'tmp-renders', `${r.id}.mp4`);
@@ -1555,6 +1558,27 @@ async function startServer() {
     try {
       const db = loadDb();
       const result = updateSpecCreative(db, req.params.id, req.body ?? {});
+      if (result.invalidatedRenderIds.length > 0) {
+        const dirs = resolveMediaDirectories(db.storage_config);
+        const legacyDir = path.resolve(process.cwd(), 'data', 'tmp-renders');
+        for (const rid of new Set(result.invalidatedRenderIds)) {
+          const candidates = [
+            path.join(dirs.rendersDir, `${rid}.mp4`),
+            path.join(dirs.rendersDir, `${rid}.webm`),
+            path.join(dirs.rendersDir, `${rid}.qa.json`),
+            path.join(dirs.cacheDir, `${rid}.mp4`),
+            path.join(dirs.cacheDir, `${rid}.json`),
+            path.join(legacyDir, `${rid}.mp4`),
+          ];
+          for (const f of candidates) {
+            try {
+              if (fs.existsSync(f)) fs.unlinkSync(f);
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+        }
+      }
       saveDb(db);
       res.json(result);
     } catch (err: unknown) {
@@ -1783,6 +1807,7 @@ async function startServer() {
         return res.sendFile(mp4File, {
           headers: {
             'Content-Type': ext === 'webm' ? 'video/webm' : 'video/mp4',
+            'Cache-Control': 'no-store, must-revalidate',
           },
         });
       }
@@ -1837,7 +1862,7 @@ async function startServer() {
   function computeCompilationFadeSec(inputs: Array<{ durationSec: number }>): number {
     if (inputs.length < 2) return 0;
     const minDur = Math.min(...inputs.map((x) => x.durationSec || 0));
-    return minDur >= 3.0 ? 0.6 : 0;
+    return minDur >= 1.8 ? 0.45 : 0;
   }
 
   async function stitchNormalizedCompilation(params: {
@@ -1869,7 +1894,7 @@ async function startServer() {
       if (needsAmbientBlur) {
         filterParts.push(
           `[${i}:v]split=2[bg${i}][fg${i}];` +
-            `[bg${i}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=28,eq=brightness=-0.16[bgb${i}];` +
+            `[bg${i}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=32,eq=brightness=-0.26:saturation=0.82[bgb${i}];` +
             `[fg${i}]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs${i}];` +
             `[bgb${i}][fgs${i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
         );
@@ -1891,7 +1916,7 @@ async function startServer() {
       concatRefs.push(`[v${i}][a${i}]`);
     });
 
-    const canXfade = fadeSec > 0 && params.inputs.length >= 2 && params.inputs.every((x) => x.durationSec >= fadeSec * 3);
+    const canXfade = fadeSec > 0 && params.inputs.length >= 2 && params.inputs.every((x) => x.durationSec >= fadeSec * 2.8);
     if (canXfade) {
       let curV = '[v0]';
       let curA = '[a0]';
@@ -1991,6 +2016,8 @@ async function startServer() {
           title: string;
           spec_id?: string;
           duration_sec?: number;
+          kind?: 'intro' | 'bumper' | 'chapter' | 'outro';
+          chapter_index?: number;
         }>;
       };
 
@@ -2016,7 +2043,7 @@ async function startServer() {
         const inputs: Array<{ path: string; durationSec: number; hasAudio: boolean; width: number; height: number }> = [];
         const rawMeta: Array<{ ch: (typeof rawChapters)[number]; safeName: string; dur: number }> = [];
 
-        setPhase(`正在校验 ${rawChapters.length} 个 16:9 章节切片…`);
+        setPhase(`正在校验 ${rawChapters.length} 个 16:9 片段切片…`);
         for (const ch of rawChapters) {
           const safeName = String(ch.fileName ?? '').trim();
           const fullPath = path.join(curDirs.cacheDir, safeName);
@@ -2024,28 +2051,64 @@ async function startServer() {
             throw new Error(`章节临时文件不存在: ${safeName}`);
           }
           const probed = await probeMediaFile(fullPath);
-          const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(5, Number(ch.duration_sec ?? 24));
+          const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(1.8, Number(ch.duration_sec ?? 24));
           inputs.push({ path: fullPath, durationSec: dur, hasAudio: probed.hasAudio, width: probed.width, height: probed.height });
           rawMeta.push({ ch, safeName, dur });
         }
 
         const fadeSec = computeCompilationFadeSec(inputs);
         const chapters: CompilationChapter[] = [];
+        const seenChapterNums = new Set<number>();
         let cursorSec = 0;
         rawMeta.forEach(({ ch, safeName, dur }, idx) => {
-          chapters.push({
-            timecode: formatTimecode(cursorSec),
-            title: String(ch.title || `Chapter ${idx + 1}`).trim().slice(0, 100),
-            spec_id: String(ch.spec_id || `wb-${idx + 1}`),
-            render_id: safeName,
-            duration_sec: Math.round(dur),
-          });
-          cursorSec += idx < rawMeta.length - 1 ? Math.max(1, dur - fadeSec) : dur;
+          const segKind = ch.kind ?? 'chapter';
+          if (segKind === 'intro') {
+            chapters.push({
+              timecode: formatTimecode(0),
+              title: String(ch.title || 'Episode Opening').trim().slice(0, 100),
+              spec_id: String(ch.spec_id || 'episode-intro'),
+              render_id: safeName,
+              duration_sec: Math.round(dur),
+            });
+          } else if (segKind === 'bumper') {
+            const cNum = typeof ch.chapter_index === 'number' ? ch.chapter_index : idx + 1;
+            if (!seenChapterNums.has(cNum)) {
+              seenChapterNums.add(cNum);
+              chapters.push({
+                timecode: formatTimecode(cursorSec),
+                title: String(ch.title || `Chapter ${cNum}`).trim().slice(0, 100),
+                spec_id: String(ch.spec_id || `wb-${cNum}`),
+                render_id: safeName,
+                duration_sec: Math.round(dur),
+              });
+            }
+          } else if (segKind === 'chapter') {
+            const cNum = typeof ch.chapter_index === 'number' ? ch.chapter_index : idx + 1;
+            if (!seenChapterNums.has(cNum)) {
+              seenChapterNums.add(cNum);
+              chapters.push({
+                timecode: formatTimecode(cursorSec),
+                title: String(ch.title || `Chapter ${chapters.length + 1}`).trim().slice(0, 100),
+                spec_id: String(ch.spec_id || `wb-${chapters.length + 1}`),
+                render_id: safeName,
+                duration_sec: Math.round(dur),
+              });
+            } else {
+              // Update duration_sec of the chapter entry created on its preceding bumper
+              const existing = chapters.find((c) => c.spec_id === String(ch.spec_id || `wb-${cNum}`));
+              if (existing) {
+                existing.duration_sec += Math.round(dur);
+                existing.render_id = safeName;
+              }
+            }
+          }
+          // segKind === 'outro' folds cleanly into the final chapter so YouTube timestamps remain clean
+          cursorSec += idx < rawMeta.length - 1 ? Math.max(0.5, dur - fadeSec) : dur;
         });
 
         const compId = `cmp-${Date.now().toString(36)}`;
         const outMp4Path = path.join(curDirs.compilationsDir, `${compId}.mp4`);
-        setPhase(`正在用 ffmpeg 平滑叠化拼接 ${chapters.length} 章为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 成片（约 ${Math.round(cursorSec)}s）…`);
+        setPhase(`正在用 ffmpeg 平滑叠化拼接 ${rawMeta.length} 个片段为 16:9 ${resolution === '1080' ? '1080p' : '720p'} 完整节目（约 ${Math.round(cursorSec)}s）…`);
         await stitchNormalizedCompilation({
           inputs,
           outMp4Path,

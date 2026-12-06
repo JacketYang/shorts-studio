@@ -1,4 +1,4 @@
-import type { AudioEvent, Builder, Ctx } from '../engine/types.ts';
+import type { AudioEvent, Builder, Ctx, Voice } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { TAU, ambient, ball, clamp, drawHudCard, halo, hsl, lastLE, lerp, pal, rrect, scaleFreqs, seriesColor, text } from '../engine/util.ts';
 
@@ -306,18 +306,29 @@ export const buildGalton: Builder = (c, p) => {
   const binDivH = isLand ? 225 : 330;
   const stackStepY = isLand ? 11 : 15;
   const stackSpreadX = isLand ? 12 : 17;
-  const ballTau = 0.12;
+  const requestedDur = typeof p.dur === 'number' && Number.isFinite(p.dur) ? clamp(p.dur, 10, 45) : null;
   const pegX = (r: number, j: number) => cx + (j - r / 2) * dx;
   const pegY = (r: number) => pegY0 + r * rowH;
-  const binX = (k: number) => cx + (k - rows / 2) * dx;
-  const cnt = new Array(rows + 1).fill(0);
-  const sc = scaleFreqs(p.scale ?? 0, 392, 12);
-  const voice: AudioEvent['voice'] = p.voice ?? 'tick';
-  interface Ball { tRel: number; js: number[]; bin: number; tLand: number; ex: number; ey: number; hit0: number }
+  const binX = (bin: number) => cx + (bin - rows / 2) * dx;
+  const sc = scaleFreqs(p.scale ?? 0, 261.63, rows + 8);
+  const voice: Voice = (p.voice as Voice) ?? 'click';
+  type Ball = { tRel: number; js: number[]; bin: number; tLand: number; ex: number; ey: number; hit0: number };
+  const cnt = new Array<number>(rows + 1).fill(0);
   const balls: Ball[] = [];
   const audio: AudioEvent[] = [];
+
   let tRel = 0.02;
+  const relSteps: number[] = [];
   for (let i = 0; i < B; i++) {
+    relSteps.push(tRel);
+    tRel += Math.max(0.028, 0.25 * Math.pow(0.955, i));
+  }
+  const baseSpan = Math.max(1, relSteps[relSteps.length - 1] - 0.02);
+  const timeScale = requestedDur !== null ? clamp((requestedDur - 4.2) / baseSpan, 0.45, 2.5) : 1;
+  const ballTau = 0.12 * clamp(timeScale, 0.6, 1.5);
+
+  for (let i = 0; i < B; i++) {
+    const curRel = 0.02 + (relSteps[i] - 0.02) * timeScale;
     const js: number[] = [];
     let j = 0;
     for (let r = 0; r < rows; r++) {
@@ -328,14 +339,13 @@ export const buildGalton: Builder = (c, p) => {
     const n = cnt[bin]++;
     const ex = binX(bin) + ((n % 3) - 1) * stackSpreadX;
     const ey = floorY - rad - Math.floor(n / 3) * stackStepY;
-    const hit0 = tRel + 0.14;
+    const hit0 = curRel + 0.14;
     const lastHit = hit0 + (rows - 1) * ballTau;
     const lastY = pegY(rows - 1) - pr - rad;
     const tLand = lastHit + Math.sqrt((2 * Math.max(10, ey - lastY)) / 3500) + 0.04;
-    balls.push({ tRel, js, bin, tLand, ex, ey, hit0 });
+    balls.push({ tRel: curRel, js, bin, tLand, ex, ey, hit0 });
     for (let r = 0; r < rows; r += 2) audio.push({ t: hit0 + r * ballTau, f: sc[(js[r] + r) % sc.length], voice, v: 0.12, pan: (pegX(r, js[r]) - cx) / 500 });
     audio.push({ t: tLand, f: 520 + bin * 40, voice, v: 0.16 });
-    tRel += Math.max(0.028, 0.25 * Math.pow(0.955, i));
   }
   const tEnd = Math.max(...balls.map((b) => b.tLand));
   audio.push({ t: 0.08, f: 98, voice: 'pad', d: tEnd + 2.0, v: 0.35 });
@@ -484,7 +494,8 @@ function raceBrachi(c: Parameters<Builder>[0], p: any) {
   const dy = isLand ? Math.min(540, (p.drop ?? 0.5) * dx) : (p.drop ?? 0.45) * dx;
   const Bp: [number, number] = [A[0] + dx, A[1] + dy];
   const M = 600;
-  const curves: string[] = p.curves;
+  const curves: string[] =
+    Array.isArray(p.curves) && p.curves.length > 0 ? p.curves : ['line', 'cycloid', 'parab', 'steep'];
   const thB = solveCycloid(dy / dx);
   const rC = dx / (thB - Math.sin(thB));
   const gen = (name: string, u: number): [number, number] => {
@@ -508,7 +519,12 @@ function raceBrachi(c: Parameters<Builder>[0], p: any) {
     return { xs, ys, T };
   });
   const cyc = raw[curves.indexOf('cycloid')] ?? raw[0];
-  const scale = (p.tCyc ?? 8.5) / cyc.T[M];
+  let scale = (p.tCyc ?? 8.5) / cyc.T[M];
+  if (typeof p.dur === 'number' && Number.isFinite(p.dur)) {
+    const maxRawT = Math.max(...raw.map((r) => r.T[M]));
+    const targetRaceSpan = Math.max(4, clamp(p.dur, 10, 45) - 2.42);
+    scale = targetRaceSpan / Math.max(0.001, maxRawT);
+  }
   raw.forEach((r) => { r.T = r.T.map((v) => v * scale); });
   const tStart = 0.22;
   const fin = raw.map((r) => r.T[M] + tStart);
@@ -600,8 +616,11 @@ function raceTauto(c: Parameters<Builder>[0], p: any) {
   const layout = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layout.kind === 'landscape';
   const N = p.n ?? 8;
-  const Tp = 3.6;
   const t0 = 0.22;
+  const Tp =
+    typeof p.dur === 'number' && Number.isFinite(p.dur)
+      ? clamp((clamp(p.dur, 10, 45) - t0 - 1.0) / 3.5, 2.2, 11.5)
+      : 3.6;
   const cycCX = isLand ? 520 : 540;
   const arcCX = isLand ? 1400 : 540;
   const rC = isLand ? 116 : 140;
@@ -739,8 +758,19 @@ export const buildSieve: Builder = (c, p) => {
   const sc = scaleFreqs(p.scale ?? 2, 196, 40);
   const voice: AudioEvent['voice'] = p.voice ?? 'marimba';
   let ops = 0;
-  for (let q = 2; q * q <= N; q++) if (primeList.includes(q)) ops += Math.floor((N - q * q) / q) + 1;
-  const dm = clamp(10 / ops, 0.045, 0.095);
+  let stepHeads = 0;
+  for (let q = 2; q * q <= N; q++) {
+    if (primeList.includes(q)) {
+      ops += Math.floor((N - q * q) / q) + 1;
+      stepHeads++;
+    }
+  }
+  const fixedSpan = 0.28 + stepHeads * (0.48 + 0.22) + 0.35 + primeList.length * 0.07 + 2.0;
+  const requestedSieveDur = typeof p.dur === 'number' && Number.isFinite(p.dur) ? clamp(p.dur, 10, 45) : null;
+  const dm =
+    requestedSieveDur !== null
+      ? clamp((requestedSieveDur - fixedSpan) / Math.max(1, ops), 0.012, 0.24)
+      : clamp(10 / Math.max(1, ops), 0.045, 0.095);
   let t = 0.28;
   crossedAt[1] = 0.12;
   audio.push({ t: 0.12, f: 200, voice: 'thud', v: 0.55 });

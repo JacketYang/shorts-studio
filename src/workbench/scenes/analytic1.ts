@@ -8,7 +8,7 @@ export const buildPendWave: Builder = (c, p) => {
   const layout = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 20;
-  const T: number = p.T ?? 22;
+  const T: number = clamp(Number(p.dur ?? p.T ?? 22), 10, 45);
   const K: number = p.K ?? 15;
   const loopFade = Boolean(p.loopFade);
   const view: 'rails' | 'wave' = p.view ?? 'rails';
@@ -172,7 +172,7 @@ export const buildOrbits: Builder = (c, p) => {
   const layout = c.layout ?? PORTRAIT_LAYOUT;
   const isLand = layout.kind === 'landscape';
   const N: number = p.n ?? 14;
-  const T: number = p.T ?? 22;
+  const T: number = clamp(Number(p.dur ?? p.T ?? 22), 10, 45);
   const K: number = p.K ?? 3;
   const connect: boolean = p.connect ?? true;
   const CX = isLand ? 620 : 540;
@@ -328,20 +328,29 @@ export const buildPi: Builder = (c, p) => {
   const res = simPi(d, h1, h2, h1 + 120, h1 + 120 + h1 + h2 + 340);
   const N = res.n;
   const intro = 0.28;
-  const slot = N <= 5 ? 1.85 : clamp(17 / N, 0.0066, 0.18);
+  const holdAfter = N <= 5 ? 2.8 : 2.2;
+  const requestedDur = typeof p.dur === 'number' && Number.isFinite(p.dur) ? clamp(p.dur, 10, 45) : null;
+  const slot =
+    requestedDur !== null
+      ? clamp((requestedDur - intro - holdAfter) / Math.max(1, N - 1), 0.005, 3.0)
+      : N <= 5
+        ? 1.85
+        : clamp(17 / N, 0.0066, 0.18);
   const tN = intro + (N - 1) * slot;
-  const dur = tN + (N <= 5 ? 2.8 : 2.2);
+  const dur = tN + holdAfter;
   const PXS = 170;
   const piStr = ['3', '3.1', '3.14', '3.141'][d];
+  const hitVoice: AudioEvent['voice'] = p.voice ?? 'click';
+  const sc = scaleFreqs(p.scale ?? 0, 392, 16);
   const audio: AudioEvent[] = [];
   for (let k = 1; k <= N; k++) {
     const t = intro + (k - 1) * slot;
-    if (res.wall[k]) audio.push({ t, f: 240, voice: 'click', v: 0.8, pan: -0.3 });
-    else audio.push({ t, f: 800 + (k / N) * 700, voice: 'click', v: 0.6, pan: 0.2 });
+    if (res.wall[k]) audio.push({ t, f: sc[0] * 0.62, voice: hitVoice, v: 0.78, pan: -0.3 });
+    else audio.push({ t, f: sc[clamp(Math.floor((k / Math.max(1, N)) * (sc.length - 1)), 0, sc.length - 1)], voice: hitVoice, v: 0.62, pan: 0.2 });
   }
-  audio.push({ t: tN + 0.6, f: 523.25, voice: 'celesta', v: 0.78 });
-  audio.push({ t: tN + 0.75, f: 659.25, voice: 'celesta', v: 0.78 });
-  audio.push({ t: tN + 0.9, f: 783.99, voice: 'celesta', v: 0.78 });
+  audio.push({ t: tN + 0.6, f: sc[0], voice: 'celesta', v: 0.78 });
+  audio.push({ t: tN + 0.75, f: sc[Math.min(sc.length - 1, 2)], voice: 'celesta', v: 0.78 });
+  audio.push({ t: tN + 0.9, f: sc[Math.min(sc.length - 1, 4)], voice: 'celesta', v: 0.78 });
   const mass = fmtInt(Math.pow(100, d));
   const state = (t: number): { k: number; a: number; b: number } => {
     if (t <= 0) return { k: 0, a: res.x1[0], b: res.x2[0] };

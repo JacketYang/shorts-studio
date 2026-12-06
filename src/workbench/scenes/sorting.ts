@@ -160,7 +160,10 @@ export const buildSorting: Builder = (c, p) => {
   if (p.start === 'reversed') init.reverse();
   else for (let i = n - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [init[i], init[j]] = [init[j], init[i]]; }
   const ops = runAlgo(algo, init);
-  const sortDur = clamp(ops.length / 210, p.minDur ?? 12, p.maxDur ?? 19);
+  const sortDur =
+    typeof p.dur === 'number' && Number.isFinite(p.dur)
+      ? clamp(p.dur - 2.35, 6, 42)
+      : clamp(ops.length / 210, p.minDur ?? 12, p.maxDur ?? 19);
   const snaps = Math.floor(sortDur * 60);
   const per = ops.length / snaps;
   const disp = init.slice();

@@ -47,6 +47,7 @@ export interface Scene {
   duration: number;
   audio: AudioEvent[];
   echo?: boolean;
+  hideHudBar?: boolean;
   draw: (ctx: Ctx, t: number) => void;
 }
 

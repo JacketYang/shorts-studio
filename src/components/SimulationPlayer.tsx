@@ -100,6 +100,12 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
 
   const canViewFinal = Boolean(renderCompleted && renderId && (!wbBundle || mediaReady));
 
+  useEffect(() => {
+    if (!canViewFinal && viewMode === 'final') {
+      setViewMode('preview');
+    }
+  }, [canViewFinal, viewMode]);
+
   // T11：预览用的强度/特效派生（不参与 sim_hash）
   const arcCfg = useMemo(() => resolveArcConfig(spec), [spec]);
   const fxCfg = useMemo(() => resolveFxConfig(spec), [spec]);
@@ -163,36 +169,109 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
         void ctx.resume();
       }
       const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const freq = midiToFreq(midi);
       const inst = spec.audio.music?.instrument ?? 'marimba';
-      osc.type =
-        inst === 'pluck' || inst === 'pizzicato' || spec.scene.template === 'ball-sort'
-          ? 'triangle'
-          : inst === 'rhodes'
-            ? 'sine'
-            : inst === 'blip'
-              ? 'square'
-              : 'sine';
-      osc.frequency.setValueAtTime(midiToFreq(midi), now);
+      const master = ctx.createGain();
+      master.connect(ctx.destination);
 
-      const decay =
-        inst === 'bell' || inst === 'celesta'
-          ? 0.55
-          : inst === 'click' || inst === 'tick'
-            ? 0.08
-            : inst === 'pizzicato'
-              ? 0.22
-              : 0.34;
-      const peak = Math.min(0.22, (inst === 'blip' ? 0.05 : 0.08) + intensity * 0.14);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(peak, now + 0.006);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + decay);
+      const peak = Math.min(0.24, 0.08 + intensity * 0.14);
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      let useSecond = false;
+      let decay = 0.34;
+      let attack = 0.006;
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + decay + 0.03);
+      if (inst === 'bell' || inst === 'celesta') {
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(freq, now);
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(freq * (inst === 'bell' ? 2.76 : 4.0), now);
+        const g2 = ctx.createGain();
+        g2.gain.setValueAtTime(inst === 'bell' ? 0.35 : 0.28, now);
+        g2.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc2.connect(g2);
+        g2.connect(master);
+        useSecond = true;
+        decay = inst === 'bell' ? 0.75 : 0.55;
+      } else if (inst === 'kalimba' || inst === 'marimba') {
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(freq, now);
+        osc2.type = 'triangle';
+        osc2.frequency.setValueAtTime(freq * (inst === 'kalimba' ? 5.4 : 4.0), now);
+        const g2 = ctx.createGain();
+        g2.gain.setValueAtTime(0.26, now);
+        g2.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        osc2.connect(g2);
+        g2.connect(master);
+        useSecond = true;
+        decay = inst === 'kalimba' ? 0.42 : 0.28;
+      } else if (inst === 'rhodes') {
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(freq, now);
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(freq * 2, now);
+        const g2 = ctx.createGain();
+        g2.gain.setValueAtTime(0.3, now);
+        g2.gain.exponentialRampToValueAtTime(0.02, now + 0.45);
+        osc2.connect(g2);
+        g2.connect(master);
+        useSecond = true;
+        decay = 0.65;
+        attack = 0.014;
+      } else if (inst === 'pizzicato' || inst === 'pluck') {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(inst === 'pizzicato' ? 2200 : 3400, now);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.24);
+        osc1.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(freq, now);
+        osc1.connect(filter);
+        filter.connect(master);
+        decay = inst === 'pizzicato' ? 0.22 : 0.34;
+        master.gain.setValueAtTime(0.001, now);
+        master.gain.exponentialRampToValueAtTime(peak * 0.78, now + attack);
+        master.gain.exponentialRampToValueAtTime(0.001, now + decay);
+        osc1.start(now);
+        osc1.stop(now + decay + 0.04);
+        return;
+      } else if (inst === 'pad') {
+        osc1.type = 'triangle';
+        osc1.frequency.setValueAtTime(freq, now);
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(freq * 1.005, now);
+        osc2.connect(master);
+        useSecond = true;
+        attack = 0.06;
+        decay = 0.85;
+      } else if (inst === 'thud') {
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(Math.max(55, freq * 0.5), now);
+        osc1.frequency.exponentialRampToValueAtTime(Math.max(38, freq * 0.28), now + 0.14);
+        decay = 0.18;
+      } else if (inst === 'click' || inst === 'tick') {
+        osc1.type = inst === 'tick' ? 'square' : 'triangle';
+        osc1.frequency.setValueAtTime(inst === 'tick' ? Math.max(900, freq * 2) : Math.max(500, freq * 1.4), now);
+        decay = 0.075;
+      } else if (inst === 'blip') {
+        osc1.type = 'square';
+        osc1.frequency.setValueAtTime(freq, now);
+        decay = 0.14;
+      } else {
+        osc1.type = spec.scene.template === 'ball-sort' ? 'triangle' : 'sine';
+        osc1.frequency.setValueAtTime(freq, now);
+      }
+
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.exponentialRampToValueAtTime(inst === 'blip' ? peak * 0.55 : peak, now + attack);
+      master.gain.exponentialRampToValueAtTime(0.001, now + decay);
+
+      osc1.connect(master);
+      osc1.start(now);
+      osc1.stop(now + decay + 0.04);
+      if (useSecond) {
+        osc2.start(now);
+        osc2.stop(now + decay + 0.04);
+      }
     } catch {
       // Ignore browser autoplay restrictions when headless
     }
@@ -753,8 +832,8 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
         {viewMode === 'final' && canViewFinal && renderId ? (
           <video
             key={`${renderId}:${mediaUploadedAt ?? ''}`}
-            src={`/api/renders/${encodeURIComponent(renderId)}/mp4${
-              mediaUploadedAt ? `?v=${encodeURIComponent(mediaUploadedAt)}` : ''
+            src={`/api/renders/${encodeURIComponent(renderId)}/mp4?inline=1${
+              mediaUploadedAt ? `&v=${encodeURIComponent(mediaUploadedAt)}` : ''
             }`}
             controls
             autoPlay={false}

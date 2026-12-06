@@ -91,29 +91,9 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
     } = props;
 
     const isMelodyEngine = MELODY_ENGINES.has(engine);
-    const supportsTargetDur = new Set([
-      'rps',
-      'sortrace',
-      'pendwave',
-      'orbits',
-      'pi',
-      'spiro',
-      'lissa',
-      'epicycle',
-      'times',
-      'phyllo',
-      'dpend',
-      'lorenz',
-      'galton',
-      'chladni',
-      'gravity',
-      'polyrhythm',
-      'torus3d',
-      'plinko',
-      'race',
-      'sieve',
-      'sorting',
-    ]).has(engine);
+    const supportsTargetDur = true;
+    const canonPreset = typeof params.preset === 'string' ? params.preset : 'pachelbel';
+    const canonVoices = typeof params.voices === 'number' && Number.isFinite(params.voices) ? Math.round(params.voices) : 3;
     const targetDur = typeof params.dur === 'number' && Number.isFinite(params.dur) ? params.dur : Math.round(durationSec);
     const rpsPerFaction = typeof params.perFaction === 'number' && Number.isFinite(params.perFaction) ? Math.round(params.perFaction) : 25;
     const tempoScale = clampTempoScale(params.tempoScale);
@@ -241,6 +221,43 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {engine === 'canon' && (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label htmlFor="wb-canon-preset" className="block font-medium text-slate-700">
+                卡农曲目主题 (Canon)
+              </label>
+              <select
+                id="wb-canon-preset"
+                value={canonPreset}
+                onChange={(e) => onChangeParams({ preset: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 focus:border-slate-900 focus:outline-none"
+              >
+                <option value="pachelbel">帕赫贝尔 D 大调卡农 (Pachelbel Canon)</option>
+                <option value="frere">三声部轮唱卡农 (3-Part Round)</option>
+              </select>
+            </div>
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="wb-canon-voices" className="font-medium text-slate-700">
+                  对位声部数量
+                </label>
+                <span className="font-mono text-[11px] text-slate-600 tabular-nums">{canonVoices} 声部</span>
+              </div>
+              <input
+                id="wb-canon-voices"
+                type="range"
+                min={2}
+                max={4}
+                step={1}
+                value={canonVoices}
+                onChange={(e) => onChangeParams({ voices: Number(e.target.value) })}
+                className="mt-2.5 h-1.5 w-full cursor-pointer accent-slate-900"
+              />
+            </div>
           </div>
         )}
 
