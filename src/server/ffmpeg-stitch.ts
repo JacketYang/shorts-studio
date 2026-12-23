@@ -9,7 +9,11 @@ export interface StitchInputMeta {
 
 export interface ProbedMediaInfo {
   durationSec: number;
+  audioDurationSec: number;
+  hasVideo: boolean;
   hasAudio: boolean;
+  videoPackets: number | null;
+  audioPackets: number | null;
   width: number;
   height: number;
 }
@@ -53,6 +57,12 @@ function parseFrameRate(rateStr?: string): number {
   return Number.isFinite(single) && single > 0 ? single : 0;
 }
 
+function parseNonNegativeInt(val: unknown): number | null {
+  if (val === undefined || val === null || val === '' || val === 'N/A') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
 export function parseFfprobeOutput(jsonText: string): ProbedMediaInfo {
   try {
     const parsed = JSON.parse(jsonText) as {
@@ -64,6 +74,7 @@ export function parseFfprobeOutput(jsonText: string): ProbedMediaInfo {
         duration?: string | number;
         r_frame_rate?: string;
         avg_frame_rate?: string;
+        nb_frames?: string | number;
         nb_read_packets?: string | number;
       }>;
     };
@@ -71,6 +82,10 @@ export function parseFfprobeOutput(jsonText: string): ProbedMediaInfo {
     const aStream = parsed.streams?.find((s) => s.codec_type === 'audio');
     const formatDur = Number(parsed.format?.duration ?? 0);
     const videoDur = Number(vStream?.duration ?? 0);
+    const audioDur = Number(aStream?.duration ?? 0);
+    const videoPackets = parseNonNegativeInt(vStream?.nb_read_packets) ?? parseNonNegativeInt(vStream?.nb_frames);
+    const audioPackets = parseNonNegativeInt(aStream?.nb_read_packets) ?? parseNonNegativeInt(aStream?.nb_frames);
+
     let durationSec = 0;
 
     if (Number.isFinite(videoDur) && videoDur > 0 && Number.isFinite(formatDur) && formatDur > 0) {
@@ -78,7 +93,7 @@ export function parseFfprobeOutput(jsonText: string): ProbedMediaInfo {
       durationSec = Math.min(videoDur, formatDur);
     } else if (Number.isFinite(videoDur) && videoDur > 0) {
       durationSec = videoDur;
-    } else if (Number.isFinite(formatDur) && formatDur > 0) {
+    } else if (vStream && Number.isFinite(formatDur) && formatDur > 0) {
       durationSec = formatDur;
     } else if (vStream?.nb_read_packets) {
       const pkts = Number(vStream.nb_read_packets);
@@ -86,16 +101,39 @@ export function parseFfprobeOutput(jsonText: string): ProbedMediaInfo {
       if (Number.isFinite(pkts) && pkts > 0 && fps > 0) {
         durationSec = pkts / fps;
       }
+    } else if (Number.isFinite(formatDur) && formatDur > 0) {
+      durationSec = formatDur;
     }
+
+    const audioDurationSec = Number.isFinite(audioDur) && audioDur > 0 ? audioDur : 0;
+    const hasVideo = Boolean(vStream) && (videoPackets === null || videoPackets > 0);
+    // Treat an audio stream header with 0 packets or near-zero duration (< 0.25s) as unusable so acrossfade never starves
+    const hasAudio =
+      Boolean(aStream) &&
+      (audioPackets === null || audioPackets > 0) &&
+      (audioDurationSec === 0 || audioDurationSec >= 0.25);
 
     return {
       durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0,
-      hasAudio: Boolean(aStream),
+      audioDurationSec,
+      hasVideo,
+      hasAudio,
+      videoPackets,
+      audioPackets,
       width: Number(vStream?.width ?? 0) || 0,
       height: Number(vStream?.height ?? 0) || 0,
     };
   } catch {
-    return { durationSec: 0, hasAudio: true, width: 0, height: 0 };
+    return {
+      durationSec: 0,
+      audioDurationSec: 0,
+      hasVideo: false,
+      hasAudio: false,
+      videoPackets: null,
+      audioPackets: null,
+      width: 0,
+      height: 0,
+    };
   }
 }
 
@@ -185,41 +223,67 @@ export function planCompilationStitch(
   };
 }
 
+function buildVideoNormChain(
+  inputIdx: number,
+  inp: StitchInputMeta,
+  width: number,
+  height: number,
+  isLand: boolean,
+  outLabel: string
+): string {
+  const exactMatch = inp.width === width && inp.height === height;
+  const needsAmbientBlur =
+    isLand && inp.width && inp.height && inp.width > 0 && inp.height > 0 && inp.width / inp.height < 1.25;
+
+  if (exactMatch) {
+    return `[${inputIdx}:v]setpts=PTS-STARTPTS,fps=30,setsar=1,settb=AVTB,format=yuv420p${outLabel}`;
+  }
+  if (needsAmbientBlur) {
+    return (
+      `[${inputIdx}:v]split=2[bg${inputIdx}][fg${inputIdx}];` +
+      `[bg${inputIdx}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=32,eq=brightness=-0.26:saturation=0.82[bgb${inputIdx}];` +
+      `[fg${inputIdx}]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs${inputIdx}];` +
+      `[bgb${inputIdx}][fgs${inputIdx}]overlay=(W-w)/2:(H-h)/2,setpts=PTS-STARTPTS,fps=30,setsar=1,settb=AVTB,format=yuv420p${outLabel}`
+    );
+  }
+  return `[${inputIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1020,setpts=PTS-STARTPTS,fps=30,setsar=1,settb=AVTB,format=yuv420p${outLabel}`;
+}
+
+export function buildClipNormalizeFilterComplex(
+  inp: StitchInputMeta,
+  options: { width: number; height: number; aspect: '16:9' | '9:16'; forceSilence?: boolean }
+): { filterComplex: string; videoMap: string; audioMap: string } {
+  const dur = Math.max(0.5, inp.durationSec || 22);
+  const vChain = buildVideoNormChain(0, inp, options.width, options.height, options.aspect === '16:9', '[outv]');
+  const useAudio = inp.hasAudio && !options.forceSilence;
+  const aChain = useAudio
+    ? `[0:a]aresample=44100:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${dur.toFixed(3)},atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[outa]`
+    : `anullsrc=channel_layout=stereo:sample_rate=44100:d=${dur.toFixed(3)}[outa]`;
+  return {
+    filterComplex: `${vChain};${aChain}`,
+    videoMap: '[outv]',
+    audioMap: '[outa]',
+  };
+}
+
 export function buildChunkFilterComplex(
   chunk: PlannedStitchChunk,
-  options: { width: number; height: number; aspect: '16:9' | '9:16' }
+  options: { width: number; height: number; aspect: '16:9' | '9:16'; forceConcat?: boolean }
 ): { filterComplex: string; videoMap: string; audioMap: string } {
-  const { width, height, aspect } = options;
+  const { width, height, aspect, forceConcat = false } = options;
   const isLand = aspect === '16:9';
   const filterParts: string[] = [];
   const concatRefs: string[] = [];
 
   chunk.inputs.forEach((inp, i) => {
-    const exactMatch = inp.width === width && inp.height === height;
-    const needsAmbientBlur =
-      isLand && inp.width && inp.height && inp.width > 0 && inp.height > 0 && inp.width / inp.height < 1.25;
-
-    if (exactMatch) {
-      filterParts.push(`[${i}:v]setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`);
-    } else if (needsAmbientBlur) {
-      filterParts.push(
-        `[${i}:v]split=2[bg${i}][fg${i}];` +
-          `[bg${i}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=32,eq=brightness=-0.26:saturation=0.82[bgb${i}];` +
-          `[fg${i}]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs${i}];` +
-          `[bgb${i}][fgs${i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
-      );
-    } else {
-      filterParts.push(
-        `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1020,setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p[v${i}]`
-      );
-    }
+    const dur = Math.max(0.5, inp.durationSec || 22);
+    filterParts.push(buildVideoNormChain(i, inp, width, height, isLand, `[v${i}]`));
 
     if (inp.hasAudio) {
       filterParts.push(
-        `[${i}:a]aresample=44100:async=1,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
+        `[${i}:a]aresample=44100:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${dur.toFixed(3)},atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`
       );
     } else {
-      const dur = Math.max(1, inp.durationSec || 22);
       filterParts.push(`anullsrc=channel_layout=stereo:sample_rate=44100:d=${dur.toFixed(3)}[a${i}]`);
     }
     concatRefs.push(`[v${i}][a${i}]`);
@@ -229,27 +293,30 @@ export function buildChunkFilterComplex(
   const rawOutV = hasEdgeFades ? '[chunkv_pre]' : '[outv]';
   const rawOutA = hasEdgeFades ? '[chunka_pre]' : '[outa]';
 
+  const useXfade = !forceConcat && chunk.fadeSec > 0 && chunk.inputs.length >= 2;
   if (chunk.inputs.length === 1) {
     filterParts.push(`[v0]format=yuv420p${rawOutV}`);
     filterParts.push(`[a0]anull${rawOutA}`);
-  } else if (chunk.fadeSec > 0) {
+  } else if (useXfade) {
     let curV = '[v0]';
     let curA = '[a0]';
-    let accDur = Math.max(1, chunk.inputs[0].durationSec);
+    let accDur = Math.max(0.5, chunk.inputs[0].durationSec);
     for (let i = 1; i < chunk.inputs.length; i++) {
       const isLast = i === chunk.inputs.length - 1;
-      const offset = Math.max(0.1, accDur - chunk.fadeSec);
+      const curInputDur = Math.max(0.5, chunk.inputs[i].durationSec);
+      const safeFade = Math.min(chunk.fadeSec, accDur * 0.4, curInputDur * 0.4);
+      const offset = Math.max(0.1, Math.min(accDur - safeFade, accDur - 0.05));
       const outV = isLast ? '[outv_raw]' : `[vx${i}]`;
       const outA = isLast ? rawOutA : `[ax${i}]`;
       filterParts.push(
-        `${curV}[v${i}]xfade=transition=fade:duration=${chunk.fadeSec.toFixed(3)}:offset=${offset.toFixed(3)}${outV}`
+        `${curV}[v${i}]xfade=transition=fade:duration=${safeFade.toFixed(3)}:offset=${offset.toFixed(3)}${outV}`
       );
       filterParts.push(
-        `${curA}[a${i}]acrossfade=d=${chunk.fadeSec.toFixed(3)}:c1=tri:c2=tri${outA}`
+        `${curA}[a${i}]acrossfade=d=${safeFade.toFixed(3)}:c1=tri:c2=tri${outA}`
       );
       curV = outV;
       curA = outA;
-      accDur += Math.max(1, chunk.inputs[i].durationSec) - chunk.fadeSec;
+      accDur = offset + curInputDur;
     }
     filterParts.push(`[outv_raw]format=yuv420p${rawOutV}`);
   } else {
@@ -259,14 +326,19 @@ export function buildChunkFilterComplex(
   if (hasEdgeFades) {
     const vEdges: string[] = [];
     const aEdges: string[] = [];
+    const totalExpected = forceConcat
+      ? chunk.inputs.reduce((sum, x) => sum + Math.max(0.5, x.durationSec), 0)
+      : chunk.expectedDurationSec;
     if (chunk.fadeInHeadSec > 0) {
-      vEdges.push(`fade=t=in:st=0:d=${chunk.fadeInHeadSec.toFixed(3)}`);
-      aEdges.push(`afade=t=in:st=0:d=${chunk.fadeInHeadSec.toFixed(3)}`);
+      const fadeIn = Math.min(chunk.fadeInHeadSec, Math.max(0.1, totalExpected * 0.2));
+      vEdges.push(`fade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
+      aEdges.push(`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
     }
     if (chunk.fadeOutTailSec > 0) {
-      const tailStart = Math.max(0.5, chunk.expectedDurationSec - chunk.fadeOutTailSec);
-      vEdges.push(`fade=t=out:st=${tailStart.toFixed(3)}:d=${chunk.fadeOutTailSec.toFixed(3)}`);
-      aEdges.push(`afade=t=out:st=${tailStart.toFixed(3)}:d=${chunk.fadeOutTailSec.toFixed(3)}`);
+      const fadeOut = Math.min(chunk.fadeOutTailSec, Math.max(0.1, totalExpected * 0.2));
+      const tailStart = Math.max(0.2, totalExpected - fadeOut);
+      vEdges.push(`fade=t=out:st=${tailStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`);
+      aEdges.push(`afade=t=out:st=${tailStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`);
     }
     filterParts.push(`${rawOutV}${vEdges.join(',')},format=yuv420p[outv]`);
     filterParts.push(`${rawOutA}${aEdges.join(',')}[outa]`);

@@ -1293,7 +1293,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
           p: 0.99,
         });
 
-        const upParsed = await postBinaryWithRetry<{ fileName: string; durationSec?: number }>(
+        const upParsed = await postBinaryWithRetry<{ fileName: string; durationSec?: number | null; hasVideo?: boolean }>(
           `/api/compilations/chapters?ext=${out.ext}`,
           out.blob,
           out.ext === 'webm' ? 'video/webm' : 'video/mp4',
@@ -1302,12 +1302,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
         if (!upParsed.ok || !upParsed.data.fileName) {
           throw new Error(upParsed.data.error ?? `上传片段 ${seg.label} 失败`);
         }
+        if (upParsed.data.hasVideo === false) {
+          throw new Error(`片段 ${seg.label} 缺少有效视频画面，请刷新后重试。`);
+        }
 
         uploadedSegments.push({
           fileName: upParsed.data.fileName,
           title: segTitle,
           spec_id: specId,
-          duration_sec: upParsed.data.durationSec ?? seg.durationSec,
+          duration_sec:
+            typeof upParsed.data.durationSec === 'number' && upParsed.data.durationSec > 0
+              ? upParsed.data.durationSec
+              : seg.durationSec,
           kind: seg.kind,
           chapter_index: 'chapterIndex' in seg ? seg.chapterIndex : undefined,
         });

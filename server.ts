@@ -51,10 +51,12 @@ import {
 } from './src/server/upload-tasks.ts';
 import {
   buildChunkFilterComplex,
+  buildClipNormalizeFilterComplex,
   computeCompilationFadeSec,
   formatSubprocessError,
   parseFfprobeOutput,
   planCompilationStitch,
+  type ProbedMediaInfo,
   type StitchInputMeta,
 } from './src/server/ffmpeg-stitch.ts';
 import {
@@ -1840,9 +1842,17 @@ async function startServer() {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  async function probeMediaFile(
-    filePath: string
-  ): Promise<{ durationSec: number; hasAudio: boolean; width: number; height: number }> {
+  async function probeMediaFile(filePath: string): Promise<ProbedMediaInfo> {
+    const emptyProbe: ProbedMediaInfo = {
+      durationSec: 0,
+      audioDurationSec: 0,
+      hasVideo: false,
+      hasAudio: false,
+      videoPackets: null,
+      audioPackets: null,
+      width: 0,
+      height: 0,
+    };
     try {
       const { stdout } = await execFileAsync(
         'ffprobe',
@@ -1850,7 +1860,7 @@ async function startServer() {
           '-v',
           'error',
           '-show_entries',
-          'format=duration:stream=codec_type,width,height,duration,r_frame_rate,avg_frame_rate',
+          'format=duration:stream=codec_type,width,height,duration,r_frame_rate,avg_frame_rate,nb_frames',
           '-of',
           'json',
           filePath,
@@ -1858,35 +1868,188 @@ async function startServer() {
         { timeout: 15_000 }
       );
       const base = parseFfprobeOutput(stdout);
-      if (base.durationSec > 0) {
+      const needsPacketScan =
+        base.durationSec <= 0 ||
+        base.videoPackets === null ||
+        (base.hasAudio && base.audioPackets === null);
+
+      if (!needsPacketScan) {
         return base;
       }
-      // Fallback for headerless WebM (e.g. MediaRecorder) where format/stream duration is N/A
+
+      // Count actual video/audio packets to catch headerless WebM or empty-packet streams
       const { stdout: pktStdout } = await execFileAsync(
         'ffprobe',
         [
           '-v',
           'error',
-          '-select_streams',
-          'v:0',
           '-count_packets',
           '-show_entries',
-          'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,nb_read_packets',
+          'format=duration:stream=codec_type,width,height,duration,r_frame_rate,avg_frame_rate,nb_read_packets',
           '-of',
           'json',
           filePath,
         ],
-        { timeout: 20_000 }
+        { timeout: 25_000 }
       );
       const pktParsed = parseFfprobeOutput(pktStdout);
       return {
-        durationSec: pktParsed.durationSec,
-        hasAudio: base.hasAudio,
+        durationSec: base.durationSec > 0 ? base.durationSec : pktParsed.durationSec,
+        audioDurationSec: pktParsed.audioDurationSec || base.audioDurationSec,
+        hasVideo: pktParsed.hasVideo,
+        hasAudio: pktParsed.hasAudio,
+        videoPackets: pktParsed.videoPackets,
+        audioPackets: pktParsed.audioPackets,
         width: base.width || pktParsed.width,
         height: base.height || pktParsed.height,
       };
     } catch {
-      return { durationSec: 0, hasAudio: true, width: 0, height: 0 };
+      return emptyProbe;
+    }
+  }
+
+  async function verifyEncodedOutput(filePath: string): Promise<boolean> {
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size < 1024) return false;
+      const probed = await probeMediaFile(filePath);
+      return probed.hasVideo && probed.hasAudio;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runFfmpegEncode(
+    inputPaths: string[],
+    filterComplex: string,
+    videoMap: string,
+    audioMap: string,
+    outPath: string,
+    format: 'mpegts' | 'mp4'
+  ): Promise<void> {
+    const args: string[] = ['-y'];
+    for (const p of inputPaths) {
+      args.push('-i', p);
+    }
+    args.push(
+      '-filter_complex',
+      filterComplex,
+      '-map',
+      videoMap,
+      '-map',
+      audioMap,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '20',
+      '-vsync',
+      'cfr',
+      '-r',
+      '30',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2'
+    );
+    if (format === 'mpegts') {
+      args.push('-f', 'mpegts', outPath);
+    } else {
+      args.push('-movflags', '+faststart', outPath);
+    }
+    await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
+  }
+
+  async function renderChunkWithFallback(params: {
+    chunk: ReturnType<typeof planCompilationStitch>['chunks'][number];
+    width: number;
+    height: number;
+    aspect: '16:9' | '9:16';
+    outPath: string;
+    format: 'mpegts' | 'mp4';
+    workDir: string;
+    chunkLabel: string;
+  }): Promise<void> {
+    const { chunk, width, height, aspect, outPath, format, workDir, chunkLabel } = params;
+    const inputPaths = chunk.inputs.map((inp) => inp.path);
+
+    // Attempt 1: Primary filtergraph (xfade + acrossfade when chunk.fadeSec > 0)
+    const primary = buildChunkFilterComplex(chunk, { width, height, aspect });
+    let primaryErr: unknown = null;
+    try {
+      await runFfmpegEncode(inputPaths, primary.filterComplex, primary.videoMap, primary.audioMap, outPath, format);
+      if (await verifyEncodedOutput(outPath)) return;
+      primaryErr = new Error('输出片段缺少有效的视频或音频流');
+    } catch (err) {
+      primaryErr = err;
+    }
+
+    // Attempt 2: Retry with stream-safe concat=n=K:v=1:a=1 (avoids xfade/acrossfade stalls on quirky inputs)
+    if (chunk.fadeSec > 0 && chunk.inputs.length >= 2) {
+      try {
+        const concatBuilt = buildChunkFilterComplex(chunk, { width, height, aspect, forceConcat: true });
+        await runFfmpegEncode(
+          inputPaths,
+          concatBuilt.filterComplex,
+          concatBuilt.videoMap,
+          concatBuilt.audioMap,
+          outPath,
+          format
+        );
+        if (await verifyEncodedOutput(outPath)) return;
+      } catch {
+        // Fall through to per-clip normalization
+      }
+    }
+
+    // Attempt 3: Pre-normalize every clip in this chunk individually (with silence fallback if audio fails), then concat copy
+    const normPaths: string[] = [];
+    try {
+      for (let i = 0; i < chunk.inputs.length; i++) {
+        const inp = chunk.inputs[i];
+        const normPath = path.join(workDir, `norm-c${chunk.index}-i${i}.ts`);
+        const normPrimary = buildClipNormalizeFilterComplex(inp, { width, height, aspect });
+        let ok = false;
+        try {
+          await runFfmpegEncode([inp.path], normPrimary.filterComplex, normPrimary.videoMap, normPrimary.audioMap, normPath, 'mpegts');
+          ok = await verifyEncodedOutput(normPath);
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          const normSilent = buildClipNormalizeFilterComplex(inp, { width, height, aspect, forceSilence: true });
+          await runFfmpegEncode([inp.path], normSilent.filterComplex, normSilent.videoMap, normSilent.audioMap, normPath, 'mpegts');
+          if (!(await verifyEncodedOutput(normPath))) {
+            throw new Error(`第 ${i + 1} 段输入视频无法解码出有效画面`);
+          }
+        }
+        normPaths.push(normPath);
+      }
+
+      const normListPath = path.join(workDir, `norm-list-c${chunk.index}.txt`);
+      fs.writeFileSync(
+        normListPath,
+        normPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'),
+        'utf8'
+      );
+      const copyArgs = ['-y', '-f', 'concat', '-safe', '0', '-i', normListPath, '-c', 'copy'];
+      if (format === 'mp4') {
+        copyArgs.push('-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', outPath);
+      } else {
+        copyArgs.push('-f', 'mpegts', outPath);
+      }
+      await execFileAsync('ffmpeg', copyArgs, { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+      if (await verifyEncodedOutput(outPath)) return;
+      throw primaryErr ?? new Error('合并后的片段为空');
+    } catch (fallbackErr: unknown) {
+      throw new Error(formatSubprocessError(primaryErr ?? fallbackErr, chunkLabel, 'ffmpeg'));
     }
   }
 
@@ -1907,111 +2070,42 @@ async function startServer() {
       maxChunkInputs: 5,
     });
 
-    if (plan.chunks.length === 1) {
-      const chunk = plan.chunks[0];
-      const built = buildChunkFilterComplex(chunk, {
-        width: plan.width,
-        height: plan.height,
-        aspect: params.aspect,
-      });
-      const args: string[] = ['-y'];
-      for (const inp of chunk.inputs) {
-        args.push('-i', inp.path);
-      }
-      args.push(
-        '-filter_complex',
-        built.filterComplex,
-        '-map',
-        built.videoMap,
-        '-map',
-        built.audioMap,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '20',
-        '-r',
-        '30',
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ar',
-        '44100',
-        '-ac',
-        '2',
-        '-movflags',
-        '+faststart',
-        params.outMp4Path
-      );
-      try {
-        await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
-      } catch (err: unknown) {
-        throw new Error(formatSubprocessError(err, 'ffmpeg 拼接 16:9 成片失败', 'ffmpeg'));
-      }
-      return { estimatedTotalSec: plan.estimatedTotalSec };
-    }
-
     const workDirBase = params.tempDir || path.dirname(params.outMp4Path);
     const workDir = path.join(workDirBase, `stitch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
     fs.mkdirSync(workDir, { recursive: true });
     const tsPaths: string[] = [];
 
     try {
+      if (plan.chunks.length === 1) {
+        await renderChunkWithFallback({
+          chunk: plan.chunks[0],
+          width: plan.width,
+          height: plan.height,
+          aspect: params.aspect,
+          outPath: params.outMp4Path,
+          format: 'mp4',
+          workDir,
+          chunkLabel: 'ffmpeg 拼接 16:9 成片失败',
+        });
+        return { estimatedTotalSec: plan.estimatedTotalSec };
+      }
+
       for (let idx = 0; idx < plan.chunks.length; idx++) {
         const chunk = plan.chunks[idx];
         params.setPhase?.(
           `正在用 ffmpeg 拼接第 ${idx + 1}/${plan.chunks.length} 组片段（${chunk.inputs.length} 段 · ${plan.width}×${plan.height}）…`
         );
-        const built = buildChunkFilterComplex(chunk, {
+        const tsPath = path.join(workDir, `chunk-${idx}.ts`);
+        await renderChunkWithFallback({
+          chunk,
           width: plan.width,
           height: plan.height,
           aspect: params.aspect,
+          outPath: tsPath,
+          format: 'mpegts',
+          workDir,
+          chunkLabel: `第 ${idx + 1}/${plan.chunks.length} 组片段拼接失败`,
         });
-        const tsPath = path.join(workDir, `chunk-${idx}.ts`);
-        const args: string[] = ['-y'];
-        for (const inp of chunk.inputs) {
-          args.push('-i', inp.path);
-        }
-        args.push(
-          '-filter_complex',
-          built.filterComplex,
-          '-map',
-          built.videoMap,
-          '-map',
-          built.audioMap,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-crf',
-          '20',
-          '-r',
-          '30',
-          '-pix_fmt',
-          'yuv420p',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '192k',
-          '-ar',
-          '44100',
-          '-ac',
-          '2',
-          '-f',
-          'mpegts',
-          tsPath
-        );
-        try {
-          await execFileAsync('ffmpeg', args, { timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
-        } catch (err: unknown) {
-          throw new Error(
-            formatSubprocessError(err, `第 ${idx + 1}/${plan.chunks.length} 组片段拼接失败`, 'ffmpeg')
-          );
-        }
         tsPaths.push(tsPath);
       }
 
@@ -2073,12 +2167,24 @@ async function startServer() {
         fs.writeFileSync(filePath, req.body);
 
         const probed = await probeMediaFile(filePath);
+        if (!probed.hasVideo) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch {
+            // ignore
+          }
+          return res.status(400).json({
+            error: '上传的章节切片缺少有效视频画面（可能触发了浏览器实时录制异常），请刷新后改用最新版 Chrome/Edge 重试。',
+          });
+        }
+
         res.json({
           ok: true,
           fileName,
           ext,
           bytes: req.body.length,
-          durationSec: Number((probed.durationSec || 24).toFixed(2)),
+          durationSec: probed.durationSec > 0 ? Number(probed.durationSec.toFixed(2)) : null,
+          hasVideo: probed.hasVideo,
           hasAudio: probed.hasAudio,
         });
       } catch (err: unknown) {
@@ -2141,7 +2247,13 @@ async function startServer() {
             throw new Error(`章节临时文件不存在: ${safeName}`);
           }
           const probed = await probeMediaFile(fullPath);
-          const dur = probed.durationSec > 0 ? probed.durationSec : Math.max(1.8, Number(ch.duration_sec ?? 24));
+          if (!probed.hasVideo) {
+            throw new Error(`片段「${String(ch.title || safeName).slice(0, 40)}」缺少有效视频画面，请重新渲染该节目。`);
+          }
+          const dur =
+            probed.durationSec > 0
+              ? probed.durationSec
+              : Math.max(1.8, Math.min(180, Number(ch.duration_sec ?? 24)));
           inputs.push({
             path: fullPath,
             durationSec: dur,
