@@ -212,6 +212,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   const batchSectionRef = useRef<HTMLDivElement | null>(null);
   const compSectionRef = useRef<HTMLDivElement | null>(null);
+  const autoCreateSpecRef = useRef<string | null>(null);
+  const pendingSelectRenderIdRef = useRef<string | null>(null);
 
   const [studioTab, setStudioTab] = useState<'queue' | 'compilations' | 'media'>('queue');
   const [queueFilter, setQueueFilter] = useState<'all' | 'unrendered' | 'ready'>('all');
@@ -579,10 +581,27 @@ export const StudioView: React.FC<StudioViewProps> = ({
   }, [studioTab, activePreviewBuilt, previewPlaying, previewSound, previewTime]);
 
   useEffect(() => {
+    const pendingId = pendingSelectRenderIdRef.current;
+    if (!pendingId) return;
+    const idx = state.renders.findIndex((r) => r.id === pendingId);
+    if (idx >= 0) {
+      pendingSelectRenderIdRef.current = null;
+      setStudioTab('queue');
+      setQueueFilter('all');
+      setQueueSearch('');
+      setTunerOpen(true);
+      setSelectedRenderId(state.renders[idx].id);
+      setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
+      setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+    }
+  }, [state.renders]);
+
+  useEffect(() => {
     if (!initialIntent) return;
     if (initialIntent === 'batch_render') {
       setStudioTab('queue');
       setQueueFilter('all');
+      setQueueSearch('');
       if (unrenderedWbRenders[0]) {
         setSelectedRenderId(unrenderedWbRenders[0].id);
         const idx = state.renders.findIndex((r) => r.id === unrenderedWbRenders[0].id);
@@ -599,13 +618,26 @@ export const StudioView: React.FC<StudioViewProps> = ({
       onIntentConsumed?.();
     } else if (initialIntent.startsWith('render:')) {
       const targetRenderId = initialIntent.slice(7);
-      const idx = state.renders.findIndex((r) => r.id === targetRenderId);
+      let idx = state.renders.findIndex((r) => r.id === targetRenderId);
       setStudioTab('queue');
       setQueueFilter('all');
+      setQueueSearch('');
       setTunerOpen(true);
+      if (idx < 0) {
+        const linkedVideo = state.videos.find((v) => v.render_id === targetRenderId);
+        if (linkedVideo) {
+          idx = state.renders.findIndex((r) => r.spec_id === linkedVideo.spec_id);
+        }
+      }
       if (idx >= 0) {
         setSelectedRenderId(state.renders[idx].id);
         setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
+        setRenderActionMsg(null);
+      } else {
+        setRenderActionMsg({
+          ok: false,
+          text: '未在当前频道的渲染队列找到对应视频（可能已被清理或属于其他环境/频道），请在「创意库」或「今日待办」重新发起渲染。',
+        });
       }
       setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       onIntentConsumed?.();
@@ -614,15 +646,65 @@ export const StudioView: React.FC<StudioViewProps> = ({
       const idx = state.renders.findIndex((r) => r.spec_id === targetSpecId);
       setStudioTab('queue');
       setQueueFilter('all');
+      setQueueSearch('');
       setTunerOpen(true);
       if (idx >= 0) {
         setSelectedRenderId(state.renders[idx].id);
         setQueuePage(Math.floor(idx / QUEUE_PAGE_SIZE) + 1);
+        setRenderActionMsg(null);
+        setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+        onIntentConsumed?.();
+      } else {
+        const targetSpec = state.specs.find((s) => s.id === targetSpecId);
+        onIntentConsumed?.();
+        if (!targetSpec) {
+          setRenderActionMsg({
+            ok: false,
+            text: '未在当前频道找到该创作规格（可能已被删除或属于其他环境/频道）。',
+          });
+        } else if (autoCreateSpecRef.current !== targetSpecId) {
+          autoCreateSpecRef.current = targetSpecId;
+          setRenderActionMsg({
+            ok: true,
+            text: `正在为「${targetSpec.spec.publish.title}」自动创建渲染任务并定位…`,
+          });
+          void (async () => {
+            try {
+              const res = await fetch(`/api/specs/${encodeURIComponent(targetSpecId)}/render`, {
+                method: 'POST',
+              });
+              const parsed = await readJsonResponse<{ render?: { id?: string } }>(
+                res,
+                '自动创建渲染任务失败'
+              );
+              if (!parsed.ok) {
+                setRenderActionMsg({
+                  ok: false,
+                  text: parsed.data.error ?? '自动创建渲染任务失败',
+                });
+                return;
+              }
+              const createdId = parsed.data.render?.id;
+              if (createdId) pendingSelectRenderIdRef.current = createdId;
+              await onRefreshRef.current();
+              if (createdId) setSelectedRenderId(createdId);
+              setRenderActionMsg({
+                ok: true,
+                text: `已为「${targetSpec.spec.publish.title}」创建渲染任务并定位，可继续预览或导出成片。`,
+              });
+            } catch (err) {
+              setRenderActionMsg({
+                ok: false,
+                text: err instanceof Error ? err.message : '自动创建渲染任务失败',
+              });
+            } finally {
+              autoCreateSpecRef.current = null;
+            }
+          })();
+        }
       }
-      setTimeout(() => batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
-      onIntentConsumed?.();
     }
-  }, [initialIntent, onIntentConsumed, unrenderedWbRenders, state.renders]);
+  }, [initialIntent, onIntentConsumed, unrenderedWbRenders, state.renders, state.specs, state.videos]);
 
   const selectedRender =
     state.renders.find((r) => r.id === selectedRenderId) ?? state.renders[0] ?? null;
@@ -1420,7 +1502,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
           ok: true,
           text: parsed.data.alreadyExisted
             ? `防重拦截：该合集已存在于 YouTube (ID: ${parsed.data.compilation?.yt_video_id})，未重复上传与扣费。`
-            : `合集已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位。`,
+            : `合集已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位，已同步至「排期与配额」与首页「今日待办」。`,
         });
         await onRefresh();
       }

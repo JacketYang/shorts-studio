@@ -2709,9 +2709,12 @@ async function startServer() {
         const freshDb = loadDb();
         const freshComp = freshDb.compilations.find((c) => c.id === comp.id);
         if (!freshComp) throw new Error('合集记录已被删除');
+        const nowIso = new Date().toISOString();
         freshComp.yt_video_id = uploaded.ytVideoId;
         freshComp.privacy = uploaded.privacyStatus;
-        freshComp.published_at = uploaded.privacyStatus === 'public' ? new Date().toISOString() : null;
+        freshComp.uploaded_at = nowIso;
+        freshComp.scheduled_at = uploaded.publishAt ?? null;
+        freshComp.published_at = uploaded.privacyStatus === 'public' ? nowIso : null;
 
         const datePt = getPacificDateString();
         freshDb.quota_ledger.push({
@@ -2766,6 +2769,35 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '合集上传 YouTube 失败' });
+    }
+  });
+
+  app.post('/api/compilations/:id/verify-public', async (req, res) => {
+    try {
+      const db = loadDb();
+      const comp = db.compilations.find((c) => c.id === req.params.id);
+      if (!comp?.yt_video_id) {
+        return res.status(400).json({ error: '该合集尚未关联 YouTube 远端 ID' });
+      }
+      const channel = db.channels.find((c) => c.id === comp.channel_id);
+      if (!channel) return res.status(404).json({ error: '频道不存在' });
+      const accessToken =
+        channel.oauth_connected && channel.oauth_refresh_token_enc
+          ? await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc)
+          : undefined;
+      const check = await verifyYoutubeVideoPublicStatus({ accessToken, ytVideoId: comp.yt_video_id });
+      if (check.isPublic) {
+        channel.api_audit_verified = true;
+        if (channel.status === 'audit_pending') channel.status = 'connected';
+        comp.privacy = 'public';
+        comp.published_at = comp.published_at ?? new Date().toISOString();
+      } else if (check.privacyStatus === 'unlisted' || check.privacyStatus === 'private') {
+        comp.privacy = check.privacyStatus;
+      }
+      saveDb(db);
+      res.json({ ...check, compilation: comp });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '验证合集公开状态失败' });
     }
   });
 

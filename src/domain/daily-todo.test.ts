@@ -232,3 +232,232 @@ test('buildDailyTodoPlan excludes already-public remote videos from publishItems
   assert.equal(plan.commentItems[0].id, 'cmt-viewer-reply');
 });
 
+test('buildDailyTodoPlan syncs uploaded 16:9 compilation (private or public) into publishedToday and marks todo done', () => {
+  const nowMs = Date.parse('2026-12-05T10:00:00.000Z'); // 18:00 UTC+8 on 2026-12-05
+
+  const privateUploadedComp = {
+    id: 'cmp-today-priv',
+    channel_id: 'ch-1',
+    title: 'Pendulum Wave Compilation (3 Chapters)',
+    aspect: '16:9' as const,
+    render_ids: ['s1', 's2', 's3'],
+    duration_sec: 165,
+    chapters: [
+      { timecode: '00:00', title: 'Wave 1', spec_id: 's1', render_id: 'r1', duration_sec: 55 },
+      { timecode: '00:55', title: 'Wave 2', spec_id: 's2', render_id: 'r2', duration_sec: 55 },
+      { timecode: '01:50', title: 'Wave 3', spec_id: 's3', render_id: 'r3', duration_sec: 55 },
+    ],
+    description_text: '00:00 Wave 1',
+    file_ready: true,
+    file_bytes: 24_000_000,
+    yt_video_id: 'realCompId01',
+    privacy: 'private' as const,
+    uploaded_at: '2026-12-05T08:00:00.000Z',
+    published_at: null,
+    created_at: '2026-12-04T08:00:00.000Z',
+  };
+
+  const planPrivate = buildDailyTodoPlan({
+    oauthConnected: true,
+    lastSyncedAt: '2026-12-05T09:00:00.000Z',
+    remoteVideos: [],
+    specs: [],
+    renders: [],
+    videos: [],
+    compilations: [privateUploadedComp],
+    comments: [],
+    quota: { remaining_units: 8400, daily_limit: 10000 },
+    nowMs,
+  });
+
+  assert.equal(planPrivate.publishedToday.length, 1);
+  assert.equal(planPrivate.publishedToday[0].kind, 'compilation');
+  assert.equal(planPrivate.publishedToday[0].aspect, '16:9');
+  assert.equal(planPrivate.publishedToday[0].ytVideoId, 'realCompId01');
+  assert.equal(planPrivate.publishedToday[0].privacy, 'private');
+  const compOpPriv = planPrivate.opsItems.find((o) => o.id === 'upload_16x9_compilation');
+  assert.ok(compOpPriv);
+  assert.equal(compOpPriv?.done, true);
+  assert.equal(compOpPriv?.targetTab, 'calendar');
+  assert.match(compOpPriv?.badgeZh ?? '', /今日已传\(私享\)/);
+
+  const publicUploadedComp = {
+    ...privateUploadedComp,
+    id: 'cmp-today-pub',
+    privacy: 'public' as const,
+    published_at: '2026-12-05T09:30:00.000Z',
+  };
+
+  const planPublic = buildDailyTodoPlan({
+    oauthConnected: true,
+    lastSyncedAt: '2026-12-05T09:00:00.000Z',
+    remoteVideos: [],
+    specs: [],
+    renders: [],
+    videos: [],
+    compilations: [publicUploadedComp],
+    comments: [],
+    quota: { remaining_units: 8400, daily_limit: 10000 },
+    nowMs,
+  });
+
+  const compOpPub = planPublic.opsItems.find((o) => o.id === 'upload_16x9_compilation');
+  assert.ok(compOpPub);
+  assert.equal(compOpPub?.done, true);
+  assert.match(compOpPub?.badgeZh ?? '', /今日已发/);
+});
+
+test('buildDailyTodoPlan falls back to spec:<specId> when an unrendered video has a missing render record', () => {
+  const nowMs = Date.parse('2026-12-05T10:00:00.000Z');
+  const staleVideo: VideoRecord = {
+    id: 'vid-missing-rnd',
+    channel_id: 'ch-1',
+    spec_id: 'spec-target-99',
+    render_id: 'rnd-deleted-99',
+    yt_video_id: null,
+    idempotency_key: 'idem-missing-rnd',
+    scheduled_at: '2026-12-05T12:00:00.000Z',
+    published_at: null,
+    state: 'scheduled',
+    privacy: 'public',
+    title: 'Target Video Missing Render',
+    description: 'desc',
+    first_comment: '',
+    first_comment_posted: false,
+    quota_deferred: false,
+  };
+
+  // When a workbench render exists for spec_id with media_ready=false, target that exact render ID
+  const unrenderedPlan = buildDailyTodoPlan({
+    oauthConnected: true,
+    remoteVideos: [],
+    specs: [],
+    renders: [
+      {
+        id: 'rnd-live-99',
+        channel_id: 'ch-1',
+        spec_id: 'spec-target-99',
+        template_version: '1.0.0',
+        status: 'completed',
+        worker: 'browser-workbench',
+        started_at: '2026-12-05T09:00:00.000Z',
+        ended_at: '2026-12-05T09:01:00.000Z',
+        duration_ms: 400,
+        sim_hash: 'h',
+        file_sha256: 'sha',
+        events: [],
+        qa_checks: [],
+        qa_passed: true,
+        novelty: {
+          score: 85,
+          verdict: 'pass',
+          violations: [],
+          similarity: { visual_phash_distance: 20, melody_similarity: 0.2, text_jaccard: 0.1 },
+          suggested_changes: [],
+        },
+        workbench_meta: {
+          id: 'wb-r1',
+          base_id: 'wb-r1',
+          engine: 'pendwave',
+          theme: 0,
+          seed: 42,
+          category: 'pendulum',
+          cat_label: 'Pendulum',
+          hook: 'Watch',
+          filename: 'pendwave.mp4',
+          duration_sec: 24,
+          params: {},
+        },
+        media_ready: false,
+      },
+    ],
+    videos: [staleVideo],
+    compilations: [],
+    comments: [],
+    quota: { remaining_units: 10000, daily_limit: 10000 },
+    nowMs,
+  });
+
+  assert.equal(unrenderedPlan.publishItems[0].targetTab, 'studio');
+  assert.equal(unrenderedPlan.publishItems[0].targetIntent, 'render:rnd-live-99');
+  assert.equal(unrenderedPlan.publishItems[0].mediaReady, false);
+
+  // Also test opsItems flagship reserve when renderId is null -> uses spec:<specId>
+  const specOnly: SpecRecord = {
+    id: 'spec-ready-42',
+    channel_id: 'ch-1',
+    spec_hash: 'hash-42',
+    schema_version: 'videospec/1',
+    series_id: null,
+    episode: null,
+    status: 'spec_ready',
+    created_at: '2026-12-05T08:00:00.000Z',
+    updated_at: '2026-12-05T08:00:00.000Z',
+    spec: {
+      schema: 'videospec/1',
+      spec_key: 'pw-42',
+      channel_slug: 'physics-music',
+      concept: {
+        working_title: '15 Pendulums Align at 24s',
+        hook_line: 'Wait for it',
+        hook_style: 'countdown',
+        payoff: 'align',
+        emotion: 'satisfying',
+        series: null,
+        novelty_notes: 'new',
+      },
+      format: {
+        aspect: '9:16',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        duration_sec: 24,
+        loop: { enabled: true, mode: 'visual-return' },
+      },
+      scene: {
+        template: 'pendulum-wave',
+        template_version: '1.0.0',
+        seed: 42,
+        style: { palette: { family: 'neon', colors: ['#00F5D4'] } },
+        params: {},
+      },
+      timeline: [],
+      audio: { mode: 'none', mix: { target_lufs: -14, true_peak_db: -1 } },
+      publish: {
+        title: '15 Pendulums Align at 24s',
+        description: 'desc',
+        tags: [],
+        made_for_kids: false,
+        contains_synthetic_media: false,
+        default_language: 'en',
+      },
+      axes: {
+        mechanic: 'pendulum-wave',
+        arena: 'wave-beam',
+        rule: 'harmonic-align',
+        music_piece: 'canon',
+        hook_style: 'countdown',
+        title_pattern: 'statement',
+        ending: 'loop',
+      },
+      provenance: { generator: { kind: 'human' }, created_at: '2026-12-05T08:00:00.000Z' },
+    },
+  };
+
+  const reservePlan = buildDailyTodoPlan({
+    oauthConnected: true,
+    remoteVideos: [],
+    specs: [specOnly],
+    renders: [],
+    videos: [],
+    compilations: [],
+    comments: [],
+    quota: { remaining_units: 10000, daily_limit: 10000 },
+    nowMs,
+  });
+
+  assert.equal(reservePlan.publishItems[0].kind, 'recommended_render');
+  assert.equal(reservePlan.publishItems[0].targetTab, 'studio');
+  assert.equal(reservePlan.publishItems[0].targetIntent, 'spec:spec-ready-42');
+});
+

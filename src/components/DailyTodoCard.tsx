@@ -164,6 +164,45 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
     }
   };
 
+  const handleNavigateAction = async (
+    targetTab: string,
+    targetIntent: string | undefined,
+    key: string
+  ) => {
+    if (targetTab === 'studio' && targetIntent?.startsWith('spec:')) {
+      const specId = targetIntent.slice(5);
+      const existingRender = state.renders.find((r) => r.spec_id === specId);
+      if (existingRender) {
+        onNavigate('studio', `render:${existingRender.id}`);
+        return;
+      }
+      setBusyKey(key);
+      setNotice(null);
+      try {
+        const res = await fetch(`/api/specs/${encodeURIComponent(specId)}/render`, {
+          method: 'POST',
+        });
+        const parsed = await readJsonResponse<{ render?: { id?: string } }>(
+          res,
+          '创建渲染任务失败'
+        );
+        if (!parsed.ok) {
+          setNotice({ ok: false, text: parsed.data.error ?? '创建渲染任务失败' });
+          return;
+        }
+        await onRefresh?.();
+        const createdId = parsed.data.render?.id;
+        onNavigate('studio', createdId ? `render:${createdId}` : `spec:${specId}`);
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : '创建渲染任务失败' });
+      } finally {
+        setBusyKey(null);
+      }
+      return;
+    }
+    onNavigate(targetTab, targetIntent);
+  };
+
   return (
     <section
       data-testid="daily-todo-card"
@@ -240,23 +279,61 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
 
             {plan.publishedToday.length > 0 && (
               <div className="space-y-1.5">
-                {plan.publishedToday.map((pv) => (
-                  <div
-                    key={pv.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                      <span className="font-mono text-[10px] font-semibold text-emerald-800 shrink-0">
-                        {shortCode('视频', pv.id)}
+                {plan.publishedToday.map((pv) => {
+                  const isComp = pv.kind === 'compilation';
+                  const isRealYt = Boolean(pv.ytVideoId && !pv.ytVideoId.startsWith('YT_'));
+                  const isScheduled =
+                    pv.privacy === 'private' &&
+                    Boolean(pv.scheduledAt && Date.parse(pv.scheduledAt) > Date.now());
+                  const statusLabel =
+                    pv.privacy === 'unlisted'
+                      ? '今日已传(不公开)'
+                      : isScheduled
+                        ? '今日已传·定时公开'
+                        : pv.privacy === 'private'
+                          ? '今日已传(私享)'
+                          : '今日已发';
+                  return (
+                    <div
+                      key={`${pv.kind ?? 'video'}:${pv.id}`}
+                      data-testid={`daily-todo-published-${pv.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                        <span className="font-mono text-[10px] font-semibold text-emerald-800 shrink-0">
+                          {shortCode(isComp ? '合集' : '视频', pv.id)}
+                        </span>
+                        {isComp && (
+                          <span className="rounded border border-sky-200 bg-sky-50 px-1 py-px font-mono text-[10px] font-semibold text-sky-800 shrink-0">
+                            {pv.aspect ?? '16:9'}
+                          </span>
+                        )}
+                        <span className="font-medium text-emerald-950 truncate">{pv.title}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-emerald-700 shrink-0">
+                        {statusLabel}
+                        {pv.ytVideoId && (
+                          isRealYt ? (
+                            <>
+                              {' · '}
+                              <a
+                                href={`https://studio.youtube.com/video/${pv.ytVideoId}/edit`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="underline hover:text-emerald-900"
+                              >
+                                {pv.ytVideoId}
+                              </a>
+                            </>
+                          ) : (
+                            ` · ${pv.ytVideoId}`
+                          )
+                        )}
                       </span>
-                      <span className="font-medium text-emerald-950 truncate">{pv.title}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-emerald-700 shrink-0">
-                      今日已发 {pv.ytVideoId ? `· ${pv.ytVideoId}` : ''}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -327,10 +404,11 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
                       <span className="text-[11px] text-slate-600">{item.reasonZh}</span>
                       <button
                         type="button"
-                        onClick={() => onNavigate(item.targetTab, item.targetIntent)}
-                        className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        disabled={busyKey === `pub:${item.id}`}
+                        onClick={() => void handleNavigateAction(item.targetTab, item.targetIntent, `pub:${item.id}`)}
+                        className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                       >
-                        {item.ctaLabelZh} ↗
+                        {busyKey === `pub:${item.id}` ? '创建渲染中…' : `${item.ctaLabelZh} ↗`}
                       </button>
                     </div>
                   </div>
@@ -399,10 +477,11 @@ export const DailyTodoCard: React.FC<DailyTodoCardProps> = ({ state, onRefresh, 
                     </div>
                     <button
                       type="button"
-                      onClick={() => onNavigate(op.targetTab, op.targetIntent)}
-                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      disabled={busyKey === `op:${op.id}`}
+                      onClick={() => void handleNavigateAction(op.targetTab, op.targetIntent, `op:${op.id}`)}
+                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
-                      {op.ctaLabelZh}
+                      {busyKey === `op:${op.id}` ? '创建渲染中…' : op.ctaLabelZh}
                     </button>
                   </div>
                 );

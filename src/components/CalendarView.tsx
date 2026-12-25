@@ -14,7 +14,7 @@ import {
   UploadCloud,
   CalendarClock,
 } from 'lucide-react';
-import type { VideoRecord } from '../domain/types';
+import type { CompilationRecord, VideoRecord } from '../domain/types';
 import type { StudioState } from '../types/ui';
 import { checkPublishSpacing, MIN_PUBLISH_SPACING_HOURS } from '../domain/quota';
 import {
@@ -25,6 +25,15 @@ import {
   zonedWallTimeToUtc,
 } from '../domain/timezone';
 import { postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
+import {
+  buildCalendarEntries,
+  describeCompilationPublishStatus,
+  filterCalendarEntries,
+  isCalendarEntryOnDay,
+  isCompilationUploaded,
+  isRealYoutubeId,
+} from '../lib/calendar-items';
+import { formatMediaBytes, formatMediaDuration } from '../lib/rendered-media';
 import { PaginationBar, paginateSlice } from './PaginationBar';
 import {
   UTC8_TZ,
@@ -32,7 +41,6 @@ import {
   formatUtc8DateTime,
   formatUtc8Time,
   formatUtc8WeekdayLabel,
-  matchesSearchTokens,
   privacyLabel,
   shortCode,
   toUtc8WallDateKey,
@@ -56,6 +64,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploadingVideoId, setUploadingVideoId] = useState<string | null>(null);
+  const [uploadingCompId, setUploadingCompId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'uploaded' | 'failed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -105,6 +114,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
   const [renderingId, setRenderingId] = useState<string | null>(null);
   const [renderProgress, setRenderProgress] = useState<{ stage: string; p: number } | null>(null);
 
+  const allCalendarEntries = useMemo(
+    () =>
+      buildCalendarEntries({
+        videos: state.videos,
+        compilations: state.compilations,
+        remoteVideos: state.remote_videos,
+      }),
+    [state.videos, state.compilations, state.remote_videos]
+  );
+
   const weekDays = useMemo(() => {
     const todayKey = toUtc8WallDateKey(new Date());
     const startUtc8 = zonedWallTimeToUtc(`${todayKey}T00:00`, UTC8_TZ) ?? new Date();
@@ -112,40 +131,114 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
       const d = new Date(startUtc8.getTime() + i * 86400_000);
       const key = toUtc8WallDateKey(d);
       const label = formatUtc8WeekdayLabel(d);
-      const items = state.videos.filter((v) => toUtc8WallDateKey(v.scheduled_at) === key);
+      const items = allCalendarEntries.filter((entry) => isCalendarEntryOnDay(entry, key));
       return { key, label, items };
     });
-  }, [state.videos]);
+  }, [allCalendarEntries]);
 
-  const filteredVideos = useMemo(() => {
-    return state.videos.filter((v) => {
-      const hasRealYt = Boolean(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_')));
-      if (statusFilter === 'pending' && (hasRealYt || v.state === 'failed' || v.state === 'withdrawn')) {
-        return false;
-      }
-      if (statusFilter === 'uploaded' && !hasRealYt) {
-        return false;
-      }
-      if (statusFilter === 'failed' && v.state !== 'failed') {
-        return false;
-      }
-      if (!searchQuery.trim()) return true;
-      return matchesSearchTokens(
+  const filteredEntries = useMemo(
+    () =>
+      filterCalendarEntries(allCalendarEntries, {
+        statusFilter,
         searchQuery,
-        [v.title, v.yt_video_id],
-        [
-          { prefix: '排期', id: v.id },
-          { prefix: '规格', id: v.spec_id },
-          { prefix: '渲染', id: v.render_id },
-        ]
-      );
-    });
-  }, [state.videos, statusFilter, searchQuery]);
-
-  const pagedVideos = useMemo(
-    () => paginateSlice(filteredVideos, page, PAGE_SIZE),
-    [filteredVideos, page]
+        remoteVideos: state.remote_videos,
+      }),
+    [allCalendarEntries, statusFilter, searchQuery, state.remote_videos]
   );
+
+  const pendingCount = useMemo(
+    () =>
+      filterCalendarEntries(allCalendarEntries, {
+        statusFilter: 'pending',
+        searchQuery: '',
+        remoteVideos: state.remote_videos,
+      }).length,
+    [allCalendarEntries, state.remote_videos]
+  );
+
+  const uploadedCount = useMemo(
+    () =>
+      filterCalendarEntries(allCalendarEntries, {
+        statusFilter: 'uploaded',
+        searchQuery: '',
+        remoteVideos: state.remote_videos,
+      }).length,
+    [allCalendarEntries, state.remote_videos]
+  );
+
+  const failedCount = useMemo(
+    () => state.videos.filter((v) => v.state === 'failed').length,
+    [state.videos]
+  );
+
+  const pagedEntries = useMemo(
+    () => paginateSlice(filteredEntries, page, PAGE_SIZE),
+    [filteredEntries, page]
+  );
+
+  const handlePublishCompilation = async (cmp: CompilationRecord) => {
+    if (isRealYoutubeId(cmp.yt_video_id)) {
+      setStatusMsg(`防重拦截：16:9 合集已上传至 YouTube (${cmp.yt_video_id})，请勿重复上传。`);
+      return;
+    }
+    setBusy(true);
+    setUploadingCompId(cmp.id);
+    setStatusMsg('正在后台上传 16:9 合集至 YouTube，请勿重复点击…');
+    try {
+      const parsed = await postUploadWithPolling<{
+        compilation?: CompilationRecord;
+        quotaCharged?: number;
+        alreadyExisted?: boolean;
+      }>(
+        `/api/compilations/${cmp.id}/publish-youtube`,
+        { action: 'publish_now' },
+        {
+          targetKey: `comp:${cmp.id}`,
+          fallbackError: '合集上传 YouTube 失败',
+          onProgress: (prog) => {
+            const sec = Math.floor(prog.elapsed_ms / 1000);
+            setStatusMsg(`${prog.phase}（已耗时 ${sec}s）`);
+          },
+        }
+      );
+      if (!parsed.ok) {
+        setStatusMsg(parsed.data.error ?? '合集上传 YouTube 失败');
+      } else if (parsed.data.alreadyExisted) {
+        setStatusMsg(
+          `防重拦截：该 16:9 合集已存在于 YouTube (${parsed.data.compilation?.yt_video_id})，未重复上传与扣费。`
+        );
+      } else {
+        setStatusMsg(
+          `16:9 合集已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位，已同步至排期与首页待办。`
+        );
+      }
+      await onRefresh();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `合集上传异常：${err.message}` : '合集上传请求失败');
+    } finally {
+      setBusy(false);
+      setUploadingCompId(null);
+    }
+  };
+
+  const handleVerifyCompilationPublic = async (cmp: CompilationRecord) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const r = await fetch(`/api/compilations/${cmp.id}/verify-public`, { method: 'POST' });
+      const d = await r.json();
+      setStatusMsg(
+        r.ok
+          ? `16:9 合集远端公开校验：${privacyLabel(d.privacyStatus)} (${d.isPublic ? '已公开，项目已验证' : '仍为私享'})`
+          : d.error ?? '校验失败'
+      );
+      await onRefresh();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? `校验公开失败：${err.message}` : '校验公开请求失败');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePublishAction = async (
     videoId: string,
@@ -388,7 +481,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               YouTube API 项目配额台账 ({state.quota.date_pt} PT)
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              按太平洋时间午夜重置 · 每次上传预扣 1,600 单位 · 全局上传上限 {state.quota.global_daily_upload_cap} 条/天（所有频道合计）
+              按太平洋时间午夜重置 · Shorts 与 16:9 合集上传均预扣 1,600 单位 · 全局上传上限 {state.quota.global_daily_upload_cap} 条/天（所有频道合计）
             </p>
           </div>
           <div className="text-right font-mono tabular-nums">
@@ -414,7 +507,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
             }`}
           >
             <List className="h-3.5 w-3.5" />
-            排期与上传队列 ({state.videos.length})
+            排期与上传队列 ({allCalendarEntries.length}
+            {state.compilations.length > 0 ? ` · 含 ${state.compilations.length} 条 16:9` : ''})
           </button>
           <button
             type="button"
@@ -449,7 +543,48 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 </span>
               </div>
               <div className="space-y-2">
-                {day.items.map((item) => {
+                {day.items.map((entry) => {
+                  if (entry.kind === 'compilation') {
+                    const cmp = entry.compilation;
+                    const pubInfo = describeCompilationPublishStatus(cmp, state.remote_videos);
+                    return (
+                      <div key={`cmp:${cmp.id}`} className="rounded border border-sky-200 bg-sky-50/60 p-2 text-xs space-y-1.5 min-w-0 overflow-hidden">
+                        <div className="space-y-0.5 font-mono text-[10px] text-sky-700 tabular-nums">
+                          <div>{formatUtc8Time(entry.displayTimeIso)} UTC+8</div>
+                          <div className="truncate font-sans text-[10px] font-medium text-sky-800" title={pubInfo.detail}>
+                            {pubInfo.label}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="inline-block whitespace-nowrap rounded bg-white px-1 py-px font-mono text-[10px] text-sky-800 ring-1 ring-sky-200">
+                              {shortCode('合集', cmp.id)}
+                            </span>
+                            <span className="inline-block whitespace-nowrap rounded bg-sky-100 px-1 py-px font-mono text-[10px] font-semibold text-sky-900">
+                              {cmp.aspect ?? '16:9'}
+                            </span>
+                          </div>
+                          <div className="font-medium text-slate-900 leading-snug line-clamp-2 break-words" title={cmp.title}>
+                            {cmp.title}
+                          </div>
+                        </div>
+                        {isRealYoutubeId(cmp.yt_video_id ?? entry.matchedRemote?.yt_video_id) ? (
+                          <a
+                            href={`https://studio.youtube.com/video/${cmp.yt_video_id ?? entry.matchedRemote?.yt_video_id}/edit`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 underline hover:text-emerald-900"
+                          >
+                            查看 YT Studio
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <div className="text-[11px] text-sky-700">待上传 16:9 长视频</div>
+                        )}
+                      </div>
+                    );
+                  }
+                  const item = entry.video;
                   const pubInfo = describeVideoPublishStatus(item, state.remote_videos);
                   return (
                     <div key={item.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-xs space-y-1 min-w-0 overflow-hidden">
@@ -494,16 +629,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
             <div className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
               {[
-                { id: 'all', label: `全部 (${state.videos.length})` },
-                {
-                  id: 'pending',
-                  label: `待上传 (${state.videos.filter((v) => !(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_'))) && v.state !== 'failed' && v.state !== 'withdrawn').length})`,
-                },
-                {
-                  id: 'uploaded',
-                  label: `已传 YT (${state.videos.filter((v) => Boolean(v.yt_video_id && !(v.state === 'failed' && v.yt_video_id.startsWith('YT_')))).length})`,
-                },
-                { id: 'failed', label: `失败/待恢复 (${state.videos.filter((v) => v.state === 'failed').length})` },
+                { id: 'all', label: `全部 (${allCalendarEntries.length})` },
+                { id: 'pending', label: `待上传 (${pendingCount})` },
+                { id: 'uploaded', label: `已传 YT (${uploadedCount})` },
+                { id: 'failed', label: `失败/待恢复 (${failedCount})` },
               ].map((flt) => (
                 <button
                   key={flt.id}
@@ -527,9 +656,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="搜索标题、排期/规格/渲染标识或 YT ID…"
+              placeholder="搜索标题、编号、合集或 YT ID…"
               aria-label="搜索排期队列"
-              className="w-48 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+              className="w-60 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
             />
           </div>
 
@@ -545,7 +674,140 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {pagedVideos.items.map((v) => {
+              {pagedEntries.items.map((entry) => {
+                if (entry.kind === 'compilation') {
+                  const cmp = entry.compilation;
+                  const pubInfo = describeCompilationPublishStatus(cmp, state.remote_videos);
+                  const ytId = isRealYoutubeId(cmp.yt_video_id)
+                    ? cmp.yt_video_id!
+                    : entry.matchedRemote?.yt_video_id ?? null;
+                  const isLockedOnYoutube = isCompilationUploaded(cmp, state.remote_videos);
+                  const isUploadingComp = uploadingCompId === cmp.id;
+                  const fileReady = cmp.file_ready !== false;
+                  return (
+                    <tr
+                      key={`cmp:${cmp.id}`}
+                      data-testid={`calendar-compilation-row-${cmp.id}`}
+                      className="bg-sky-50/20 hover:bg-sky-50/50"
+                    >
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                        <div>{formatUtc8DateTime(entry.displayTimeIso)}</div>
+                        <div className="text-[10px] text-slate-400">UTC+8 · {entry.displayTimeLabel}</div>
+                      </td>
+                      <td className="px-4 py-3 min-w-[240px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            title={`合集 ID: ${cmp.id}`}
+                            className="inline-block rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shrink-0"
+                          >
+                            {shortCode('合集', cmp.id)}
+                          </span>
+                          <span className="inline-block rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 shrink-0">
+                            {cmp.aspect ?? '16:9'} 合集
+                          </span>
+                          <span className="font-medium text-slate-900">{cmp.title}</span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                          <span
+                            className={
+                              fileReady
+                                ? 'text-emerald-700'
+                                : isLockedOnYoutube
+                                  ? 'text-slate-500'
+                                  : 'text-amber-700'
+                            }
+                          >
+                            {cmp.chapters.length} 章节 · {formatMediaDuration(cmp.duration_sec)} ·{' '}
+                            {fileReady
+                              ? `MP4 ${formatMediaBytes(cmp.file_bytes)}`
+                              : isLockedOnYoutube
+                                ? '本地缓存已清理'
+                                : '文件待重合成'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <span
+                          title={pubInfo.detail}
+                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${pubInfo.toneClass}`}
+                        >
+                          {pubInfo.label}
+                        </span>
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          可见性：{privacyLabel(pubInfo.effectivePrivacy)}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {ytId ? (
+                          <a
+                            href={`https://studio.youtube.com/video/${ytId}/edit`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
+                          >
+                            {ytId}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          '未上传'
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-[280px]">
+                          {isUploadingComp ? (
+                            <span className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-800 whitespace-nowrap shrink-0">
+                              <UploadCloud className="h-3.5 w-3.5 animate-pulse" />
+                              后台上传中…
+                            </span>
+                          ) : isLockedOnYoutube ? (
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0">
+                              已传 YT · 防重锁定
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy || !fileReady || !state.channel.oauth_connected}
+                              onClick={() => void handlePublishCompilation(cmp)}
+                              className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 disabled:opacity-40"
+                            >
+                              <UploadCloud className="h-3.5 w-3.5" />
+                              上传至 YouTube
+                            </button>
+                          )}
+                          {isRealYoutubeId(cmp.yt_video_id) && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleVerifyCompilationPublic(cmp)}
+                              className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-40"
+                            >
+                              校验公开
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`cmp-${cmp.id}`, cmp.description_text)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                          >
+                            <Copy className="h-3 w-3" />
+                            {copiedField === `cmp-${cmp.id}` ? '已复制' : '复制章节'}
+                          </button>
+                          {fileReady && (
+                            <a
+                              href={`/api/compilations/${cmp.id}/mp4`}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3 w-3" />
+                              下载 MP4
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }
+
+                const v = entry.video;
                 const render = state.renders.find((r) => r.id === v.render_id);
                 const isWorkbench = Boolean(render?.workbench_meta);
                 const isRenderingThis = renderingId === v.id;
@@ -765,12 +1027,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
                 </tr>
                 );
               })}
-              {filteredVideos.length === 0 && (
+              {filteredEntries.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
-                    {state.videos.length === 0
-                      ? '暂无排期视频，请先在审核队列通过一条视频。'
-                      : '当前筛选下没有匹配的排期视频，可清空搜索词或切换状态筛选。'}
+                    {allCalendarEntries.length === 0
+                      ? '暂无排期视频或 16:9 合集，请先在审核队列通过视频或在制作与渲染页合成合集。'
+                      : '当前筛选下没有匹配的排期记录，可清空搜索词或切换状态筛选。'}
                   </td>
                 </tr>
               )}
@@ -778,9 +1040,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
           </table>
           </div>
           <PaginationBar
-            page={pagedVideos.page}
+            page={pagedEntries.page}
             pageSize={PAGE_SIZE}
-            totalItems={pagedVideos.totalItems}
+            totalItems={pagedEntries.totalItems}
             onPageChange={setPage}
           />
         </div>

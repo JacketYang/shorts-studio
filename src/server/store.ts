@@ -3236,6 +3236,12 @@ export function mergeWorkspaceSnapshot(
       if (!existingCmp.yt_video_id && cmp.yt_video_id) {
         existingCmp.yt_video_id = cmp.yt_video_id;
       }
+      if (!existingCmp.uploaded_at && cmp.uploaded_at) {
+        existingCmp.uploaded_at = cmp.uploaded_at;
+      }
+      if (!existingCmp.scheduled_at && cmp.scheduled_at) {
+        existingCmp.scheduled_at = cmp.scheduled_at;
+      }
       if (!existingCmp.published_at && cmp.published_at) {
         existingCmp.published_at = cmp.published_at;
       }

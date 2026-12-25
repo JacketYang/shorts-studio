@@ -67,6 +67,10 @@ export interface DailyTodoPlan {
     title: string;
     ytVideoId: string | null;
     publishedAt: string | null;
+    kind?: 'video' | 'compilation';
+    aspect?: '16:9' | '9:16';
+    privacy?: 'public' | 'unlisted' | 'private';
+    scheduledAt?: string | null;
   }>;
   publishItems: DailyTodoPublishItem[];
   commentItems: DailyTodoCommentItem[];
@@ -201,8 +205,18 @@ export function buildDailyTodoPlan(params: {
 
   const publishedTodayMap = new Map<
     string,
-    { id: string; title: string; ytVideoId: string | null; publishedAt: string | null }
+    {
+      id: string;
+      title: string;
+      ytVideoId: string | null;
+      publishedAt: string | null;
+      kind?: 'video' | 'compilation';
+      aspect?: '16:9' | '9:16';
+      privacy?: 'public' | 'unlisted' | 'private';
+      scheduledAt?: string | null;
+    }
   >();
+  const seenPublishedYtIds = new Set<string>();
   for (const v of params.videos) {
     if (v.state === 'withdrawn') continue;
     const matchedRemote = findMatchedPublicRemote(v.yt_video_id, v.title);
@@ -210,12 +224,59 @@ export function buildDailyTodoPlan(params: {
     if (!effectivePublished) continue;
     const pubAt = v.published_at ?? matchedRemote?.published_at ?? v.scheduled_at;
     if (toUtc8DateKey(pubAt) === dateUtc8) {
+      const ytId = matchedRemote?.yt_video_id ?? v.yt_video_id;
+      if (ytId && !ytId.startsWith('YT_')) seenPublishedYtIds.add(ytId);
       publishedTodayMap.set(v.id, {
         id: v.id,
         title: v.title,
-        ytVideoId: matchedRemote?.yt_video_id ?? v.yt_video_id,
+        ytVideoId: ytId,
         publishedAt: pubAt,
+        kind: 'video',
+        aspect: '9:16',
+        privacy: matchedRemote?.privacy ?? v.privacy,
+        scheduledAt: v.scheduled_at,
       });
+    }
+  }
+  const compUploadedTodayList: Array<{
+    comp: CompilationRecord;
+    ytVideoId: string | null;
+    privacy: 'public' | 'unlisted' | 'private';
+    effectiveAt: string;
+  }> = [];
+  for (const cmp of params.compilations) {
+    const matchedRemote = findMatchedPublicRemote(cmp.yt_video_id, cmp.title);
+    const hasRealYt = Boolean(
+      (cmp.yt_video_id && !cmp.yt_video_id.startsWith('YT_')) || matchedRemote
+    );
+    if (!hasRealYt) continue;
+    const ytId = matchedRemote?.yt_video_id ?? cmp.yt_video_id ?? null;
+    const effectivePrivacy = matchedRemote?.privacy ?? cmp.privacy ?? 'private';
+    const effectiveAt =
+      cmp.published_at ??
+      matchedRemote?.published_at ??
+      cmp.uploaded_at ??
+      cmp.created_at;
+    if (toUtc8DateKey(effectiveAt) === dateUtc8) {
+      compUploadedTodayList.push({
+        comp: cmp,
+        ytVideoId: ytId,
+        privacy: effectivePrivacy,
+        effectiveAt,
+      });
+      if (!ytId || !seenPublishedYtIds.has(ytId)) {
+        if (ytId) seenPublishedYtIds.add(ytId);
+        publishedTodayMap.set(`cmp:${cmp.id}`, {
+          id: cmp.id,
+          title: cmp.title,
+          ytVideoId: ytId,
+          publishedAt: effectiveAt,
+          kind: 'compilation',
+          aspect: cmp.aspect ?? '16:9',
+          privacy: effectivePrivacy,
+          scheduledAt: cmp.scheduled_at ?? null,
+        });
+      }
     }
   }
   const publishedToday = Array.from(publishedTodayMap.values());
@@ -259,7 +320,7 @@ export function buildDailyTodoPlan(params: {
                 ? '已到排期时间窗口，可直接执行上传发布'
                 : '今日计划排期视频，就绪后可按窗口发布',
       targetTab: !mediaReady ? 'studio' : 'calendar',
-      targetIntent: !mediaReady && (rnd?.id ?? v.render_id) ? `render:${rnd?.id ?? v.render_id}` : undefined,
+      targetIntent: !mediaReady ? (rnd ? `render:${rnd.id}` : `spec:${v.spec_id}`) : undefined,
       ctaLabelZh: !mediaReady ? '先渲染 1080p MP4' : v.state === 'failed' ? '断点续传发布' : '前往排期上传',
       done: false,
     });
@@ -419,9 +480,14 @@ export function buildDailyTodoPlan(params: {
     ctaLabelZh: syncedToday ? '查看最新视频数据' : '去同步视频数据',
   });
 
-  // 3b. Unpublished 16:9 Compilation or missing 16:9 Compilation
-  const unpublishedComp = params.compilations.find((c) => !c.yt_video_id);
-  const publishedComps = params.compilations.filter((c) => Boolean(c.yt_video_id));
+  // 3b. Unpublished 16:9 Compilation, today's uploaded 16:9 Compilation, or missing 16:9 Compilation
+  const unpublishedComp = params.compilations.find(
+    (c) => !c.yt_video_id && !findMatchedPublicRemote(null, c.title)
+  );
+  const uploadedComps = params.compilations.filter((c) =>
+    Boolean(c.yt_video_id || findMatchedPublicRemote(null, c.title))
+  );
+  const latestCompToday = compUploadedTodayList[0];
   if (unpublishedComp) {
     opsItems.push({
       id: 'upload_16x9_compilation',
@@ -435,15 +501,44 @@ export function buildDailyTodoPlan(params: {
       targetIntent: 'native_16x9_comp',
       ctaLabelZh: '去发布 16:9 合集',
     });
-  } else if (publishedComps.length < 3) {
+  } else if (latestCompToday) {
+    const isPublic = latestCompToday.privacy === 'public';
+    const isScheduled =
+      !isPublic &&
+      Boolean(
+        latestCompToday.comp.scheduled_at &&
+          Date.parse(latestCompToday.comp.scheduled_at) > nowMs
+      );
+    opsItems.push({
+      id: 'upload_16x9_compilation',
+      done: true,
+      checkMode: 'auto',
+      priority: 'P2',
+      badgeZh: isPublic
+        ? `今日已发 · 长片 ${uploadedComps.length}/3`
+        : isScheduled
+          ? `今日已定时 · 长片 ${uploadedComps.length}/3`
+          : `今日已传(私享) · 长片 ${uploadedComps.length}/3`,
+      titleZh: isPublic
+        ? `16:9 横版合集「${latestCompToday.comp.title}」已同步发布`
+        : isScheduled
+          ? `16:9 横版合集「${latestCompToday.comp.title}」已上传并定时公开`
+          : `16:9 横版合集「${latestCompToday.comp.title}」已上传 YT（待设公开）`,
+      detailZh: isPublic
+        ? `已同步至排期与配额（YT ID: ${latestCompToday.ytVideoId ?? '—'}）；建议在高播 Shorts 的 Related Video 中挂载该合集引流。`
+        : `已同步至排期与配额并防重锁定（YT ID: ${latestCompToday.ytVideoId ?? '—'}）；公开后可在排期与配额点「校验公开」。`,
+      targetTab: 'calendar',
+      ctaLabelZh: '查看排期与配额',
+    });
+  } else if (uploadedComps.length < 3) {
     opsItems.push({
       id: 'build_16x9_compilation',
       done: false,
       checkMode: 'auto',
       priority: 'P2',
-      badgeZh: `长片 ${publishedComps.length}/3`,
+      badgeZh: `长片 ${uploadedComps.length}/3`,
       titleZh: '合成并发布下一条 16:9 原生横版长视频合集',
-      detailZh: `当前已发布合集 ${publishedComps.length} 条（Gate A 目标 ≥ 3 条、均时长 ≥ 2.5 分钟），优先串接钟摆波/落球高留存片段。`,
+      detailZh: `当前已发布合集 ${uploadedComps.length} 条（Gate A 目标 ≥ 3 条、均时长 ≥ 2.5 分钟），优先串接钟摆波/落球高留存片段。`,
       targetTab: 'studio',
       targetIntent: 'native_16x9_comp',
       ctaLabelZh: '去合成 16:9 合集',
