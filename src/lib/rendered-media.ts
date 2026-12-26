@@ -32,6 +32,8 @@ export interface RenderedMediaItem {
   chaptersCount?: number;
   chaptersSummary?: string;
   descriptionText?: string;
+  thumbnailUrl?: string | null;
+  thumbnailUploaded?: boolean;
 }
 
 export function formatMediaBytes(bytes: number | null | undefined): string {
@@ -93,6 +95,10 @@ export function buildRenderedMediaItems(params: {
       chaptersCount: cmp.chapters.length,
       chaptersSummary: cmp.chapters.map((c) => `${c.timecode} ${c.title}`).join(' | '),
       descriptionText: cmp.description_text,
+      thumbnailUrl: cmp.has_thumbnail
+        ? `/api/compilations/${encodeURIComponent(cmp.id)}/thumbnail?v=${encodeURIComponent(cmp.created_at)}`
+        : null,
+      thumbnailUploaded: Boolean(cmp.thumbnail_uploaded),
     });
   }
 

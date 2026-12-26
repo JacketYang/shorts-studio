@@ -63,6 +63,7 @@ import {
   sanitizeUiErrorMessage,
 } from '../lib/api-fetch';
 import { buildRenderedMediaItems, formatMediaBytes } from '../lib/rendered-media';
+import { LongformStudioPanel } from './LongformStudioPanel';
 import {
   arenaLabel,
   describeSpecPublishStage,
@@ -175,11 +176,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [nativeExcludeOffset, setNativeExcludeOffset] = useState(0);
   const [episodeContinuity, setEpisodeContinuity] = useState<EpisodeContinuityMode>('unified_dark');
   const [episodeThemeIdx, setEpisodeThemeIdx] = useState<number>(EPISODE_DEFAULT_THEME_IDX['pendulum-hypnosis']);
-  const [includeIntro, setIncludeIntro] = useState(true);
-  const [includeBumpers, setIncludeBumpers] = useState(true);
+  const [includeIntro, setIncludeIntro] = useState(false);
+  const [includeBumpers, setIncludeBumpers] = useState(false);
   const [includeOutro, setIncludeOutro] = useState(true);
   const [episodeChapters, setEpisodeChapters] = useState<EpisodeChapterItem[]>([]);
-  const [previewSegId, setPreviewSegId] = useState<string>('intro');
+  const [previewSegId, setPreviewSegId] = useState<string>('');
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewSound, setPreviewSound] = useState(true);
   const [previewTime, setPreviewTime] = useState(1.8);
@@ -443,7 +444,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
     () =>
       buildEpisodePlan(episodeChapters, {
         episodeTitle: nativeCompTitle || activeThemePreset.defaultTitle,
-        episodeSubtitle: activeThemePreset.summaryZh,
+        episodeSubtitle: activeThemePreset.subtitleEn,
         continuityMode: episodeContinuity,
         unifiedThemeIdx: episodeThemeIdx,
         includeIntro,
@@ -454,7 +455,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       episodeChapters,
       nativeCompTitle,
       activeThemePreset.defaultTitle,
-      activeThemePreset.summaryZh,
+      activeThemePreset.subtitleEn,
       episodeContinuity,
       episodeThemeIdx,
       includeIntro,
@@ -487,7 +488,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       if (activePreviewSeg.kind === 'intro') {
         const scene = buildEpisodeIntroScene({
           title: nativeCompTitle || activeThemePreset.defaultTitle,
-          subtitle: activeThemePreset.summaryZh,
+          subtitle: activeThemePreset.subtitleEn,
           theme: th,
           totalDurationLabel,
           chapters: episodeChapters.map((c, idx) => ({
@@ -1296,7 +1297,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         if (seg.kind === 'intro') {
           scene = buildEpisodeIntroScene({
             title: nativeCompTitle || activeThemePreset.defaultTitle,
-            subtitle: activeThemePreset.summaryZh,
+            subtitle: activeThemePreset.subtitleEn,
             theme: th,
             totalDurationLabel,
             chapters: episodeChapters.map((c, idx) => ({
@@ -1480,9 +1481,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
     setCompMsg({ ok: true, text: '正在启动后台上传合集至 YouTube，请勿重复点击…' });
     try {
       const parsed = await postUploadWithPolling<{
-        compilation?: { yt_video_id?: string; privacy?: string };
+        compilation?: { yt_video_id?: string; privacy?: string; thumbnail_uploaded?: boolean };
         quotaCharged?: number;
         alreadyExisted?: boolean;
+        thumbnailUploaded?: boolean;
+        thumbnailWarning?: string;
       }>(
         `/api/compilations/${compId}/publish-youtube`,
         { action: 'publish_now' },
@@ -1498,11 +1501,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
       if (!parsed.ok) {
         setCompMsg({ ok: false, text: parsed.data.error ?? '上传 YouTube 失败' });
       } else {
+        const thumbNote = parsed.data.thumbnailUploaded
+          ? '，自定义 1280×720 封面已同步上传'
+          : parsed.data.thumbnailWarning
+            ? `（${parsed.data.thumbnailWarning}）`
+            : '';
         setCompMsg({
           ok: true,
           text: parsed.data.alreadyExisted
-            ? `防重拦截：该合集已存在于 YouTube (ID: ${parsed.data.compilation?.yt_video_id})，未重复上传与扣费。`
-            : `合集已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位，已同步至「排期与配额」与首页「今日待办」。`,
+            ? `防重拦截：该长视频已存在于 YouTube (ID: ${parsed.data.compilation?.yt_video_id})，未重复上传与扣费。`
+            : `长视频已上传至 YouTube (ID: ${parsed.data.compilation?.yt_video_id} · 状态 ${parsed.data.compilation?.privacy})，消耗配额 ${parsed.data.quotaCharged ?? 0} 单位${thumbNote}，已同步至「排期与配额」与首页「今日待办」。`,
         });
         await onRefresh();
       }
@@ -2110,20 +2118,35 @@ export const StudioView: React.FC<StudioViewProps> = ({
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <MonitorPlay className="h-4 w-4 text-slate-700" />
-              16:9 长视频合集生成器 (突破 Gate A 3 项长视频指标)
+              16:9 原生横版长视频工坊（单主题连续进化 + 自定义封面）
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              模式 A 直接用工坊 26 种引擎的原生 16:9 横屏画布渲染高留存 22–30s 章节并由 ffmpeg 自动拼接；模式 B 可拼接队列中已出片视频（自动适配 16:9）。
+              专为高完播与高点击率重做：单镜头连续递进 4 个阶段，自动生成 1280×720 封面 JPG 并在上传 YouTube 时一并提交。
             </p>
           </div>
         </div>
+
+        <LongformStudioPanel
+          channelId={state.channel.id}
+          disabled={batchRendering || busy}
+          onRenderingChange={setNativeRendering}
+          onBuilt={async (info) => {
+            setLastBuiltCompilationId(info.id);
+            setCompMsg({
+              ok: true,
+              text: `16:9 连续长片「${info.title}」(${info.durationSec}s${info.hasThumbnail ? ' · 含 1280×720 自定义封面' : ''}) 已就绪！可试播、下载或直接上传至 YouTube。`,
+            });
+            await onRefresh();
+          }}
+          onError={(msg) => setCompMsg({ ok: false, text: msg })}
+        />
 
         {serverStitchStatus && !nativeRendering && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
             <div className="flex items-center gap-2">
               <Clock className="h-3.5 w-3.5 text-sky-700 shrink-0" />
               <span>
-                检测到后台仍有 16:9 合集任务正在执行：{serverStitchStatus.phase}
+                检测到后台仍有 16:9 长视频任务正在执行：{serverStitchStatus.phase}
               </span>
             </div>
             <span className="font-mono text-[11px] font-semibold tabular-nums">
@@ -2132,6 +2155,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         )}
 
+        {/* Legacy Multi-Clip Stitchers tucked cleanly inside collapsible disclosure */}
+        <details className="rounded-lg border border-slate-200 bg-slate-50/40">
+          <summary className="cursor-pointer select-none px-4 py-2.5 text-xs font-medium text-slate-600 hover:text-slate-900">
+            旧版工具：多片段拼接（不推荐作为主力长视频，仅作备用）
+          </summary>
+          <div className="space-y-4 border-t border-slate-200 p-4">
         {/* Mode A: Native 16:9 Widescreen Episode Production Studio */}
         <div
           data-testid="native-16x9-compilation-builder"
@@ -2752,6 +2781,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
             </button>
           </div>
         </form>
+          </div>
+        </details>
 
         {compMsg && (
           <div
@@ -2804,7 +2835,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 const isCompPublishing = publishingCompId === cmp.id;
                 const fileReady = cmp.file_ready !== false;
                 return (
-                <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                <div key={cmp.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                  {cmp.has_thumbnail && (
+                    <img
+                      src={`/api/compilations/${encodeURIComponent(cmp.id)}/thumbnail?v=${encodeURIComponent(cmp.created_at)}`}
+                      alt={`${cmp.title} cover`}
+                      className="h-14 w-24 shrink-0 rounded border border-slate-200 object-cover bg-slate-950"
+                      loading="lazy"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
@@ -2817,7 +2856,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         {cmp.aspect ?? '16:9'}
                       </span>
                       <span className="font-medium text-slate-900">
-                        {cmp.title} ({cmp.chapters.length} 章节 · {cmp.duration_sec}s)
+                        {cmp.title} ({cmp.chapters.length} 阶段 · {cmp.duration_sec}s)
                       </span>
                       <span
                         className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
@@ -2828,6 +2867,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       >
                         {fileReady ? `MP4 ${formatMediaBytes(cmp.file_bytes)}` : '文件待重合成'}
                       </span>
+                      {cmp.has_thumbnail && (
+                        <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                          {cmp.thumbnail_uploaded ? '封面已传 YT' : '封面已就绪'}
+                        </span>
+                      )}
                       {cmp.yt_video_id && (
                         <a
                           href={`https://studio.youtube.com/video/${cmp.yt_video_id}/edit`}
@@ -2855,6 +2899,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       <Play className="h-3 w-3" />
                       成片库试播
                     </button>
+                    {cmp.has_thumbnail && (
+                      <a
+                        href={`/api/compilations/${cmp.id}/thumbnail`}
+                        download={`${cmp.id}-thumbnail.jpg`}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Download className="h-3 w-3" />
+                        封面 JPG
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleCopyChapters(cmp.id, cmp.description_text)}
@@ -2868,7 +2922,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      下载合集 MP4
+                      下载 MP4
                     </a>
                     {isCompLocked ? (
                       <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 whitespace-nowrap">

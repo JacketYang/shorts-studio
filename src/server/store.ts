@@ -3245,6 +3245,18 @@ export function mergeWorkspaceSnapshot(
       if (!existingCmp.published_at && cmp.published_at) {
         existingCmp.published_at = cmp.published_at;
       }
+      if (!existingCmp.tags?.length && cmp.tags?.length) {
+        existingCmp.tags = [...cmp.tags];
+      }
+      if (!existingCmp.format_id && cmp.format_id) {
+        existingCmp.format_id = cmp.format_id;
+      }
+      if (!existingCmp.has_thumbnail && cmp.has_thumbnail) {
+        existingCmp.has_thumbnail = cmp.has_thumbnail;
+      }
+      if (!existingCmp.thumbnail_uploaded && cmp.thumbnail_uploaded) {
+        existingCmp.thumbnail_uploaded = cmp.thumbnail_uploaded;
+      }
       if (cmp.privacy && cmp.privacy === 'public' && existingCmp.privacy !== 'public') {
         existingCmp.privacy = 'public';
       }

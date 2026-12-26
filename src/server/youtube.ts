@@ -708,6 +708,33 @@ export async function resumableUploadVideoToYoutube(params: {
   };
 }
 
+export async function uploadThumbnailToYoutube(params: {
+  accessToken: string;
+  ytVideoId: string;
+  imagePath: string;
+  contentType?: 'image/jpeg' | 'image/png';
+}): Promise<void> {
+  const imageBuf = fs.readFileSync(params.imagePath);
+  const contentType =
+    params.contentType ?? (params.imagePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+  const res = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(params.ytVideoId)}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': contentType,
+        'Content-Length': String(imageBuf.byteLength),
+      },
+      body: imageBuf,
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`上传自定义缩略图失败 (${res.status}): ${errText.slice(0, 300)}`);
+  }
+}
+
 export async function postFirstCommentOnYoutube(params: {
   accessToken: string;
   ytChannelId: string;

@@ -122,6 +122,7 @@ import {
   syncRemoteVideosFromYoutubeApi,
   updateYoutubeVideoMetadata,
   updateYoutubeVideoPrivacy,
+  uploadThumbnailToYoutube,
   verifyYoutubeVideoPublicStatus,
   YoutubeAuthError,
 } from './src/server/youtube.ts';
@@ -2199,12 +2200,22 @@ async function startServer() {
       const {
         channelId,
         title,
+        description: customDescription,
+        tags: customTags,
+        formatId,
+        thumbnailDataUrl,
+        noCrossfade = false,
         chapters: rawChapters,
         resolution = '720',
         async: useAsync = false,
       } = (req.body ?? {}) as {
         channelId?: string;
         title?: string;
+        description?: string;
+        tags?: string[];
+        formatId?: string;
+        thumbnailDataUrl?: string;
+        noCrossfade?: boolean;
         resolution?: '720' | '1080';
         async?: boolean;
         chapters?: Array<{
@@ -2265,7 +2276,7 @@ async function startServer() {
           rawMeta.push({ ch, safeName, dur });
         }
 
-        const fadeSec = computeCompilationFadeSec(inputs);
+        const fadeSec = noCrossfade ? 0 : computeCompilationFadeSec(inputs);
         const stitchPlan = planCompilationStitch(inputs, {
           aspect: '16:9',
           resolution: resolution === '1080' ? '1080' : '720',
@@ -2360,18 +2371,42 @@ async function startServer() {
           }
         }
 
+        let hasThumbnail = false;
+        if (typeof thumbnailDataUrl === 'string' && thumbnailDataUrl.startsWith('data:image/')) {
+          const m = thumbnailDataUrl.match(/^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=]+)$/);
+          if (m) {
+            const imgBuf = Buffer.from(m[2], 'base64');
+            if (imgBuf.byteLength > 1024 && imgBuf.byteLength <= 2 * 1024 * 1024) {
+              const ext = m[1] === 'png' ? 'png' : 'jpg';
+              const thumbPath = path.join(curDirs.compilationsDir, `${compId}.${ext}`);
+              fs.writeFileSync(thumbPath, imgBuf);
+              hasThumbnail = true;
+            }
+          }
+        }
+
         const fileBytes = fs.existsSync(outMp4Path) ? fs.statSync(outMp4Path).size : null;
         const rawCompTitle = String(
-          title || `Satisfying Physics & Music Simulations (${chapters.length} Loops, 16:9)`
+          title || `Satisfying Physics & Music Simulations (${chapters.length} Loops)`
         )
           .trim()
           .slice(0, 100);
-        const rawDescriptionText = `${rawCompTitle}\n\nChapters:\n${chapters
-          .map((c) => `${c.timecode} ${c.title}`)
-          .join('\n')}\n\nWatch in 16:9 widescreen — pure deterministic physics & synthesized acoustic audio.\n#satisfying #physics #music`;
+        const rawDescriptionText =
+          typeof customDescription === 'string' && customDescription.trim().length >= 10
+            ? customDescription.trim()
+            : `${rawCompTitle}\n\nChapters:\n${chapters
+                .map((c) => `${c.timecode} ${c.title}`)
+                .join('\n')}\n\nDeterministic physics & synthesized stereo audio.\n#satisfying #physics #music`;
+        const cleanTags = Array.isArray(customTags)
+          ? customTags
+              .map((t) => String(t ?? '').trim())
+              .filter(Boolean)
+              .slice(0, 12)
+          : undefined;
         const cleanCompMeta = sanitizeYoutubeSnippet({
           title: rawCompTitle,
           description: rawDescriptionText,
+          tags: cleanTags,
         });
         const compTitle = cleanCompMeta.title;
         const descriptionText = cleanCompMeta.description;
@@ -2392,6 +2427,10 @@ async function startServer() {
           yt_video_id: null,
           privacy: 'private',
           published_at: null,
+          tags: cleanCompMeta.tags.length > 0 ? cleanCompMeta.tags : undefined,
+          format_id: typeof formatId === 'string' && formatId.trim() ? formatId.trim() : undefined,
+          has_thumbnail: hasThumbnail,
+          thumbnail_uploaded: false,
           created_at: new Date().toISOString(),
         };
         latestDb.compilations.unshift(record);
@@ -2693,18 +2732,45 @@ async function startServer() {
           quota_deferred: false,
         };
 
-        setPhase('正在上传 16:9 合集长视频至 YouTube…');
+        setPhase('正在上传 16:9 长视频至 YouTube…');
+        const effectiveTags =
+          Array.isArray(comp.tags) && comp.tags.length > 0
+            ? comp.tags
+            : ['physics simulation', 'pendulum wave', 'satisfying physics', 'harmonic motion', 'ambient music'];
         const uploaded = await resumableUploadVideoToYoutube({
           accessToken,
           mp4Path,
           video: pseudoVideo,
-          tags: ['physics simulation', 'pendulum wave', 'satisfying', 'ambient music', 'study music', 'compilation'],
+          tags: effectiveTags,
           categoryId: '24',
           madeForKids: false,
           containsSyntheticMedia: false,
           defaultLanguage: 'en',
           publishMode: uploadPublishMode,
         });
+
+        let thumbnailUploaded = false;
+        let thumbnailWarning: string | undefined;
+        const jpgThumb = path.join(dirs.compilationsDir, `${comp.id}.jpg`);
+        const pngThumb = path.join(dirs.compilationsDir, `${comp.id}.png`);
+        const existingThumbPath = fs.existsSync(jpgThumb) ? jpgThumb : fs.existsSync(pngThumb) ? pngThumb : null;
+        if (existingThumbPath) {
+          setPhase('正在自动上传 1280×720 自定义封面…');
+          try {
+            await uploadThumbnailToYoutube({
+              accessToken,
+              ytVideoId: uploaded.ytVideoId,
+              imagePath: existingThumbPath,
+              contentType: existingThumbPath.endsWith('.png') ? 'image/png' : 'image/jpeg',
+            });
+            thumbnailUploaded = true;
+          } catch (thumbErr) {
+            thumbnailWarning =
+              thumbErr instanceof Error
+                ? `视频已上传，但自定义封面未生效（${thumbErr.message}）`
+                : '视频已上传，但自定义封面未生效';
+          }
+        }
 
         const freshDb = loadDb();
         const freshComp = freshDb.compilations.find((c) => c.id === comp.id);
@@ -2715,6 +2781,8 @@ async function startServer() {
         freshComp.uploaded_at = nowIso;
         freshComp.scheduled_at = uploaded.publishAt ?? null;
         freshComp.published_at = uploaded.privacyStatus === 'public' ? nowIso : null;
+        if (existingThumbPath) freshComp.has_thumbnail = true;
+        if (thumbnailUploaded) freshComp.thumbnail_uploaded = true;
 
         const datePt = getPacificDateString();
         freshDb.quota_ledger.push({
@@ -2738,6 +2806,7 @@ async function startServer() {
             aspect: freshComp.aspect ?? '16:9',
             privacy: uploaded.privacyStatus,
             publishAt: uploaded.publishAt,
+            thumbnailUploaded,
           },
           at: new Date().toISOString(),
         });
@@ -2747,6 +2816,8 @@ async function startServer() {
           realUpload: true,
           quotaCharged: YOUTUBE_QUOTA_COSTS['videos.insert'],
           publishAt: uploaded.publishAt,
+          thumbnailUploaded,
+          thumbnailWarning,
         };
       };
 
@@ -2799,6 +2870,70 @@ async function startServer() {
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '验证合集公开状态失败' });
     }
+  });
+
+  app.post('/api/compilations/:id/thumbnail', async (req, res) => {
+    try {
+      const db = loadDb();
+      const comp = db.compilations.find((c) => c.id === req.params.id);
+      if (!comp) return res.status(404).json({ error: '长视频记录不存在' });
+      const { dataUrl } = (req.body ?? {}) as { dataUrl?: string };
+      if (typeof dataUrl !== 'string') {
+        return res.status(400).json({ error: '缺少封面图片 dataUrl' });
+      }
+      const m = dataUrl.match(/^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) {
+        return res.status(400).json({ error: '封面格式仅支持 JPG 或 PNG' });
+      }
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.byteLength < 1024 || buf.byteLength > 2 * 1024 * 1024) {
+        return res.status(400).json({ error: '封面大小需在 1KB ~ 2MB 之间' });
+      }
+      const dirs = resolveMediaDirectories(db.storage_config);
+      const ext = m[1] === 'png' ? 'png' : 'jpg';
+      const thumbPath = path.join(dirs.compilationsDir, `${comp.id}.${ext}`);
+      fs.writeFileSync(thumbPath, buf);
+      comp.has_thumbnail = true;
+
+      let uploadedToYt = false;
+      let thumbnailWarning: string | undefined;
+      if (comp.yt_video_id && !comp.yt_video_id.startsWith('YT_')) {
+        const channel = db.channels.find((c) => c.id === comp.channel_id);
+        if (channel?.oauth_connected && channel.oauth_refresh_token_enc) {
+          try {
+            const accessToken = await getValidAccessTokenForChannel(channel.id, channel.oauth_refresh_token_enc);
+            await uploadThumbnailToYoutube({
+              accessToken,
+              ytVideoId: comp.yt_video_id,
+              imagePath: thumbPath,
+              contentType: ext === 'png' ? 'image/png' : 'image/jpeg',
+            });
+            comp.thumbnail_uploaded = true;
+            uploadedToYt = true;
+          } catch (err) {
+            thumbnailWarning = err instanceof Error ? err.message : '同步封面至 YouTube 失败';
+          }
+        }
+      }
+      saveDb(db);
+      res.json({ compilation: comp, uploadedToYt, thumbnailWarning });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '保存封面失败' });
+    }
+  });
+
+  app.get('/api/compilations/:id/thumbnail', (req, res) => {
+    const db = loadDb();
+    const comp = db.compilations.find((c) => c.id === req.params.id);
+    if (!comp) return res.status(404).json({ error: '长视频记录不存在' });
+    const dirs = resolveMediaDirectories(db.storage_config);
+    const jpgPath = path.join(dirs.compilationsDir, `${comp.id}.jpg`);
+    const pngPath = path.join(dirs.compilationsDir, `${comp.id}.png`);
+    const found = fs.existsSync(jpgPath) ? jpgPath : fs.existsSync(pngPath) ? pngPath : null;
+    if (!found) return res.status(404).json({ error: '尚未生成自定义封面' });
+    return res.sendFile(found, {
+      headers: { 'Content-Type': found.endsWith('.png') ? 'image/png' : 'image/jpeg' },
+    });
   });
 
   app.get('/api/compilations/:id/mp4', (req, res) => {

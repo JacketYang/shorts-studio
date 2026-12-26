@@ -651,6 +651,10 @@ export interface CompilationRecord {
   uploaded_at?: string | null;
   scheduled_at?: string | null;
   published_at?: string | null;
+  tags?: string[];
+  format_id?: string;
+  has_thumbnail?: boolean;
+  thumbnail_uploaded?: boolean;
   created_at: string;
 }
 

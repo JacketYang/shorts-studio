@@ -250,6 +250,18 @@ export const RenderedMediaGallery: React.FC<RenderedMediaGalleryProps> = ({
                     </span>
                   </div>
 
+                  {/* Real 16:9 custom thumbnail preview if generated */}
+                  {item.thumbnailUrl && (
+                    <div className="overflow-hidden rounded border border-slate-200 bg-slate-950">
+                      <img
+                        src={item.thumbnailUrl}
+                        alt={`${item.title} thumbnail`}
+                        className="aspect-video w-full object-cover block"
+                        loading="lazy"
+                      />
+                    </div>
+                  )}
+
                   {/* Primary Title */}
                   <h3 className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2" title={item.title}>
                     {item.title}

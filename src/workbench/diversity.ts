@@ -506,6 +506,7 @@ export interface CompilationThemePreset {
   id: CompilationThemeId;
   labelZh: string;
   summaryZh: string;
+  subtitleEn: string;
   defaultTitle: string;
   engines: string[];
 }
@@ -515,28 +516,32 @@ export const COMPILATION_THEME_PRESETS: CompilationThemePreset[] = [
     id: 'pendulum-hypnosis',
     labelZh: '钟摆谐振 & 轨道催眠',
     summaryZh: '全章统一为周期摆动、相位对齐与双摆/轨道几何运动，视觉气质高度一致，适合深度专注与助眠长播放。',
-    defaultTitle: 'Hypnotic Pendulum Waves & Orbital Harmonies (16:9 Deep Focus)',
+    subtitleEn: 'Phase-locked pendulum waves, double pendulums, and harmonic orbital loops in stereo.',
+    defaultTitle: 'Watch 15 Pendulums Drift Into Chaos and Snap Back Into Sync',
     engines: ['pendwave', 'orbits', 'dpend', 'lissa', 'spiro', 'epicycle'],
   },
   {
     id: 'classical-arcade',
     labelZh: '古典名曲物理奏乐马拉松',
     summaryZh: '全章围绕可辨识古典名曲（弹跳/雨滴/圆环/卡农/裂变）按不重复曲目串联，靠“听歌+猜曲名”拉满完播。',
-    defaultTitle: 'Classical Masterpieces Played by Physics Simulations (16:9 No-Ads)',
+    subtitleEn: 'Iconic classical melodies performed by real-time physics collisions and bouncing spheres.',
+    defaultTitle: 'Classical Masterpieces Played by Real-Time Physics Simulations',
     engines: ['hop', 'rain', 'ring', 'canon', 'multiply'],
   },
   {
     id: 'kinetic-chain',
     labelZh: '声波驻波 & 几何共振精选',
     summaryZh: '全章聚焦克拉尼驻波、引力井、多声部节奏与三维环面动力学，声画张力连贯统一。',
-    defaultTitle: 'Mind-Bending Geometry, Polyrhythms & Acoustic Resonance (16:9)',
+    subtitleEn: 'Acoustic nodal patterns, gravity wells, polyrhythms, and 3D torus dynamics.',
+    defaultTitle: 'When Sound Waves Turn Into Geometry — Polyrhythms & Resonance',
     engines: ['chladni', 'gravity', 'polyrhythm', 'torus3d', 'times', 'rps'],
   },
   {
     id: 'satisfying-mix',
     labelZh: '高留存数据驱动精选串烧',
     summaryZh: '按当前频道 Analytics 留存加权挑选高表现引擎，自动平衡冷暖配色与节拍递增。',
-    defaultTitle: 'Top High-Retention Physics & Music Simulations (16:9 Compilation)',
+    subtitleEn: 'Curated deterministic physics and procedural music simulations with seamless audio.',
+    defaultTitle: 'Physics Simulations That Actually Line Up With the Music',
     engines: [
       'pendwave',
       'chladni',

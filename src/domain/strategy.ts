@@ -619,12 +619,12 @@ export function buildGateAActionPlan(params: {
       id: 'build_long_comp',
       priority: 2,
       severity: 'critical',
-      titleZh: '合成 16:9 横版长视频合集（一举拉通 3 项红灯）',
-      metricBadge: `合集 ${compilationsBuiltCount} 条 · 缺 ${gapVids} 条长片 / ${Math.max(0, Number(((hoursMetric?.target ?? 15) - (hoursMetric?.actual ?? 0)).toFixed(1)))}h`,
-      reasonZh: '当前 Gate A 的长视频数、均时长、公开时长 3 项指标全卡在缺少 16:9 横版合集；可直接从高留存钟摆/落球/轨道引擎原生渲染 16:9 合集并上传。',
+      titleZh: '制作 16:9 单主题连续长视频（含自定义封面）',
+      metricBadge: `长片 ${compilationsBuiltCount} 条 · 缺 ${gapVids} 条 / ${Math.max(0, Number(((hoursMetric?.target ?? 15) - (hoursMetric?.actual ?? 0)).toFixed(1)))}h`,
+      reasonZh: '当前 Gate A 的长视频数、均时长、公开时长 3 项指标需要高质量横版长片支撑；已重做为单镜头 4 阶递进进化 + 1280×720 自定义封面，不再硬拼短片。',
       targetTab: 'studio',
       targetIntent: 'native_16x9_comp',
-      ctaLabelZh: '一键生成 16:9 原生合集',
+      ctaLabelZh: '前往 16:9 长视频工坊',
     });
   }
 

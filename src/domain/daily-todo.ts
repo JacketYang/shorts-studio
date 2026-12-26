@@ -530,19 +530,6 @@ export function buildDailyTodoPlan(params: {
       targetTab: 'calendar',
       ctaLabelZh: '查看排期与配额',
     });
-  } else if (uploadedComps.length < 3) {
-    opsItems.push({
-      id: 'build_16x9_compilation',
-      done: false,
-      checkMode: 'auto',
-      priority: 'P2',
-      badgeZh: `长片 ${uploadedComps.length}/3`,
-      titleZh: '合成并发布下一条 16:9 原生横版长视频合集',
-      detailZh: `当前已发布合集 ${uploadedComps.length} 条（Gate A 目标 ≥ 3 条、均时长 ≥ 2.5 分钟），优先串接钟摆波/落球高留存片段。`,
-      targetTab: 'studio',
-      targetIntent: 'native_16x9_comp',
-      ctaLabelZh: '去合成 16:9 合集',
-    });
   }
 
   // 3c. Unposted first comments
