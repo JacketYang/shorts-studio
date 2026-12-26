@@ -24,7 +24,7 @@ import {
   utcToZonedWallTime,
   zonedWallTimeToUtc,
 } from '../domain/timezone';
-import { postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
+import { postBinaryWithRetry, postUploadWithPolling, readJsonResponse } from '../lib/api-fetch';
 import {
   buildCalendarEntries,
   describeCompilationPublishStatus,
@@ -447,16 +447,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ state, onRefresh }) 
         onProgress: (p, stage) => setRenderProgress({ stage, p }),
       });
       setRenderProgress({ stage: '上传至服务端', p: 0.99 });
-      const upRes = await fetch(`/api/renders/${render.id}/upload-media?ext=${out.ext}`, {
-        method: 'POST',
-        headers: { 'Content-Type': out.ext === 'webm' ? 'video/webm' : 'video/mp4' },
-        body: out.blob,
-      });
-      const upData = await upRes.json().catch(() => ({}));
-      if (!upRes.ok) {
-        setStatusMsg(upData.error ?? '上传成片失败');
+      const upParsed = await postBinaryWithRetry<{ bytes?: number }>(
+        `/api/renders/${render.id}/upload-media?ext=${out.ext}`,
+        out.blob,
+        out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+        '上传成片失败'
+      );
+      if (!upParsed.ok) {
+        setStatusMsg(upParsed.data.error ?? '上传成片失败');
       } else {
-        const mb = ((upData.bytes ?? out.blob.size) / 1048576).toFixed(1);
+        const mb = ((upParsed.data.bytes ?? out.blob.size) / 1048576).toFixed(1);
         setStatusMsg(`成片已渲染并上传至服务端：「${v.title}」(${out.ext.toUpperCase()} · ${mb} MB)，现在可直接上传发布或下载。`);
         await onRefresh();
       }

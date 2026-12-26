@@ -241,3 +241,105 @@ test('sanitizeUiErrorMessage strips giant ffmpeg CLI dumps and clamps long error
   const longNormal = 'X'.repeat(500);
   assert.equal(sanitizeUiErrorMessage(longNormal).length, 360);
 });
+
+test('postBinaryWithRetry chunks large blobs and retries on HTTP 502 per chunk', async () => {
+  const origFetch = globalThis.fetch;
+  const receivedChunks: Array<{ idx: number; total: number; uploadId: string; text: string }> = [];
+  let failedOnce = false;
+  const progressEvents: number[] = [];
+
+  try {
+    globalThis.fetch = (async (input, init) => {
+      const u = new URL(String(input), 'http://localhost');
+      const uploadId = u.searchParams.get('chunkUploadId') ?? '';
+      const idx = Number(u.searchParams.get('chunkIndex'));
+      const total = Number(u.searchParams.get('totalChunks'));
+      const bodyBlob = init?.body as Blob;
+      const text = await bodyBlob.text();
+
+      if (idx === 1 && !failedOnce) {
+        failedOnce = true;
+        return new Response('502 Bad Gateway', { status: 502 });
+      }
+      receivedChunks.push({ idx, total, uploadId, text });
+      if (idx < total - 1) {
+        return new Response(JSON.stringify({ ok: true, chunked: true, received: idx + 1, totalChunks: total }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, fileName: 'assembled.mp4', durationSec: 45 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const payload = 'A'.repeat(300_000) + 'B'.repeat(300_000) + 'C'.repeat(100_000);
+    const res = await postBinaryWithRetry<{ fileName?: string }>(
+      '/api/compilations/chapters?ext=mp4',
+      new Blob([payload], { type: 'video/mp4' }),
+      'video/mp4',
+      '上传阶段 1 失败',
+      {
+        chunkBytes: 300_000,
+        onProgress: (p) => progressEvents.push(p.chunkIndex),
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.data.fileName, 'assembled.mp4');
+    assert.equal(receivedChunks.length, 3);
+    assert.deepEqual(progressEvents, [1, 2, 3]);
+    assert.equal(receivedChunks[0].uploadId, receivedChunks[2].uploadId);
+    assert.equal(receivedChunks.map((c) => c.text).join(''), payload);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('postBinaryWithRetry falls back to 4 MiB chunks if single-shot request returns HTTP 413', async () => {
+  const origFetch = globalThis.fetch;
+  const seenUrls: string[] = [];
+
+  try {
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (!url.includes('chunkUploadId=')) {
+        return new Response('Uploads through a published port are limited to 32 MiB', { status: 413 });
+      }
+      const u = new URL(url, 'http://localhost');
+      const idx = Number(u.searchParams.get('chunkIndex'));
+      const total = Number(u.searchParams.get('totalChunks'));
+      if (idx < total - 1) {
+        return new Response(JSON.stringify({ ok: true, chunked: true, received: idx + 1, totalChunks: total }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, fileName: 'fallback-ok.mp4' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const blob = new Blob([new Uint8Array(5 * 1024 * 1024)], { type: 'video/mp4' });
+    const res = await postBinaryWithRetry<{ fileName?: string }>(
+      '/api/compilations/chapters?ext=mp4',
+      blob,
+      'video/mp4',
+      '上传失败'
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.data.fileName, 'fallback-ok.mp4');
+    // 1 single-shot 413 + 2 chunks of 4 MiB / 1 MiB
+    assert.equal(seenUrls.length, 3);
+    assert.ok(!seenUrls[0].includes('chunkUploadId='));
+    assert.ok(seenUrls[1].includes('chunkIndex=0&totalChunks=2'));
+    assert.ok(seenUrls[2].includes('chunkIndex=1&totalChunks=2'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+

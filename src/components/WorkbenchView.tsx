@@ -28,6 +28,7 @@ import { buildScene, themeOf } from '../workbench/scenes';
 import { PaginationBar, paginateSlice } from './PaginationBar';
 import { WorkbenchCard, type WorkbenchRenderResult } from './WorkbenchCard';
 import { WorkbenchPreviewModal } from './WorkbenchPreviewModal';
+import { postBinaryWithRetry } from '../lib/api-fetch';
 
 interface WorkbenchViewProps {
   state: StudioState;
@@ -580,17 +581,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           const renderMap = await enqueueItemsToServer([spec], false, true);
           const renderId = renderMap.get(spec.id);
           if (renderId) {
-            const upRes = await fetch(`/api/renders/${renderId}/upload-media?ext=${out.ext}`, {
-              method: 'POST',
-              headers: { 'Content-Type': out.ext === 'webm' ? 'video/webm' : 'video/mp4' },
-              body: out.blob,
-            });
-            const upData = await upRes.json().catch(() => ({}));
-            if (!upRes.ok) {
-              throw new Error(upData.error ?? '保存成片到生产线存储失败');
+            const upParsed = await postBinaryWithRetry<{ storagePath?: string }>(
+              `/api/renders/${renderId}/upload-media?ext=${out.ext}`,
+              out.blob,
+              out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+              '保存成片到生产线存储失败'
+            );
+            if (!upParsed.ok) {
+              throw new Error(upParsed.data.error ?? '保存成片到生产线存储失败');
             }
             await onRefresh();
-            const savedLoc = upData.storagePath || storageHint;
+            const savedLoc = upParsed.data.storagePath || storageHint;
             setStatusNotice({
               text: `已完成渲染并存入生产线存储 (${savedLoc})：「${spec.title}」（已进入制作与审校队列）`,
               targetTab: 'studio',

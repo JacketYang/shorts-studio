@@ -192,7 +192,7 @@ export const LongformStudioPanel: React.FC<LongformStudioPanelProps> = ({
 
       const width = resolution === '1080' ? 1920 : 1280;
       const height = resolution === '1080' ? 1080 : 720;
-      const bitrate = resolution === '1080' ? 7e6 : 3.5e6;
+      const bitrate = resolution === '1080' ? 6e6 : 3e6;
 
       const uploadedActs: Array<{
         fileName: string;
@@ -236,11 +236,12 @@ export const LongformStudioPanel: React.FC<LongformStudioPanelProps> = ({
           },
         });
 
+        const totalMb = (out.blob.size / 1048576).toFixed(1);
         setProgress({
           actIdx: i + 1,
           totalActs: plan.acts.length,
           label: act.label,
-          stage: `正在上传阶段切片 (${(out.blob.size / 1048576).toFixed(1)} MB)…`,
+          stage: `正在分片上传阶段切片 (${totalMb} MB)…`,
           pct: 99,
           elapsedSec: elapsed(),
         });
@@ -253,7 +254,24 @@ export const LongformStudioPanel: React.FC<LongformStudioPanelProps> = ({
           `/api/compilations/chapters?ext=${out.ext}`,
           out.blob,
           out.ext === 'webm' ? 'video/webm' : 'video/mp4',
-          `上传阶段 ${i + 1} 失败`
+          `上传阶段 ${i + 1} 失败`,
+          {
+            shouldCancel: () => cancelRef.current.cancelled,
+            onProgress: (up) => {
+              const doneMb = (up.uploadedBytes / 1048576).toFixed(1);
+              setProgress({
+                actIdx: i + 1,
+                totalActs: plan.acts.length,
+                label: act.label,
+                stage:
+                  up.totalChunks > 1
+                    ? `正在上传分片 ${up.chunkIndex}/${up.totalChunks} (${doneMb} / ${totalMb} MB)…`
+                    : `正在上传阶段切片 (${totalMb} MB)…`,
+                pct: 99,
+                elapsedSec: elapsed(),
+              });
+            },
+          }
         );
         if (!upParsed.ok || !upParsed.data.fileName) {
           throw new Error(upParsed.data.error ?? `上传阶段 ${i + 1} 失败`);

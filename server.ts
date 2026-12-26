@@ -60,6 +60,10 @@ import {
   type StitchInputMeta,
 } from './src/server/ffmpeg-stitch.ts';
 import {
+  parseChunkUploadParams,
+  writeOrAssembleChunk,
+} from './src/server/chunked-upload.ts';
+import {
   cleanupStorageArtifacts,
   normalizeDbConfig,
   normalizeStorageConfig,
@@ -1740,7 +1744,28 @@ async function startServer() {
         const ext: 'mp4' | 'webm' = req.query.ext === 'webm' || ct.includes('webm') ? 'webm' : 'mp4';
         const dirs = resolveMediaDirectories(db.storage_config);
         const mediaPath = path.join(dirs.rendersDir, `${render.id}.${ext}`);
-        fs.writeFileSync(mediaPath, req.body);
+
+        const chunkParams = parseChunkUploadParams(req.query as Record<string, unknown>);
+        let totalBytes = req.body.length;
+        if (chunkParams) {
+          const chunkResult = writeOrAssembleChunk({
+            cacheDir: dirs.cacheDir,
+            upload: chunkParams,
+            chunkBuffer: req.body,
+            targetPath: mediaPath,
+          });
+          if (!chunkResult.done) {
+            return res.json({
+              ok: true,
+              chunked: true,
+              received: chunkResult.received,
+              totalChunks: chunkResult.totalChunks,
+            });
+          }
+          totalBytes = chunkResult.bytes;
+        } else {
+          fs.writeFileSync(mediaPath, req.body);
+        }
 
         let remoteUrl: string | null = render.remote_url ?? null;
         if (db.storage_config.driver !== 'local') {
@@ -1759,7 +1784,7 @@ async function startServer() {
 
         render.media_ready = true;
         render.media_ext = ext;
-        render.media_bytes = req.body.length;
+        render.media_bytes = totalBytes;
         render.media_uploaded_at = new Date().toISOString();
         if (remoteUrl) render.remote_url = remoteUrl;
 
@@ -1769,7 +1794,7 @@ async function startServer() {
           actor: 'browser-workbench',
           action: 'render_media_uploaded',
           entity: render.id,
-          payload: { ext, bytes: req.body.length, remote_url: remoteUrl },
+          payload: { ext, bytes: totalBytes, remote_url: remoteUrl },
           at: render.media_uploaded_at,
         });
         saveDb(db);
@@ -1777,13 +1802,15 @@ async function startServer() {
           ok: true,
           renderId: render.id,
           ext,
-          bytes: req.body.length,
+          bytes: totalBytes,
           remoteUrl,
           storagePath: path.relative(process.cwd(), mediaPath),
           storageDriver: db.storage_config.driver,
         });
       } catch (err: unknown) {
-        res.status(500).json({ error: err instanceof Error ? err.message : '上传成片失败' });
+        const msg = err instanceof Error ? err.message : '上传成片失败';
+        const status = /分片/.test(msg) ? 400 : 500;
+        res.status(status).json({ error: msg });
       }
     }
   );
@@ -2165,7 +2192,28 @@ async function startServer() {
         const dirs = resolveMediaDirectories(db.storage_config);
         const fileName = `comp-ch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.${ext}`;
         const filePath = path.join(dirs.cacheDir, fileName);
-        fs.writeFileSync(filePath, req.body);
+
+        const chunkParams = parseChunkUploadParams(req.query as Record<string, unknown>);
+        let totalBytes = req.body.length;
+        if (chunkParams) {
+          const chunkResult = writeOrAssembleChunk({
+            cacheDir: dirs.cacheDir,
+            upload: chunkParams,
+            chunkBuffer: req.body,
+            targetPath: filePath,
+          });
+          if (!chunkResult.done) {
+            return res.json({
+              ok: true,
+              chunked: true,
+              received: chunkResult.received,
+              totalChunks: chunkResult.totalChunks,
+            });
+          }
+          totalBytes = chunkResult.bytes;
+        } else {
+          fs.writeFileSync(filePath, req.body);
+        }
 
         const probed = await probeMediaFile(filePath);
         if (!probed.hasVideo) {
@@ -2183,13 +2231,15 @@ async function startServer() {
           ok: true,
           fileName,
           ext,
-          bytes: req.body.length,
+          bytes: totalBytes,
           durationSec: probed.durationSec > 0 ? Number(probed.durationSec.toFixed(2)) : null,
           hasVideo: probed.hasVideo,
           hasAudio: probed.hasAudio,
         });
       } catch (err: unknown) {
-        res.status(500).json({ error: err instanceof Error ? err.message : '上传章节片段失败' });
+        const msg = err instanceof Error ? err.message : '上传章节片段失败';
+        const status = /分片/.test(msg) ? 400 : 500;
+        res.status(status).json({ error: msg });
       }
     }
   );

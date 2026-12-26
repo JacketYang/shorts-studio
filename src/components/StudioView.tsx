@@ -1376,11 +1376,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
           p: 0.99,
         });
 
+        const segTotalMb = (out.blob.size / 1048576).toFixed(1);
         const upParsed = await postBinaryWithRetry<{ fileName: string; durationSec?: number | null; hasVideo?: boolean }>(
           `/api/compilations/chapters?ext=${out.ext}`,
           out.blob,
           out.ext === 'webm' ? 'video/webm' : 'video/mp4',
-          `上传片段 ${seg.label} 失败`
+          `上传片段 ${seg.label} 失败`,
+          {
+            onProgress: (up) => {
+              if (up.totalChunks <= 1) return;
+              const doneMb = (up.uploadedBytes / 1048576).toFixed(1);
+              setNativeProgress({
+                idx: i + 1,
+                total: segments.length,
+                title: seg.label,
+                stage: `正在上传分片 ${up.chunkIndex}/${up.totalChunks} (${doneMb} / ${segTotalMb} MB)…`,
+                p: 0.99,
+              });
+            },
+          }
         );
         if (!upParsed.ok || !upParsed.data.fileName) {
           throw new Error(upParsed.data.error ?? `上传片段 ${seg.label} 失败`);

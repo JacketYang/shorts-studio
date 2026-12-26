@@ -16,6 +16,7 @@ import { makeAudioBuffer } from '../workbench/engine/audio';
 import { drawStill } from '../workbench/engine/preview';
 import { renderVideo } from '../workbench/engine/render';
 import { buildScene, themeOf } from '../workbench/scenes';
+import { postBinaryWithRetry } from '../lib/api-fetch';
 
 interface SimulationPlayerProps {
   spec: VideoSpec;
@@ -793,17 +794,17 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
         onProgress: (p, stage) => setRenderProgress({ stage, p }),
       });
       setRenderProgress({ stage: '写入生产线存储', p: 0.99 });
-      const res = await fetch(`/api/renders/${renderId}/upload-media?ext=${out.ext}`, {
-        method: 'POST',
-        headers: { 'Content-Type': out.ext === 'webm' ? 'video/webm' : 'video/mp4' },
-        body: out.blob,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setRenderFeedback({ ok: false, text: data.error ?? '保存成片失败' });
+      const upParsed = await postBinaryWithRetry<{ bytes?: number; storagePath?: string }>(
+        `/api/renders/${renderId}/upload-media?ext=${out.ext}`,
+        out.blob,
+        out.ext === 'webm' ? 'video/webm' : 'video/mp4',
+        '保存成片失败'
+      );
+      if (!upParsed.ok) {
+        setRenderFeedback({ ok: false, text: upParsed.data.error ?? '保存成片失败' });
       } else {
-        const mb = ((data.bytes ?? out.blob.size) / 1048576).toFixed(1);
-        const dest = data.storagePath || storageHint || 'data/media/renders';
+        const mb = ((upParsed.data.bytes ?? out.blob.size) / 1048576).toFixed(1);
+        const dest = upParsed.data.storagePath || storageHint || 'data/media/renders';
         setRenderFeedback({
           ok: true,
           text: `成片已存入 ${dest} (${out.ext.toUpperCase()} · ${mb} MB)`,

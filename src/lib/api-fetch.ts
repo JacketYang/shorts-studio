@@ -474,14 +474,41 @@ export async function postCompilationWithPolling<T = Record<string, unknown>>(
   });
 }
 
-/**
- * 上传二进制媒体分片（自动使用 readJsonResponse 防 502 HTML 解析崩溃，并在遇到 502/503/504 时自动重试 1 次）。
- */
-export async function postBinaryWithRetry<T = Record<string, unknown>>(
+export interface BinaryUploadProgress {
+  uploadedBytes: number;
+  totalBytes: number;
+  chunkIndex: number;
+  totalChunks: number;
+}
+
+export interface PostBinaryOptions {
+  /** 单次请求分片阈值与大小（默认 8 MiB，远低于 32 MiB 网关限制） */
+  chunkBytes?: number;
+  onProgress?: (progress: BinaryUploadProgress) => void;
+  shouldCancel?: () => boolean;
+}
+
+const DEFAULT_BINARY_CHUNK_BYTES = 8 * 1024 * 1024;
+const FALLBACK_413_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function appendQueryParams(url: string, params: Record<string, string | number>): string {
+  const sep = url.includes('?') ? '&' : '?';
+  const qs = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join('&');
+  return `${url}${sep}${qs}`;
+}
+
+function createChunkUploadId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `up-${Date.now().toString(36)}-${rand}`;
+}
+
+async function postSingleBinaryChunk<T = Record<string, unknown>>(
   url: string,
-  blob: Blob,
+  body: Blob,
   contentType: string,
-  fallbackError = '上传媒体失败'
+  fallbackError: string
 ): Promise<SafeJsonResult<T>> {
   let lastResult: SafeJsonResult<T> | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -489,7 +516,7 @@ export async function postBinaryWithRetry<T = Record<string, unknown>>(
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': contentType },
-        body: blob,
+        body,
       });
       const parsed = await readJsonResponse<T>(res, fallbackError);
       if (parsed.ok) return parsed;
@@ -511,5 +538,112 @@ export async function postBinaryWithRetry<T = Record<string, unknown>>(
   }
   return lastResult ?? { ok: false, status: 500, data: { error: fallbackError } as T & { error?: string } };
 }
+
+async function uploadBlobInChunks<T = Record<string, unknown>>(
+  url: string,
+  blob: Blob,
+  contentType: string,
+  fallbackError: string,
+  chunkBytes: number,
+  options?: PostBinaryOptions
+): Promise<SafeJsonResult<T>> {
+  const totalBytes = blob.size;
+  const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkBytes));
+  const uploadId = createChunkUploadId();
+  let lastParsed: SafeJsonResult<T> | null = null;
+
+  for (let i = 0; i < totalChunks; i++) {
+    if (options?.shouldCancel?.()) {
+      return {
+        ok: false,
+        status: 499,
+        data: { error: 'cancelled' } as T & { error?: string },
+      };
+    }
+
+    const start = i * chunkBytes;
+    const end = Math.min(totalBytes, start + chunkBytes);
+    const slice = blob.slice(start, end);
+    const chunkUrl = appendQueryParams(url, {
+      chunkUploadId: uploadId,
+      chunkIndex: i,
+      totalChunks,
+    });
+
+    const parsed = await postSingleBinaryChunk<T>(
+      chunkUrl,
+      slice,
+      contentType,
+      `${fallbackError}（分片 ${i + 1}/${totalChunks}）`
+    );
+
+    if (!parsed.ok) {
+      if (parsed.status === 413) {
+        return {
+          ok: false,
+          status: 413,
+          data: {
+            error: `${fallbackError}：单分片（${(slice.size / 1048576).toFixed(1)} MB）仍触发网关体积限制 (HTTP 413)，请改用 720p 分辨率或稍后重试。`,
+          } as T & { error?: string },
+        };
+      }
+      return parsed;
+    }
+
+    lastParsed = parsed;
+    options?.onProgress?.({
+      uploadedBytes: end,
+      totalBytes,
+      chunkIndex: i + 1,
+      totalChunks,
+    });
+  }
+
+  return lastParsed ?? { ok: false, status: 500, data: { error: fallbackError } as T & { error?: string } };
+}
+
+/**
+ * 上传二进制媒体：
+ * - 小于等于 8 MiB 时单次直传（遇 413 自动切分 4 MiB 分片重试）；
+ * - 超过 8 MiB 时自动按 8 MiB 分片上传并由服务端流式合并，彻底规避 32 MiB 网关上传限制。
+ */
+export async function postBinaryWithRetry<T = Record<string, unknown>>(
+  url: string,
+  blob: Blob,
+  contentType: string,
+  fallbackError = '上传媒体失败',
+  options?: PostBinaryOptions
+): Promise<SafeJsonResult<T>> {
+  const chunkBytes = Math.max(256 * 1024, options?.chunkBytes ?? DEFAULT_BINARY_CHUNK_BYTES);
+
+  if (blob.size > chunkBytes) {
+    return uploadBlobInChunks<T>(url, blob, contentType, fallbackError, chunkBytes, options);
+  }
+
+  const single = await postSingleBinaryChunk<T>(url, blob, contentType, fallbackError);
+  if (single.ok) {
+    options?.onProgress?.({
+      uploadedBytes: blob.size,
+      totalBytes: blob.size,
+      chunkIndex: 1,
+      totalChunks: 1,
+    });
+    return single;
+  }
+
+  if (single.status === 413 && blob.size > FALLBACK_413_CHUNK_BYTES) {
+    return uploadBlobInChunks<T>(
+      url,
+      blob,
+      contentType,
+      fallbackError,
+      FALLBACK_413_CHUNK_BYTES,
+      options
+    );
+  }
+
+  return single;
+}
+
 
 
