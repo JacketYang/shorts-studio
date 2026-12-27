@@ -13,6 +13,8 @@ import {
   mergeWorkspaceSnapshot,
   normalizeAiConfig,
   pruneStaleMockRemoteVideos,
+  buildNoveltyHistoryForChannel,
+  recomputePendingRenderNovelty,
   reopenRejectedSpec,
   runCronTick,
   setWorkbenchPublishedLink,
@@ -814,6 +816,53 @@ test('getChannelScopedState returns newest audit_log entries first even when >30
   const state = getChannelScopedState(db, chId);
   assert.equal(state.audit_log[0]?.id, 'aud-today-latest');
   assert.equal(state.audit_log[0]?.at, '2026-12-05T09:30:00.000Z');
+});
+
+test('buildNoveltyHistoryForChannel ignores rejected/draft specs and recomputePendingRenderNovelty heals stale 69-point warns', () => {
+  const db = structuredClone(createSeedDatabase());
+  const ch = db.channels[0];
+  const now = new Date().toISOString();
+
+  // Add a rejected spec and an unscheduled spec_ready draft on the same day
+  const rejSpec = structuredClone(db.specs[0]);
+  rejSpec.id = 'spec-rejected-1';
+  rejSpec.status = 'rejected';
+  rejSpec.created_at = now;
+  rejSpec.spec = structuredClone(rejSpec.spec);
+  rejSpec.spec.publish.title = 'Rejected Pendulum Video One';
+  rejSpec.spec.axes.music_piece = 'pd:ode-to-joy';
+  db.specs.unshift(rejSpec);
+
+  const draftSpec = structuredClone(db.specs[0]);
+  draftSpec.id = 'spec-draft-1';
+  draftSpec.status = 'spec_ready';
+  draftSpec.created_at = now;
+  draftSpec.spec = structuredClone(draftSpec.spec);
+  draftSpec.spec.publish.title = 'Unscheduled Draft Video Two';
+  draftSpec.spec.axes.music_piece = 'pd:fur-elise';
+  db.specs.unshift(draftSpec);
+
+  const { channelHistory } = buildNoveltyHistoryForChannel(db, ch.id);
+  assert.ok(!channelHistory.some((h) => h.spec_id === 'spec-rejected-1'));
+  assert.ok(!channelHistory.some((h) => h.spec_id === 'spec-draft-1'));
+
+  // Simulate a stale in_review render stuck at 69 warn from the old buggy history
+  const targetRender = db.renders.find((r) => r.channel_id === ch.id);
+  assert.ok(targetRender);
+  const targetSpec = db.specs.find((s) => s.id === targetRender.spec_id)!;
+  targetSpec.status = 'in_review';
+  targetRender.novelty = {
+    score: 69,
+    verdict: 'warn',
+    violations: [{ rule: 'R6_CHANNEL_DAILY_CAP', severity: 'warn', message: 'stale cap warning' }],
+    similarity: { visual_phash_distance: 40, melody_similarity: 0, text_jaccard: 0.2 },
+    suggested_changes: [],
+  };
+
+  const fixedCount = recomputePendingRenderNovelty(db, ch.id);
+  assert.ok(fixedCount >= 1);
+  assert.ok(targetRender.novelty.score > 69, `Expected healed score > 69, got ${targetRender.novelty.score}`);
+  assert.ok(!targetRender.novelty.violations.some((v) => v.rule === 'R6_CHANNEL_DAILY_CAP'));
 });
 
 

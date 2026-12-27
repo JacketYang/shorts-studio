@@ -69,3 +69,28 @@ test('enforces cross-channel hard isolation on mechanic+music+hook_style combo',
   assert.equal(report.verdict, 'block');
   assert.ok(report.violations.some((v) => v.rule === 'R7_CROSS_CHANNEL_COMBO'));
 });
+
+test('R6_CHANNEL_DAILY_CAP counts only scheduled_at items, not unscheduled drafts created today', () => {
+  const draft1 = structuredClone(FIXTURE_MELODY_BOUNCE);
+  draft1.spec_key = 'draft-1';
+  draft1.publish.title = 'Draft One Unique Physics Wave';
+  draft1.axes.music_piece = 'pd:ode-to-joy';
+
+  const draft2 = structuredClone(FIXTURE_MELODY_BOUNCE);
+  draft2.spec_key = 'draft-2';
+  draft2.publish.title = 'Draft Two Unique Orbit Resonance';
+  draft2.axes.mechanic = 'orbit-sync';
+  draft2.axes.music_piece = 'pd:fur-elise';
+
+  const report = evaluateNovelty(FIXTURE_BALL_SORT, {
+    channelProfile: { ...PROFILE_BLOCK, daily_cap: 2, is_new_channel: true },
+    channelHistory: [
+      { spec_id: 'd1', spec: draft1, created_at: '2026-11-15T08:00:00Z' },
+      { spec_id: 'd2', spec: draft2, created_at: '2026-11-15T09:00:00Z' },
+    ],
+    crossChannelSpecs: [],
+    now: new Date('2026-11-15T10:00:00Z'),
+  });
+  assert.ok(!report.violations.some((v) => v.rule === 'R6_CHANNEL_DAILY_CAP'));
+  assert.equal(report.verdict, 'pass');
+});

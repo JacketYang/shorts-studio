@@ -39,7 +39,7 @@ export interface WorkbenchAuditContext {
 
 export function buildAuditContextFromHistory(params: {
   channelProfile: ChannelProfile;
-  specs: Array<{ id: string; channel_id: string; spec: VideoSpec; created_at: string }>;
+  specs: Array<{ id: string; channel_id: string; spec: VideoSpec; created_at: string; status?: string }>;
   renders: Array<{ spec_id: string; file_sha256: string }>;
   videos: Array<{ spec_id: string; scheduled_at: string; state: string }>;
   remoteTitles?: string[];
@@ -51,8 +51,10 @@ export function buildAuditContextFromHistory(params: {
     renderShaBySpec.set(r.spec_id, r.file_sha256);
   }
   const scheduledBySpec = new Map<string, string>();
+  const activeVideoSpecs = new Set<string>();
   for (const v of params.videos) {
     if (v.state !== 'withdrawn') {
+      activeVideoSpecs.add(v.spec_id);
       scheduledBySpec.set(v.spec_id, v.scheduled_at);
     }
   }
@@ -61,8 +63,12 @@ export function buildAuditContextFromHistory(params: {
   const crossChannelSpecs: NoveltyContext['crossChannelSpecs'] = [];
   const recentTitles: string[] = [...(params.remoteTitles ?? [])];
 
+  const committedStatuses = new Set(['scheduled', 'published', 'measured']);
   for (const s of params.specs) {
     const fileSha = renderShaBySpec.get(s.id);
+    if (s.status && !committedStatuses.has(s.status) && !activeVideoSpecs.has(s.id)) {
+      continue;
+    }
     if (s.channel_id === channelId) {
       channelHistory.push({
         spec_id: s.id,

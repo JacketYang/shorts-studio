@@ -88,6 +88,7 @@ import {
   mergeWorkspaceSnapshot,
   normalizeAiConfig,
   pruneStaleMockRemoteVideos,
+  recomputePendingRenderNovelty,
   reopenRejectedSpec,
   resolveDbPath,
   runCronTick,
@@ -865,10 +866,22 @@ async function startServer() {
   // Reconcile any stale 'uploading' states left over from prior server restarts
   {
     const bootDb = loadDb();
-    if (reconcileStaleUploadingVideos(bootDb) > 0) {
-      saveDb(bootDb);
-    }
+    let changed = reconcileStaleUploadingVideos(bootDb) > 0;
+    if (recomputePendingRenderNovelty(bootDb) > 0) changed = true;
+    if (changed) saveDb(bootDb);
   }
+
+  app.post('/api/renders/recalculate-novelty', (req, res) => {
+    try {
+      const db = loadDb();
+      const channelId = typeof req.body?.channelId === 'string' ? req.body.channelId : undefined;
+      const updated = recomputePendingRenderNovelty(db, channelId);
+      if (updated > 0) saveDb(db);
+      res.json({ ok: true, updated });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '重算差异度失败' });
+    }
+  });
 
   app.get('/api/ai/tasks/:id', (req, res) => {
     const task = aiTasks.getTask(req.params.id);

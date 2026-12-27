@@ -328,22 +328,31 @@ export function buildDailyTodoPlan(params: {
 
   // Fallback recommendation if 0 videos queued AND 0 published today
   if (publishItems.length === 0 && publishedToday.length === 0) {
-    const inReviewSpecs = params.specs.filter(
-      (s) =>
-        (s.status === 'in_review' || s.status === 'rendered') &&
-        !findMatchedPublicRemote(null, s.spec.publish.title)
-    );
+    const inReviewSpecs = params.specs.filter((s) => {
+      if (s.status !== 'in_review' && s.status !== 'rendered') return false;
+      if (findMatchedPublicRemote(null, s.spec.publish.title)) return false;
+      const r = renderBySpec.get(s.id);
+      if (r?.novelty?.verdict === 'block') return false;
+      return true;
+    });
     const scoredReview = inReviewSpecs
       .map((s) => {
         const r = renderBySpec.get(s.id);
         const engine = r?.workbench_meta?.engine ?? s.spec.axes.mechanic ?? '';
         const isDrag = engine === 'sorting' || engine === 'plinko' || engine === 'ball-sort';
         const isSweet = s.spec.format.duration_sec >= 20 && s.spec.format.duration_sec <= 32;
+        const noveltyBonus =
+          r?.novelty?.verdict === 'pass'
+            ? 25
+            : r?.novelty?.verdict === 'warn'
+              ? -10
+              : 0;
         const score =
           (r?.media_ready ? 40 : 0) +
           (isDrag ? -30 : 20) +
           (engine === 'pendwave' || engine === 'rain' || engine === 'hop' || engine === 'canon' ? 25 : 0) +
-          (isSweet ? 15 : 0);
+          (isSweet ? 15 : 0) +
+          noveltyBonus;
         return { s, r, score };
       })
       .sort((a, b) => b.score - a.score);

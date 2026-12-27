@@ -550,6 +550,9 @@ export function buildGateAActionPlan(params: {
     .filter((s) => !['published', 'measured', 'rejected', 'qa_failed'].includes(s.status))
     .map((s): PendingRenderOverviewItem | null => {
       const r = renderBySpec.get(s.id);
+      if (r?.novelty?.verdict === 'block') {
+        return null;
+      }
       const isNoRender = s.status === 'spec_ready' || s.status === 'idea' || !r;
       const isWorkbenchMediaMissing = Boolean(r && r.workbench_meta && !r.media_ready);
       if (!isNoRender && !isWorkbenchMediaMissing) {
@@ -578,6 +581,9 @@ export function buildGateAActionPlan(params: {
     .filter((item): item is PendingRenderOverviewItem => Boolean(item))
     .sort((a, b) => {
       if (a.isFlagship !== b.isFlagship) return a.isFlagship ? -1 : 1;
+      const aPass = renderBySpec.get(a.specId)?.novelty?.verdict === 'warn' ? 1 : 0;
+      const bPass = renderBySpec.get(b.specId)?.novelty?.verdict === 'warn' ? 1 : 0;
+      if (aPass !== bPass) return aPass - bPass;
       const aRev = a.status === 'in_review' ? 0 : 1;
       const bRev = b.status === 'in_review' ? 0 : 1;
       if (aRev !== bRev) return aRev - bRev;

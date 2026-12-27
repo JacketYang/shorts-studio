@@ -288,17 +288,40 @@ export function evaluateNovelty(candidate: VideoSpec, ctx: NoveltyContext): Nove
     }
   }
 
-  // Rule 6: Daily channel cap (new channel <= 2 in first 14d, else channelProfile.daily_cap)
+  // Rule 6: Daily channel cap (counts ONLY committed/scheduled/published items on today's date in channel tz, never unscheduled drafts or rejected specs)
   const effectiveCap = ctx.channelProfile.is_new_channel
     ? Math.min(ctx.channelProfile.daily_cap, 2)
     : ctx.channelProfile.daily_cap;
-  const todayStr = now.toISOString().slice(0, 10);
-  const todayCount = sortedHistory.filter((h) => (h.scheduled_at ?? h.created_at).startsWith(todayStr)).length;
+  const dateKeyInTz = (input: Date | string, tz?: string): string => {
+    const d = input instanceof Date ? input : new Date(input);
+    if (!Number.isFinite(d.getTime())) return '';
+    if (tz) {
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(d);
+        const y = parts.find((p) => p.type === 'year')?.value;
+        const m = parts.find((p) => p.type === 'month')?.value;
+        const day = parts.find((p) => p.type === 'day')?.value;
+        if (y && m && day) return `${y}-${m}-${day}`;
+      } catch {
+        // fall back to UTC ISO date
+      }
+    }
+    return d.toISOString().slice(0, 10);
+  };
+  const todayStr = dateKeyInTz(now, ctx.channelProfile.tz);
+  const todayCount = sortedHistory.filter(
+    (h) => Boolean(h.scheduled_at) && dateKeyInTz(h.scheduled_at!, ctx.channelProfile.tz) === todayStr
+  ).length;
   if (todayCount >= effectiveCap) {
     violations.push({
       rule: 'R6_CHANNEL_DAILY_CAP',
       severity: mode,
-      message: `今日排期/生成已达频道上限 (${todayCount}/${effectiveCap})，将顺延至下一窗口`,
+      message: `今日排期/发布已达频道上限 (${todayCount}/${effectiveCap})，建议顺延至下一窗口`,
     });
   }
 

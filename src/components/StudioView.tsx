@@ -1733,11 +1733,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </button>
                     <div className="flex items-center gap-2 shrink-0">
                       <span
+                        title={
+                          rnd.novelty.violations.length > 0
+                            ? rnd.novelty.violations.map((v) => `[${v.rule}] ${v.message}`).join('\n')
+                            : rnd.novelty.verdict !== 'pass'
+                              ? `差异度评分偏低 (${rnd.novelty.score}/100)：视觉距离 ${rnd.novelty.similarity.visual_phash_distance}，旋律相似 ${Math.round(rnd.novelty.similarity.melody_similarity * 100)}%，标题相似 ${Math.round(rnd.novelty.similarity.text_jaccard * 100)}%`
+                              : undefined
+                        }
                         className={`text-xs font-medium ${
                           rnd.novelty.verdict === 'block' || !rnd.qa_passed
                             ? 'text-rose-700'
                             : rnd.novelty.verdict === 'warn'
-                              ? 'text-amber-700'
+                              ? 'text-amber-700 cursor-help'
                               : 'text-emerald-700'
                         }`}
                       >
@@ -1820,7 +1827,47 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 ))}
               </div>
 
-              {selectedRender.novelty.violations.length > 0 && (
+              <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-3 text-[11px]">
+                <div className="rounded bg-slate-50 px-2.5 py-1.5">
+                  <div className="text-slate-500">视觉距离</div>
+                  <div
+                    className={`font-mono font-semibold tabular-nums ${
+                      selectedRender.novelty.similarity.visual_phash_distance < 20
+                        ? 'text-amber-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
+                    {selectedRender.novelty.similarity.visual_phash_distance}
+                    {selectedRender.novelty.similarity.visual_phash_distance < 20 ? ' (偏近)' : ''}
+                  </div>
+                </div>
+                <div className="rounded bg-slate-50 px-2.5 py-1.5">
+                  <div className="text-slate-500">旋律相似</div>
+                  <div
+                    className={`font-mono font-semibold tabular-nums ${
+                      selectedRender.novelty.similarity.melody_similarity >= 0.9
+                        ? 'text-amber-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
+                    {Math.round(selectedRender.novelty.similarity.melody_similarity * 100)}%
+                  </div>
+                </div>
+                <div className="rounded bg-slate-50 px-2.5 py-1.5">
+                  <div className="text-slate-500">标题相似</div>
+                  <div
+                    className={`font-mono font-semibold tabular-nums ${
+                      selectedRender.novelty.similarity.text_jaccard >= 0.5
+                        ? 'text-amber-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
+                    {Math.round(selectedRender.novelty.similarity.text_jaccard * 100)}%
+                  </div>
+                </div>
+              </div>
+
+              {selectedRender.novelty.violations.length > 0 ? (
                 <div className="space-y-1.5 border-t border-slate-200 pt-3">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
                     <ShieldAlert className="h-3.5 w-3.5" />
@@ -1832,7 +1879,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </div>
                   ))}
                 </div>
-              )}
+              ) : selectedRender.novelty.verdict !== 'pass' ? (
+                <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  未触发硬性违规，但与近期已排期/已发布视频过于相似（评分低于 75 分）
+                  {selectedRender.novelty.similarity.visual_phash_distance < 20 ? '：建议更换机制/舞台/规则。' : '：建议更换曲目或标题。'}
+                </div>
+              ) : null}
 
               <div className="space-y-2 border-t border-slate-200 pt-3">
                 <div className="flex items-center justify-between">

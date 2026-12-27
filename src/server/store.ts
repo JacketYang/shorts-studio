@@ -1248,6 +1248,131 @@ export function getChannelScopedState(db: StudioDatabase, channelId: string) {
   };
 }
 
+const COMMITTED_SPEC_STATUSES = new Set<string>(['scheduled', 'published', 'measured']);
+
+/**
+ * 构建差异度守卫所需的频道历史：
+ * 只纳入真正已排期/已发布/有活跃视频记录的 Spec，
+ * 排除已驳回(rejected)、QA失败(qa_failed)、未排期草稿(idea/spec_ready/in_review)与已撤回(withdrawn)视频，
+ * 防止驳回几条或批量备稿后所有新渲染都被误判为 R6_CHANNEL_DAILY_CAP / 69 分告警通过。
+ */
+export function buildNoveltyHistoryForChannel(
+  db: StudioDatabase,
+  channelId: string,
+  excludeSpecId?: string
+): {
+  channelHistory: Array<{
+    spec_id: string;
+    spec: VideoSpec;
+    created_at: string;
+    scheduled_at?: string;
+    file_sha256?: string;
+  }>;
+  crossChannelSpecs: Array<{
+    channel_id: string;
+    spec: VideoSpec;
+    file_sha256?: string;
+  }>;
+} {
+  const scheduledBySpec = new Map<string, string>();
+  const activeVideoSpecs = new Set<string>();
+  for (const v of db.videos) {
+    if (v.state === 'withdrawn') continue;
+    activeVideoSpecs.add(v.spec_id);
+    if (!scheduledBySpec.has(v.spec_id) && v.scheduled_at) {
+      scheduledBySpec.set(v.spec_id, v.scheduled_at);
+    }
+  }
+
+  const renderShaBySpec = new Map<string, string>();
+  for (const r of db.renders) {
+    if (!renderShaBySpec.has(r.spec_id) && r.file_sha256) {
+      renderShaBySpec.set(r.spec_id, r.file_sha256);
+    }
+  }
+
+  const channelHistory: Array<{
+    spec_id: string;
+    spec: VideoSpec;
+    created_at: string;
+    scheduled_at?: string;
+    file_sha256?: string;
+  }> = [];
+  const crossChannelSpecs: Array<{
+    channel_id: string;
+    spec: VideoSpec;
+    file_sha256?: string;
+  }> = [];
+
+  for (const s of db.specs) {
+    if (s.id === excludeSpecId) continue;
+    const isCommitted = COMMITTED_SPEC_STATUSES.has(s.status) || activeVideoSpecs.has(s.id);
+    if (!isCommitted) continue;
+
+    if (s.channel_id === channelId) {
+      channelHistory.push({
+        spec_id: s.id,
+        spec: s.spec,
+        created_at: s.created_at,
+        scheduled_at: scheduledBySpec.get(s.id),
+        file_sha256: renderShaBySpec.get(s.id),
+      });
+    } else {
+      crossChannelSpecs.push({
+        channel_id: s.channel_id,
+        spec: s.spec,
+        file_sha256: renderShaBySpec.get(s.id),
+      });
+    }
+  }
+
+  return { channelHistory, crossChannelSpecs };
+}
+
+/**
+ * 重新计算未发布/未驳回渲染记录的差异度评分（修复旧库中因历史草稿/驳回记录污染导致的 69 分误报）。
+ */
+export function recomputePendingRenderNovelty(db: StudioDatabase, channelId?: string): number {
+  const specById = new Map<string, SpecRecord>();
+  for (const s of db.specs) specById.set(s.id, s);
+  const profileByChannel = new Map<string, ChannelProfile>();
+  for (const p of db.profiles) profileByChannel.set(p.channel_id, p);
+
+  let updated = 0;
+  for (const r of db.renders) {
+    if (channelId && r.channel_id !== channelId) continue;
+    const specRec = specById.get(r.spec_id);
+    if (!specRec) continue;
+    if (specRec.status === 'published' || specRec.status === 'measured') {
+      continue;
+    }
+    const profile = profileByChannel.get(r.channel_id);
+    if (!profile) continue;
+    const { channelHistory, crossChannelSpecs } = buildNoveltyHistoryForChannel(
+      db,
+      r.channel_id,
+      r.spec_id
+    );
+    const next = evaluateNovelty(specRec.spec, {
+      channelProfile: profile,
+      channelHistory,
+      crossChannelSpecs,
+      candidateFileSha256: r.file_sha256,
+    });
+    const prevRules = r.novelty.violations.map((v) => v.rule).join(',');
+    const nextRules = next.violations.map((v) => v.rule).join(',');
+    if (
+      r.novelty.score !== next.score ||
+      r.novelty.verdict !== next.verdict ||
+      prevRules !== nextRules
+    ) {
+      r.novelty = next;
+      updated++;
+    }
+  }
+  return updated;
+}
+
 export function executeRenderForSpec(db: StudioDatabase, specId: string, workerName = 'local-deterministic-worker'): RenderRecord {
   const specRec = db.specs.find((s) => s.id === specId);
   if (!specRec) throw new Error('Spec not found');
@@ -1262,30 +1387,14 @@ export function executeRenderForSpec(db: StudioDatabase, specId: string, workerN
 
   const startedAt = new Date().toISOString();
   const sim = runDeterministicSimulation(specRec.spec, melody);
+
   const fileSha = sha256Hex(`mp4:${specRec.spec.scene.template}:${specRec.spec.scene.seed}:${sim.sim_hash}`);
 
-  const channelHistory = db.specs
-    .filter((s) => s.channel_id === specRec.channel_id && s.id !== specRec.id)
-    .map((s) => {
-      const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-      return {
-        spec_id: s.id,
-        spec: s.spec,
-        created_at: s.created_at,
-        file_sha256: r?.file_sha256,
-      };
-    });
-
-  const crossChannelSpecs = db.specs
-    .filter((s) => s.channel_id !== specRec.channel_id)
-    .map((s) => {
-      const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-      return {
-        channel_id: s.channel_id,
-        spec: s.spec,
-        file_sha256: r?.file_sha256,
-      };
-    });
+  const { channelHistory, crossChannelSpecs } = buildNoveltyHistoryForChannel(
+    db,
+    specRec.channel_id,
+    specRec.id
+  );
 
   const novelty = evaluateNovelty(specRec.spec, {
     channelProfile: profile,
@@ -2151,34 +2260,7 @@ export function enqueueWorkbenchItems(
     const simHash = sha256Hex(`wb:${item.id}:${item.engine}:${item.seed}:${item.theme}`).slice(0, 16);
     const fileSha = sha256Hex(`wb-file:${item.id}:${item.seed}:${item.theme}`);
 
-    const scheduledBySpec = new Map<string, string>();
-    for (const v of db.videos) {
-      if (v.state !== 'withdrawn') {
-        scheduledBySpec.set(v.spec_id, v.scheduled_at);
-      }
-    }
-    const channelHistory = db.specs
-      .filter((s) => s.channel_id === channelId)
-      .map((s) => {
-        const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-        return {
-          spec_id: s.id,
-          spec: s.spec,
-          created_at: s.created_at,
-          scheduled_at: scheduledBySpec.get(s.id),
-          file_sha256: r?.file_sha256,
-        };
-      });
-    const crossChannelSpecs = db.specs
-      .filter((s) => s.channel_id !== channelId)
-      .map((s) => {
-        const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-        return {
-          channel_id: s.channel_id,
-          spec: s.spec,
-          file_sha256: r?.file_sha256,
-        };
-      });
+    const { channelHistory, crossChannelSpecs } = buildNoveltyHistoryForChannel(db, channelId);
     const novelty = evaluateNovelty(studioSpec, {
       channelProfile: profile,
       channelHistory,
@@ -2466,28 +2548,11 @@ export function updateSpecCreative(
       for (const v of db.videos) {
         if (v.state !== 'withdrawn') scheduledBySpec.set(v.spec_id, v.scheduled_at);
       }
-      const channelHistory = db.specs
-        .filter((s) => s.channel_id === specRec.channel_id && s.id !== specRec.id)
-        .map((s) => {
-          const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-          return {
-            spec_id: s.id,
-            spec: s.spec,
-            created_at: s.created_at,
-            scheduled_at: scheduledBySpec.get(s.id),
-            file_sha256: r?.file_sha256,
-          };
-        });
-      const crossChannelSpecs = db.specs
-        .filter((s) => s.channel_id !== specRec.channel_id)
-        .map((s) => {
-          const r = db.renders.find((rnd) => rnd.spec_id === s.id);
-          return {
-            channel_id: s.channel_id,
-            spec: s.spec,
-            file_sha256: r?.file_sha256,
-          };
-        });
+      const { channelHistory, crossChannelSpecs } = buildNoveltyHistoryForChannel(
+        db,
+        specRec.channel_id,
+        specRec.id
+      );
 
       wbRender.workbench_meta = {
         ...baseMeta,
