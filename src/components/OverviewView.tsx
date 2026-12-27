@@ -24,6 +24,7 @@ import {
 } from '../domain/strategy';
 import { buildRenderedMediaItems } from '../lib/rendered-media';
 import type { StudioState } from '../types/ui';
+import { AutopilotCard } from './AutopilotCard';
 import { DailyTodoCard } from './DailyTodoCard';
 import { PaginationBar, paginateSlice } from './PaginationBar';
 import { RenderedMediaGallery } from './RenderedMediaGallery';
@@ -310,6 +311,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ state, onRefresh, on
       {/* Section 1 (Default): Daily Todo + Pipeline + Pending Renders + Gate A Console + Rendered Showcase + Recent Activity */}
       {activeSection === 'actions' && (
         <div className="space-y-6">
+        <AutopilotCard state={state} onRefresh={onRefresh} onNavigate={onNavigate} />
         <DailyTodoCard state={state} onRefresh={onRefresh} onNavigate={onNavigate} />
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 flex flex-col gap-4">

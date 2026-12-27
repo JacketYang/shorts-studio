@@ -11,7 +11,18 @@ import type { VideoSpec as WorkbenchSpec } from './engine/types.ts';
 import { THEMES } from './engine/util.ts';
 import { buildScene } from './scenes/index.ts';
 
-export const GATE_A_BLOCKED_ENGINES = new Set(['sorting', 'plinko', 'galton', 'sieve', 'race']);
+export const GATE_A_BLOCKED_ENGINES = new Set([
+  'sorting',
+  'sortrace',
+  'rps',
+  'plinko',
+  'galton',
+  'sieve',
+  'race',
+]);
+
+const ACADEMIC_JARGON_RE =
+  /\b(?:spectral footprint|array inversions?|bidirectional swaps?|boundary-triggered|ballistic physics)\b/i;
 
 export interface WorkbenchMetaOverride {
   title: string;
@@ -298,23 +309,27 @@ export function computeEngineBoostsFromRemote(
     boosts[key] = Number((agg.scoreSum / Math.max(0.5, agg.weight)).toFixed(3));
   }
 
-  // Structural channel priors aligned with Arena audit:
-  // Freeze repeated low-stay solo/legacy engines & boost proven dual/sync mechanics
+  // Structural channel priors aligned with real Loops & Laws data (56 videos, +38 subs):
+  // Boost proven classical-melody & pendulum/physics winners; suppress low-stay sorting/sortrace/rps drags.
   if (remoteVideos.some((v) => !v.is_legacy && v.views > 0)) {
     boosts.galton = Math.min(boosts.galton ?? -1.5, -1.5);
     boosts.sieve = Math.min(boosts.sieve ?? -1.3, -1.3);
     boosts.race = Math.min(boosts.race ?? -1.0, -1.0);
-    boosts.sorting = Math.min(boosts.sorting ?? -0.8, -0.7);
+    boosts.sorting = Math.min(boosts.sorting ?? -0.9, -0.9);
+    boosts.sortrace = Math.min(boosts.sortrace ?? -0.8, -0.8);
+    boosts.rps = Math.min(boosts.rps ?? -0.6, -0.6);
     boosts.plinko = Math.min(boosts.plinko ?? -0.5, -0.5);
-    boosts.sortrace = Math.max(boosts.sortrace ?? 0, 0.85);
+    boosts.rain = Math.max(boosts.rain ?? 0, 1.2);
+    boosts.pendwave = Math.max(boosts.pendwave ?? 0, 1.2);
+    boosts.ring = Math.max(boosts.ring ?? 0, 1.1);
+    boosts.hop = Math.max(boosts.hop ?? 0, 1.0);
+    boosts.multiply = Math.max(boosts.multiply ?? 0, 0.95);
     boosts.canon = Math.max(boosts.canon ?? 0, 0.9);
-    boosts.pendwave = Math.max(boosts.pendwave ?? 0, 0.75);
-    boosts.chladni = Math.max(boosts.chladni ?? 0, 0.8);
-    boosts.gravity = Math.max(boosts.gravity ?? 0, 0.75);
-    boosts.polyrhythm = Math.max(boosts.polyrhythm ?? 0, 0.75);
-    boosts.torus3d = Math.max(boosts.torus3d ?? 0, 0.65);
-    boosts.times = Math.max(boosts.times ?? 0, 0.45);
-    boosts.rps = boosts.rps ?? 0.25;
+    boosts.pi = Math.max(boosts.pi ?? 0, 0.8);
+    boosts.chladni = Math.max(boosts.chladni ?? 0, 0.7);
+    boosts.gravity = Math.max(boosts.gravity ?? 0, 0.65);
+    boosts.polyrhythm = Math.max(boosts.polyrhythm ?? 0, 0.65);
+    boosts.torus3d = Math.max(boosts.torus3d ?? 0, 0.55);
   }
 
   return boosts;
@@ -360,18 +375,26 @@ export function pickDiversePassBatch(
     byCategory.set(r.category, list);
   }
 
-  // Bias slot cadence toward winning dual-track cadence:
-  // S2 Sync & Wonders (~40% phys/math) · S1 Music/Canon (~30% music) · S3 Algorithm Races (~20% algo sortrace) · Experimental (~10% rps/sort)
+  // Focus cadence on proven winners: classical music physics + pendulum/physics wonders (25-30s sweet spot)
   const hasAnalytics = Object.keys(boost).length > 0;
   const categorySchedule = bleedStop
-    ? ['phys', 'music', 'math', 'phys', 'music', 'algo', 'phys', 'music']
+    ? ['music', 'phys', 'music', 'phys', 'music', 'phys', 'music']
     : hasAnalytics
-      ? ['phys', 'music', 'algo', 'phys', 'music', 'math', 'phys', 'music', 'algo', 'sort']
+      ? ['music', 'phys', 'music', 'phys', 'math', 'music', 'phys', 'music', 'math', 'phys']
       : ['phys', 'music', 'math', 'algo', 'phys', 'music', 'sort'];
 
   const picks: DiverseBatchSelection['picks'] = [];
   const variantsUpdate: Record<string, number> = {};
   const metaOverridesUpdate: Record<string, WorkbenchMetaOverride> = {};
+  const durationCache = new Map<string, number>();
+  const getDurationCached = (recipeId: string, variant: number, spec: WorkbenchSpec): number => {
+    const key = `${recipeId}:${variant}`;
+    const hit = durationCache.get(key);
+    if (hit !== undefined) return hit;
+    const dur = buildScene(spec).duration;
+    durationCache.set(key, dur);
+    return dur;
+  };
   let wantLight: boolean | null = null;
   let dayOffset = existingToday >= effectiveCap ? 1 : 0;
   let slotsInDay = dayOffset === 0 ? existingToday : 0;
@@ -381,21 +404,37 @@ export function pickDiversePassBatch(
     const pool = byCategory.get(targetCat) ?? recipes;
     if (pool.length === 0) continue;
 
-    // Prioritize unseen engines first, then analytics performance boost, then light/dark contrast
+    // Prioritize unseen engines, avoid jargon titles, prefer 25-30s sweet spot in bleed-stop mode, then analytics boost
     const sortedPool = [...pool].sort((a, b) => {
       const aUsed = usedEngines.has(a.engine) ? 1 : 0;
       const bUsed = usedEngines.has(b.engine) ? 1 : 0;
       if (aUsed !== bUsed) return aUsed - bUsed;
+
+      const va = options?.currentVariants?.[a.id] ?? 0;
+      const vb = options?.currentVariants?.[b.id] ?? 0;
+      const sa = a.spec(va);
+      const sb = b.spec(vb);
+
+      if (bleedStop) {
+        const aJargon = ACADEMIC_JARGON_RE.test(sa.title) ? 1 : 0;
+        const bJargon = ACADEMIC_JARGON_RE.test(sb.title) ? 1 : 0;
+        if (aJargon !== bJargon) return aJargon - bJargon;
+
+        const aDur = getDurationCached(a.id, va, sa);
+        const bDur = getDurationCached(b.id, vb, sb);
+        const aSweet = aDur >= 25 && aDur <= 30 ? 0 : 1;
+        const bSweet = bDur >= 25 && bDur <= 30 ? 0 : 1;
+        if (aSweet !== bSweet) return aSweet - bSweet;
+      }
+
       if (hasAnalytics) {
         const ab = boost[a.engine] ?? 0;
         const bb = boost[b.engine] ?? 0;
         if (Math.abs(bb - ab) > 0.15) return bb - ab;
       }
       if (wantLight !== null) {
-        const va = options?.currentVariants?.[a.id] ?? 0;
-        const vb = options?.currentVariants?.[b.id] ?? 0;
-        const ta = THEMES[a.spec(va).theme % THEMES.length].isLight === wantLight ? 0 : 1;
-        const tb = THEMES[b.spec(vb).theme % THEMES.length].isLight === wantLight ? 0 : 1;
+        const ta = THEMES[sa.theme % THEMES.length].isLight === wantLight ? 0 : 1;
+        const tb = THEMES[sb.theme % THEMES.length].isLight === wantLight ? 0 : 1;
         if (ta !== tb) return ta - tb;
       }
       return 0;

@@ -102,6 +102,14 @@ import {
   recordAutoSyncOutcome,
 } from './src/server/auto-sync.ts';
 import {
+  applyAutopilotConfigUpdate,
+  formatAutopilotSummary,
+  isChannelAutopilotDue,
+  normalizeAutopilotConfig,
+  selectDueAutoPublishVideos,
+  selectEligibleAutoReplyComments,
+} from './src/server/autopilot.ts';
+import {
   buildSanitizedSnapshot,
   encryptVaultFromDb,
   isEncryptedVaultPayload,
@@ -755,6 +763,378 @@ async function startServer() {
       });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : '更新定时拉取配置失败' });
+    }
+  });
+
+  const autopilotInFlightChannels = new Set<string>();
+  async function executeChannelAutopilot(
+    channelId: string,
+    trigger: 'scheduled' | 'manual'
+  ): Promise<{
+    ok: boolean;
+    repliedCount: number;
+    publishedCount: number;
+    firstCommentsCount: number;
+    summary: string;
+    errors: string[];
+    autopilot: ReturnType<typeof normalizeAutopilotConfig>;
+  }> {
+    if (autopilotInFlightChannels.has(channelId)) {
+      throw new Error('自动运营任务正在执行中，请稍候。');
+    }
+    autopilotInFlightChannels.add(channelId);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const errors: string[] = [];
+    let repliedCount = 0;
+    let publishedCount = 0;
+    let firstCommentsCount = 0;
+    let skippedReason: string | undefined;
+
+    try {
+      const db = loadDb();
+      const channel = db.channels.find((c) => c.id === channelId);
+      const profile = db.profiles.find((p) => p.channel_id === channelId);
+      if (!channel || !profile) {
+        throw new Error('频道或频道画像不存在');
+      }
+      const cfg = normalizeAutopilotConfig(profile.autopilot);
+      if (trigger === 'scheduled' && !cfg.enabled) {
+        return {
+          ok: true,
+          repliedCount: 0,
+          publishedCount: 0,
+          firstCommentsCount: 0,
+          summary: '自动运营已关闭',
+          errors: [],
+          autopilot: cfg,
+        };
+      }
+      if (!channel.oauth_connected || !channel.oauth_refresh_token_enc) {
+        throw new Error('请先连接 YouTube 频道 (OAuth) 后再启用自动运营。');
+      }
+
+      const accessToken = await getValidAccessTokenForChannel(
+        channel.id,
+        channel.oauth_refresh_token_enc
+      );
+
+      // 1. Auto-publish at most 1 due scheduled video whose MP4 is ready and novelty isn't blocked
+      if (cfg.auto_publish_scheduled) {
+        const pubDb = loadDb();
+        const duePick = selectDueAutoPublishVideos({
+          videos: pubDb.videos,
+          renders: pubDb.renders,
+          specs: pubDb.specs,
+          quotaLedger: pubDb.quota_ledger,
+          channelId: channel.id,
+          projectRef: channel.gcp_project_ref,
+          nowMs: now.getTime(),
+          maxPerTick: 1,
+        });
+        skippedReason = duePick.skippedReason;
+
+        for (const candidate of duePick.candidates) {
+          const specRec = pubDb.specs.find((s) => s.id === candidate.spec_id);
+          const renderRec = pubDb.renders.find((r) => r.id === candidate.render_id);
+          if (!specRec || !renderRec) continue;
+
+          try {
+            const { mp4File } = await ensureRenderedMp4(
+              candidate.render_id,
+              structuredClone(specRec.spec),
+              pubDb.melodies,
+              { ...pubDb.storage_config, keep_local_cache_after_upload: true },
+              renderRec
+            );
+
+            const uploaded = await resumableUploadVideoToYoutube({
+              accessToken,
+              mp4Path: mp4File,
+              video: candidate,
+              tags: specRec.spec.publish.tags,
+              categoryId: specRec.spec.publish.category_id ?? '24',
+              madeForKids: specRec.spec.publish.made_for_kids,
+              containsSyntheticMedia: specRec.spec.publish.contains_synthetic_media,
+              defaultLanguage: specRec.spec.publish.default_language,
+              publishMode: { kind: 'public_now' },
+            });
+
+            const freshDb = loadDb();
+            const freshVideo = freshDb.videos.find((v) => v.id === candidate.id);
+            const freshChannel = freshDb.channels.find((c) => c.id === channel.id);
+            if (!freshVideo || !freshChannel) continue;
+
+            const datePt = getPacificDateString();
+            const doneIso = new Date().toISOString();
+            freshDb.quota_ledger.push({
+              id: `ql-ap-${Date.now().toString(36)}`,
+              project_ref: freshChannel.gcp_project_ref,
+              channel_id: freshChannel.id,
+              date_pt: datePt,
+              units: YOUTUBE_QUOTA_COSTS['videos.insert'],
+              op: 'videos.insert',
+              ref: freshVideo.idempotency_key,
+              created_at: doneIso,
+            });
+            freshVideo.yt_video_id = uploaded.ytVideoId;
+            freshVideo.privacy = uploaded.privacyStatus;
+            if (uploaded.privacyStatus === 'public') {
+              freshVideo.state = 'published';
+              freshVideo.published_at = doneIso;
+              freshVideo.error_message = null;
+            } else if (uploaded.publishAt) {
+              freshVideo.state = 'scheduled';
+              freshVideo.privacy = 'private';
+              freshVideo.published_at = null;
+              freshVideo.error_message = `已上传为定时发布，YouTube 将于 ${uploaded.publishAt} 自动公开。`;
+            } else {
+              freshVideo.state = 'semi_manual_pending';
+              freshVideo.published_at = null;
+              freshVideo.error_message = '自动运营已上传至 YouTube（私享待公开），请在排期页校验公开。';
+            }
+            freshDb.audit_log.unshift({
+              id: `aud-ap-pub-${Date.now().toString(36)}`,
+              channel_id: freshChannel.id,
+              actor: 'autopilot@shorts-studio',
+              action: 'autopilot_video_uploaded',
+              entity: uploaded.ytVideoId,
+              payload: { video_id: freshVideo.id, trigger, privacy: uploaded.privacyStatus },
+              at: doneIso,
+            });
+            saveDb(freshDb);
+            publishedCount++;
+
+            if (
+              freshVideo.state !== 'scheduled' &&
+              freshVideo.first_comment &&
+              !freshVideo.first_comment_posted
+            ) {
+              try {
+                await postFirstCommentOnYoutube({
+                  accessToken,
+                  ytChannelId: freshChannel.yt_channel_id,
+                  ytVideoId: uploaded.ytVideoId,
+                  text: freshVideo.first_comment,
+                });
+                const cmtDb = loadDb();
+                const cmtVideo = cmtDb.videos.find((v) => v.id === candidate.id);
+                if (cmtVideo) {
+                  cmtVideo.first_comment_posted = true;
+                  cmtDb.quota_ledger.push({
+                    id: `ql-ap-fc-${Date.now().toString(36)}`,
+                    project_ref: freshChannel.gcp_project_ref,
+                    channel_id: freshChannel.id,
+                    date_pt: datePt,
+                    units: YOUTUBE_QUOTA_COSTS['commentThreads.insert'],
+                    op: 'commentThreads.insert',
+                    ref: uploaded.ytVideoId,
+                    created_at: new Date().toISOString(),
+                  });
+                  saveDb(cmtDb);
+                }
+                firstCommentsCount++;
+              } catch {
+                // Non-fatal while YouTube processes the uploaded video
+              }
+            }
+          } catch (pubErr: unknown) {
+            const msg = pubErr instanceof Error ? pubErr.message : '自动发布失败';
+            errors.push(msg);
+            const errDb = loadDb();
+            const errChannel = errDb.channels.find((c) => c.id === channel.id);
+            const errVideo = errDb.videos.find((v) => v.id === candidate.id);
+            if (pubErr instanceof YoutubeAuthError && pubErr.code === 'invalid_grant' && errChannel) {
+              errChannel.status = 'reauth_required';
+            }
+            if (errVideo && !errVideo.yt_video_id) {
+              errVideo.state = 'failed';
+              errVideo.error_message = `自动发布失败：${msg}`;
+            }
+            saveDb(errDb);
+          }
+        }
+      }
+
+      // 2. Auto-reply safe viewer comments within daily reply cap
+      if (cfg.auto_reply_comments) {
+        const repDb = loadDb();
+        const postedFirstComments = new Set(
+          repDb.videos
+            .filter((v) => v.channel_id === channel.id && v.first_comment)
+            .map((v) => v.first_comment!.replace(/\s+/g, ' ').trim().toLowerCase())
+        );
+        const selection = selectEligibleAutoReplyComments({
+          comments: repDb.comments,
+          channelId: channel.id,
+          channelTitle: channel.title,
+          postedFirstComments,
+          oauthConnected: Boolean(channel.oauth_connected && channel.oauth_refresh_token_enc),
+          dailyReplyCap: cfg.daily_reply_cap,
+          timeZone: profile.tz,
+          nowMs: now.getTime(),
+          maxPerTick: 5,
+        });
+
+        for (const item of selection.candidates) {
+          try {
+            await replyToYoutubeComment({
+              accessToken,
+              parentCommentId: item.comment.yt_comment_id,
+              text: item.text,
+            });
+            const cDb = loadDb();
+            const target = cDb.comments.find((c) => c.id === item.comment.id);
+            if (target) {
+              const rIso = new Date().toISOString();
+              target.reply_text = item.text;
+              target.status = 'replied';
+              target.replied_at = rIso;
+              cDb.quota_ledger.push({
+                id: `ql-ap-rep-${Date.now().toString(36)}-${repliedCount}`,
+                project_ref: channel.gcp_project_ref,
+                channel_id: channel.id,
+                date_pt: getPacificDateString(),
+                units: YOUTUBE_QUOTA_COSTS['comments.insert'],
+                op: 'comments.insert',
+                ref: target.yt_comment_id,
+                created_at: rIso,
+              });
+              cDb.audit_log.unshift({
+                id: `aud-ap-rep-${Date.now().toString(36)}-${repliedCount}`,
+                channel_id: channel.id,
+                actor: 'autopilot@shorts-studio',
+                action: 'autopilot_comment_replied',
+                entity: target.yt_comment_id,
+                payload: { author: target.author, title: target.video_title.slice(0, 48), trigger },
+                at: rIso,
+              });
+              saveDb(cDb);
+              repliedCount++;
+            }
+          } catch (repErr: unknown) {
+            const msg = repErr instanceof Error ? repErr.message : '自动回复评论失败';
+            errors.push(msg);
+            if (repErr instanceof YoutubeAuthError && repErr.code === 'invalid_grant') {
+              const errDb = loadDb();
+              const errChannel = errDb.channels.find((c) => c.id === channel.id);
+              if (errChannel) errChannel.status = 'reauth_required';
+              saveDb(errDb);
+              break;
+            }
+          }
+        }
+      }
+
+      const summary = formatAutopilotSummary({
+        repliedCount,
+        publishedCount,
+        firstCommentsCount,
+        skippedReason,
+        errors,
+      });
+
+      const finalDb = loadDb();
+      const finalProfile = finalDb.profiles.find((p) => p.channel_id === channel.id);
+      const nextCfg = {
+        ...normalizeAutopilotConfig(finalProfile?.autopilot),
+        last_run_at: nowIso,
+        last_run_status: errors.length > 0 ? ('error' as const) : ('ok' as const),
+        last_run_summary: summary,
+        last_run_error: errors.length > 0 ? errors[0].slice(0, 240) : null,
+      };
+      if (finalProfile) {
+        finalProfile.autopilot = nextCfg;
+      }
+      if (trigger === 'manual' || repliedCount > 0 || publishedCount > 0 || errors.length > 0) {
+        finalDb.audit_log.unshift({
+          id: `aud-ap-run-${Date.now().toString(36)}`,
+          channel_id: channel.id,
+          actor: 'autopilot@shorts-studio',
+          action: 'autopilot_round_completed',
+          entity: `channel:${channel.id}`,
+          payload: { trigger, repliedCount, publishedCount, firstCommentsCount, errorsCount: errors.length },
+          at: nowIso,
+        });
+      }
+      saveDb(finalDb);
+
+      return {
+        ok: errors.length === 0,
+        repliedCount,
+        publishedCount,
+        firstCommentsCount,
+        summary,
+        errors,
+        autopilot: nextCfg,
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '自动运营巡检失败';
+      const failDb = loadDb();
+      const failProfile = failDb.profiles.find((p) => p.channel_id === channelId);
+      const failChannel = failDb.channels.find((c) => c.id === channelId);
+      if (err instanceof YoutubeAuthError && err.code === 'invalid_grant' && failChannel) {
+        failChannel.status = 'reauth_required';
+      }
+      if (failProfile) {
+        failProfile.autopilot = {
+          ...normalizeAutopilotConfig(failProfile.autopilot),
+          last_run_at: nowIso,
+          last_run_status: 'error',
+          last_run_summary: `巡检失败：${message}`,
+          last_run_error: message.slice(0, 240),
+        };
+        saveDb(failDb);
+      }
+      throw err;
+    } finally {
+      autopilotInFlightChannels.delete(channelId);
+    }
+  }
+
+  app.post('/api/channels/:id/autopilot', (req, res) => {
+    try {
+      const db = loadDb();
+      const channel = db.channels.find((c) => c.id === req.params.id);
+      const profile = db.profiles.find((p) => p.channel_id === req.params.id);
+      if (!channel || !profile) {
+        return res.status(404).json({ error: 'Channel not found' });
+      }
+      const { enabled, auto_reply_comments, auto_publish_scheduled, daily_reply_cap } = req.body ?? {};
+      const nextCfg = applyAutopilotConfigUpdate(profile.autopilot, {
+        enabled,
+        auto_reply_comments,
+        auto_publish_scheduled,
+        daily_reply_cap,
+      });
+      profile.autopilot = nextCfg;
+      db.audit_log.unshift({
+        id: `aud-ap-cfg-${Date.now().toString(36)}`,
+        channel_id: channel.id,
+        actor: 'operator@shorts-studio',
+        action: 'autopilot_config_updated',
+        entity: `channel:${channel.id}`,
+        payload: {
+          enabled: nextCfg.enabled,
+          auto_reply_comments: nextCfg.auto_reply_comments,
+          auto_publish_scheduled: nextCfg.auto_publish_scheduled,
+          daily_reply_cap: nextCfg.daily_reply_cap,
+        },
+        at: new Date().toISOString(),
+      });
+      saveDb(db);
+      res.json({ ok: true, autopilot: nextCfg });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '更新自动运营配置失败' });
+    }
+  });
+
+  app.post('/api/channels/:id/autopilot/run-now', async (req, res) => {
+    try {
+      const result = await executeChannelAutopilot(req.params.id, 'manual');
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '执行自动运营巡检失败' });
     }
   });
 
@@ -4812,6 +5192,17 @@ async function startServer() {
           await executeChannelRemoteSync(ch.id, 'scheduled');
         } catch {
           // Recorded on ch.sync_schedule.last_auto_sync_error
+        }
+      }
+      const apDb = loadDb();
+      const apNow = new Date();
+      for (const ch of apDb.channels) {
+        const profile = apDb.profiles.find((p) => p.channel_id === ch.id);
+        if (!isChannelAutopilotDue(ch, profile, apNow)) continue;
+        try {
+          await executeChannelAutopilot(ch.id, 'scheduled');
+        } catch {
+          // Recorded on profile.autopilot.last_run_error
         }
       }
     } finally {

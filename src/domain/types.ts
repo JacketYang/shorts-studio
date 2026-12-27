@@ -278,6 +278,17 @@ export interface Channel {
   created_at: string;
 }
 
+export interface ChannelAutopilotConfig {
+  enabled: boolean;
+  auto_reply_comments: boolean;
+  auto_publish_scheduled: boolean;
+  daily_reply_cap: number;
+  last_run_at: string | null;
+  last_run_status: 'ok' | 'error' | null;
+  last_run_summary: string | null;
+  last_run_error: string | null;
+}
+
 export interface ChannelProfile {
   channel_id: string;
   locale: string;
@@ -297,6 +308,7 @@ export interface ChannelProfile {
   tz: string;
   posting_windows: Array<[string, string]>;
   ai_budget_monthly_usd: number;
+  autopilot?: ChannelAutopilotConfig;
 }
 
 export interface WorkbenchRecipeMeta {
