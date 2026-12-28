@@ -13,7 +13,12 @@ export type Voice =
   | 'kalimba'
   | 'celesta'
   | 'rhodes'
-  | 'pizzicato';
+  | 'pizzicato'
+  | 'billiard'
+  | 'tennis'
+  | 'pingpong';
+
+export type BallSkin = 'classic' | 'billiard' | 'tennis' | 'pingpong' | 'marble';
 
 export type StageStyle = 'paper' | 'bauhaus' | 'blueprint' | 'oscilloscope' | 'editorial' | 'concert';
 

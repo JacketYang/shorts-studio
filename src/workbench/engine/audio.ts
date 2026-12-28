@@ -35,6 +35,9 @@ export function synth(events: AudioEvent[], duration: number, echo = true) {
       case 'thud': len = 0.5; break;
       case 'pad': len = e.d ?? 3.2; break;
       case 'tick': len = 0.045; break;
+      case 'billiard': len = 0.28; break;
+      case 'pingpong': len = 0.22; break;
+      case 'tennis': len = 0.34; break;
     }
     const cnt = Math.min(Math.floor(len * SR), n - start);
     const d = e.d ?? 3;
@@ -169,6 +172,41 @@ export function synth(events: AudioEvent[], duration: number, echo = true) {
         case 'tick':
           sL = rnd() * Math.exp(-tt * 500) * 0.4 + Math.sin(w * i) * Math.exp(-tt * 150) * 0.42;
           break;
+        case 'billiard': {
+          // Crisp phenolic resin clack + tuned glassy harmonic ring so melodies stay recognizable
+          const atk = Math.min(1, tt * 1800);
+          const crack = rnd() * Math.exp(-tt * 520) * 0.55;
+          const resin =
+            Math.sin(w * 2.71 * i) * Math.exp(-tt * 58) * 0.32 +
+            Math.sin(w * 4.18 * i) * Math.exp(-tt * 95) * 0.24;
+          const pitched =
+            Math.sin(w * i) * Math.exp(-tt * 11) * 0.42 +
+            Math.sin(w * 2 * i) * Math.exp(-tt * 22) * 0.22;
+          sL = (crack + resin + pitched) * 0.72 * atk;
+          break;
+        }
+        case 'pingpong': {
+          // Hollow lightweight celluloid "tok-ping" with slight pitch-bend up
+          const atk = Math.min(1, tt * 2200);
+          const bend = 1 + 0.08 * (1 - Math.exp(-tt * 42));
+          const pop = rnd() * Math.exp(-tt * 650) * 0.35;
+          const hollow =
+            Math.sin(w * bend * i) * Math.exp(-tt * 16) * 0.58 +
+            Math.sin(w * 1.92 * i) * Math.exp(-tt * 34) * 0.32 +
+            Math.sin(w * 3.1 * i) * Math.exp(-tt * 64) * 0.16;
+          sL = (pop + hollow) * 0.76 * atk;
+          break;
+        }
+        case 'tennis': {
+          // Hollow rubber bounce + soft fuzzy string brush
+          const atk = Math.min(1, tt * 900);
+          const drop = 1 - 0.14 * (1 - Math.exp(-tt * 18));
+          const thump = Math.sin(w * drop * i) * Math.exp(-tt * 9.5) * 0.68;
+          const overtone = Math.sin(w * 2.02 * i) * Math.exp(-tt * 20) * 0.24;
+          const fuzz = rnd() * Math.exp(-tt * 140) * 0.28 * velBright;
+          sL = (thump + overtone + fuzz) * 0.7 * atk;
+          break;
+        }
       }
 
       if (!stereoSplit) sR = sL;

@@ -1,7 +1,7 @@
 import type { Builder, LayoutSpec, Scene, VideoSpec } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
 import { clampTempoScale, MELODY_ENGINES } from '../engine/presets.ts';
-import { THEMES, mulberry32 } from '../engine/util.ts';
+import { THEMES, mulberry32, normalizeBallSkin, withBallSkin } from '../engine/util.ts';
 import { songById } from '../catalog/songs.ts';
 import { buildHop, buildMultiply, buildRain, buildRing } from './melody.ts';
 import { buildPlinko } from './sort.ts';
@@ -68,11 +68,18 @@ export function buildScene(spec: VideoSpec, layout: LayoutSpec = PORTRAIT_LAYOUT
 
   const tempoScale = clampTempoScale(p.tempoScale);
   const echo = typeof p.echo === 'boolean' ? p.echo : raw.echo;
+  const ballSkin = normalizeBallSkin(p.ballSkin);
   const transpose = typeof p.transpose === 'number' && Number.isFinite(p.transpose) ? p.transpose : 0;
   const applyExtraTranspose = !MELODY_ENGINES.has(spec.engine) && transpose !== 0;
 
   if (Math.abs(tempoScale - 1) < 0.001 && echo === raw.echo && !applyExtraTranspose) {
-    return raw;
+    if (ballSkin === 'classic') return raw;
+    return {
+      ...raw,
+      draw(ctx, t) {
+        withBallSkin(ballSkin, () => raw.draw(ctx, t));
+      },
+    };
   }
 
   const pitchMul = applyExtraTranspose ? Math.pow(2, transpose / 12) : 1;
@@ -88,8 +95,9 @@ export function buildScene(spec: VideoSpec, layout: LayoutSpec = PORTRAIT_LAYOUT
     duration,
     audio,
     echo,
+    hideHudBar: raw.hideHudBar,
     draw(ctx, t) {
-      raw.draw(ctx, Math.min(raw.duration, Math.max(0, t * tempoScale)));
+      withBallSkin(ballSkin, () => raw.draw(ctx, Math.min(raw.duration, Math.max(0, t * tempoScale))));
     },
   };
 }

@@ -45,6 +45,9 @@ export const VOICE_OPTIONS: ReadonlyArray<{ id: Voice; labelZh: string }> = [
   { id: 'thud', labelZh: '低频共振鼓 (Thud)' },
   { id: 'pad', labelZh: '空间铺底音 (Pad)' },
   { id: 'tick', labelZh: '精密滴答 (Tick)' },
+  { id: 'billiard', labelZh: '台球清脆撞击 (Billiard)' },
+  { id: 'pingpong', labelZh: '乒乓空心弹响 (Ping-Pong)' },
+  { id: 'tennis', labelZh: '网球弹性闷击 (Tennis)' },
 ];
 
 export const SCALE_OPTIONS: ReadonlyArray<{ id: number; labelZh: string }> = [

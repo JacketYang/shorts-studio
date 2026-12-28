@@ -1,4 +1,4 @@
-import type { AudioEvent, Ctx, Theme } from './types.ts';
+import type { AudioEvent, BallSkin, Ctx, Theme } from './types.ts';
 
 export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -166,7 +166,408 @@ export function halo(ctx: Ctx, x: number, y: number, r: number, color: string, a
   ctx.globalAlpha = a;
 }
 
+export interface BallSkinMeta {
+  id: BallSkin;
+  labelZh: string;
+  swatch: string;
+}
+
+export const BALL_SKINS: ReadonlyArray<BallSkinMeta> = [
+  { id: 'classic', labelZh: '经典光球', swatch: 'radial-gradient(circle at 32% 30%, #ffffff, #38bdf8 48%, #0369a1 100%)' },
+  { id: 'billiard', labelZh: '台球桌球', swatch: 'radial-gradient(circle at 32% 28%, #ffffff 0%, #dc2626 30%, #7f1d1d 100%)' },
+  { id: 'tennis', labelZh: '毛毡网球', swatch: 'radial-gradient(circle at 32% 28%, #f4ff81 0%, #c6e618 52%, #6b8808 100%)' },
+  { id: 'pingpong', labelZh: '乒乓球', swatch: 'radial-gradient(circle at 32% 28%, #fff1df 0%, #fb923c 48%, #b44308 100%)' },
+  { id: 'marble', labelZh: '玻璃弹珠', swatch: 'radial-gradient(circle at 30% 28%, #ffffff 0%, #34d399 42%, #0f766e 100%)' },
+];
+
+const BALL_SKIN_SET = new Set<string>(BALL_SKINS.map((s) => s.id));
+let activeBallSkin: BallSkin = 'classic';
+let activeSkinSlots: Map<string, number> = new Map();
+
+export function normalizeBallSkin(value: unknown): BallSkin {
+  return typeof value === 'string' && BALL_SKIN_SET.has(value) ? (value as BallSkin) : 'classic';
+}
+
+export function getActiveBallSkin(): BallSkin {
+  return activeBallSkin;
+}
+
+export function withBallSkin<T>(skin: BallSkin, fn: () => T): T {
+  const prevSkin = activeBallSkin;
+  const prevSlots = activeSkinSlots;
+  activeBallSkin = normalizeBallSkin(skin);
+  activeSkinSlots = new Map();
+  try {
+    return fn();
+  } finally {
+    activeBallSkin = prevSkin;
+    activeSkinSlots = prevSlots;
+  }
+}
+
+function getSkinSlot(color: string): number {
+  const existing = activeSkinSlots.get(color);
+  if (existing !== undefined) return existing;
+  const next = activeSkinSlots.size;
+  activeSkinSlots.set(color, next);
+  return next;
+}
+
+function hashColorString(color: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < color.length; i++) {
+    h ^= color.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function ballSkinColor(color: string): string {
+  if (activeBallSkin === 'billiard') {
+    const slot = getSkinSlot(color);
+    return BILLIARD_PALETTE[slot % BILLIARD_PALETTE.length].hex;
+  }
+  if (activeBallSkin === 'tennis') {
+    return '#C8E61E';
+  }
+  if (activeBallSkin === 'pingpong') {
+    const slot = getSkinSlot(color);
+    return slot % 2 === 0 ? '#F97316' : '#ECE6DA';
+  }
+  return color;
+}
+
+const BILLIARD_PALETTE: ReadonlyArray<{ num: number; hex: string; stripe: boolean }> = [
+  { num: 1, hex: '#EAB308', stripe: false },
+  { num: 2, hex: '#1D4ED8', stripe: false },
+  { num: 3, hex: '#DC2626', stripe: false },
+  { num: 4, hex: '#5B21B6', stripe: false },
+  { num: 5, hex: '#EA580C', stripe: false },
+  { num: 6, hex: '#15803D', stripe: false },
+  { num: 7, hex: '#7F1D1D', stripe: false },
+  { num: 8, hex: '#171717', stripe: false },
+  { num: 9, hex: '#EAB308', stripe: true },
+  { num: 10, hex: '#1D4ED8', stripe: true },
+  { num: 11, hex: '#DC2626', stripe: true },
+  { num: 12, hex: '#5B21B6', stripe: true },
+  { num: 13, hex: '#EA580C', stripe: true },
+  { num: 14, hex: '#15803D', stripe: true },
+  { num: 15, hex: '#7F1D1D', stripe: true },
+];
+
+function drawBilliardBall(ctx: Ctx, x: number, y: number, r: number, color: string, isLight: boolean) {
+  const h = hashColorString(color);
+  const slot = getSkinSlot(color);
+  const info = BILLIARD_PALETTE[slot % BILLIARD_PALETTE.length];
+  const tilt = ((h % 100) / 100 - 0.5) * 0.55;
+
+  ctx.save();
+  // Grounded contact shadow
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.22)' : 'rgba(0,0,0,0.42)';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.16, y + r * 0.22, r * 1.02, 0, TAU);
+  ctx.fill();
+
+  // Clip sphere body
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.clip();
+
+  // Base fill (ivory for stripe, rich phenolic resin for solid)
+  ctx.fillStyle = info.stripe ? '#F7F2E7' : info.hex;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  if (info.stripe) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(tilt);
+    ctx.fillStyle = info.hex;
+    ctx.fillRect(-r * 1.2, -r * 0.56, r * 2.4, r * 1.12);
+    ctx.restore();
+  }
+
+  // Spherical ambient shading
+  const shade = ctx.createRadialGradient(x - r * 0.34, y - r * 0.38, r * 0.08, x, y, r * 1.04);
+  shade.addColorStop(0, 'rgba(255,255,255,0.24)');
+  shade.addColorStop(0.45, 'rgba(255,255,255,0)');
+  shade.addColorStop(0.78, 'rgba(0,0,0,0.22)');
+  shade.addColorStop(1, 'rgba(0,0,0,0.52)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  // Number badge (only when large enough to read cleanly)
+  if (r >= 8.5) {
+    const badgeR = r * 0.44;
+    const bx = x + Math.sin(tilt) * r * 0.08;
+    const by = y - Math.cos(tilt) * r * 0.04;
+    ctx.fillStyle = '#FAF7F0';
+    ctx.beginPath();
+    ctx.arc(bx, by, badgeR, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#141414';
+    ctx.font = `900 ${Math.max(6, Math.round(r * 0.54))}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(info.num), bx, by + r * 0.02);
+  }
+
+  // Sharp phenolic lacquer highlight window
+  ctx.save();
+  ctx.translate(x - r * 0.32, y - r * 0.36);
+  ctx.rotate(-0.68);
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 0.24, r * 0.13, 0, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle lower-right rim bounce
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = Math.max(0.8, r * 0.06);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.94, 0.25, 1.45);
+  ctx.stroke();
+
+  ctx.restore();
+
+  // Crisp outer edge
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.34)' : 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = Math.max(1, r * 0.06);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawTennisBall(ctx: Ctx, x: number, y: number, r: number, color: string, isLight: boolean) {
+  const h = hashColorString(color);
+  const rot = ((h % 360) * Math.PI) / 180;
+
+  ctx.save();
+  // Grounded contact shadow
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.2)' : 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.15, y + r * 0.2, r * 1.03, 0, TAU);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.clip();
+
+  // Optic chartreuse felt gradient
+  const felt = ctx.createRadialGradient(x - r * 0.34, y - r * 0.36, r * 0.08, x + r * 0.08, y + r * 0.08, r * 1.08);
+  felt.addColorStop(0, '#F3FF72');
+  felt.addColorStop(0.42, '#CBE91E');
+  felt.addColorStop(0.78, '#8FB20B');
+  felt.addColorStop(1, '#556C06');
+  ctx.fillStyle = felt;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  // Deterministic felt fuzz micro-texture (zero flicker across frames)
+  const specks = Math.min(28, Math.max(8, Math.round(r * 0.9)));
+  for (let i = 0; i < specks; i++) {
+    const a = hash(h, i * 2) * TAU;
+    const dist = Math.sqrt(hash(h, i * 2 + 1)) * r * 0.88;
+    const sx = x + Math.cos(a) * dist;
+    const sy = y + Math.sin(a) * dist;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,220,0.28)' : 'rgba(65,86,4,0.22)';
+    ctx.fillRect(sx, sy, Math.max(1, r * 0.07), Math.max(1, r * 0.07));
+  }
+
+  // Twin curved white rubber seams with subtle recessed groove
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  const seamW = Math.max(1.0, r * 0.095);
+  for (const dir of [-1, 1]) {
+    ctx.strokeStyle = 'rgba(62,78,6,0.34)';
+    ctx.lineWidth = seamW * 1.4;
+    ctx.beginPath();
+    ctx.arc(dir * r * 1.02, 0, r * 0.72, 0, TAU);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#F8FAFC';
+    ctx.lineWidth = seamW;
+    ctx.beginPath();
+    ctx.arc(dir * r * 1.02, 0, r * 0.72, 0, TAU);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.restore();
+
+  // Soft fuzzy edge contour
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(72,92,8,0.42)' : 'rgba(232,255,112,0.34)';
+  ctx.lineWidth = Math.max(1, r * 0.07);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPingPongBall(ctx: Ctx, x: number, y: number, r: number, color: string, isLight: boolean) {
+  const h = hashColorString(color);
+  const slot = getSkinSlot(color);
+  const isOrange = slot % 2 === 0;
+  const rot = ((h % 100) / 100 - 0.5) * 0.85;
+
+  ctx.save();
+  // Grounded shadow
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.18)' : 'rgba(0,0,0,0.36)';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.14, y + r * 0.19, r * 1.02, 0, TAU);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.clip();
+
+  // Matte-satin ABS shell gradient
+  const shell = ctx.createRadialGradient(x - r * 0.36, y - r * 0.38, r * 0.08, x + r * 0.1, y + r * 0.1, r * 1.1);
+  if (isOrange) {
+    shell.addColorStop(0, '#FFE4C2');
+    shell.addColorStop(0.26, '#FF9635');
+    shell.addColorStop(0.68, '#F97316');
+    shell.addColorStop(1, '#B44308');
+  } else {
+    shell.addColorStop(0, '#FFFFFF');
+    shell.addColorStop(0.45, '#F5F0E6');
+    shell.addColorStop(0.82, '#DDD6C7');
+    shell.addColorStop(1, '#B7AEA0');
+  }
+  ctx.fillStyle = shell;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  // Subtle curved equatorial manufacturing seam
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = isOrange ? 'rgba(120,42,4,0.22)' : 'rgba(100,92,80,0.22)';
+  ctx.lineWidth = Math.max(0.8, r * 0.045);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 1.04, r * 0.24, 0, 0, Math.PI);
+  ctx.stroke();
+
+  // Tiny clean tournament stamp on bigger balls
+  if (r >= 13) {
+    ctx.fillStyle = isOrange ? 'rgba(255,255,255,0.62)' : 'rgba(220,38,38,0.62)';
+    ctx.font = `800 ${Math.max(5, Math.round(r * 0.26))}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('★★★', 0, -r * 0.34);
+  }
+  ctx.restore();
+
+  // Soft satin highlight (intentionally broad, not glassy mirror)
+  ctx.fillStyle = 'rgba(255,255,255,0.34)';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.3, y - r * 0.32, r * 0.28, 0, TAU);
+  ctx.fill();
+
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = Math.max(1, r * 0.06);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawMarbleBall(ctx: Ctx, x: number, y: number, r: number, color: string, haloR: number, isLight: boolean) {
+  const h = hashColorString(color);
+  const rot = ((h % 360) * Math.PI) / 180;
+
+  ctx.save();
+  if (isLight) {
+    // Grounded shadow + tiny refracted caustic spot
+    ctx.fillStyle = 'rgba(15,23,42,0.18)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.14, y + r * 0.2, r * 1.02, 0, TAU);
+    ctx.fill();
+    halo(ctx, x + r * 0.22, y + r * 0.32, r * 0.65, color, 0.32);
+  } else if (haloR > 0) {
+    halo(ctx, x, y, r * Math.min(haloR, 1.9), color, 0.28);
+  }
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.clip();
+
+  // Translucent jewel glass base
+  const glass = ctx.createRadialGradient(x - r * 0.28, y - r * 0.3, r * 0.06, x, y, r * 1.02);
+  glass.addColorStop(0, '#FFFFFF');
+  glass.addColorStop(0.24, color);
+  glass.addColorStop(0.76, color);
+  glass.addColorStop(1, 'rgba(10,14,24,0.88)');
+  ctx.fillStyle = glass;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+
+  // Internal cat's-eye glass swirl ribbons
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255,255,255,0.62)';
+  ctx.lineWidth = Math.max(1.2, r * 0.22);
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.72, -r * 0.18);
+  ctx.bezierCurveTo(-r * 0.2, r * 0.42, r * 0.25, -r * 0.46, r * 0.76, r * 0.18);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = Math.max(1, r * 0.11);
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.65, r * 0.22);
+  ctx.bezierCurveTo(-r * 0.1, -r * 0.32, r * 0.22, r * 0.38, r * 0.66, -r * 0.24);
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp upper-left glass specular dot
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.36, y - r * 0.36, Math.max(1.2, r * 0.16), 0, TAU);
+  ctx.fill();
+
+  // Soft lower-right internal caustic reflection
+  ctx.fillStyle = 'rgba(255,255,255,0.34)';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.32, y + r * 0.34, Math.max(1.2, r * 0.22), 0, TAU);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Subtle rim thickness ring
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.28)' : 'rgba(255,255,255,0.34)';
+  ctx.lineWidth = Math.max(1, r * 0.08);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function ball(ctx: Ctx, x: number, y: number, r: number, color: string, haloR = 2.6, isLight = false) {
+  if (r <= 0.5) return;
+  if (activeBallSkin === 'billiard') {
+    drawBilliardBall(ctx, x, y, r, color, isLight);
+    return;
+  }
+  if (activeBallSkin === 'tennis') {
+    drawTennisBall(ctx, x, y, r, color, isLight);
+    return;
+  }
+  if (activeBallSkin === 'pingpong') {
+    drawPingPongBall(ctx, x, y, r, color, isLight);
+    return;
+  }
+  if (activeBallSkin === 'marble') {
+    drawMarbleBall(ctx, x, y, r, color, haloR, isLight);
+    return;
+  }
   if (isLight) {
     ctx.save();
     ctx.fillStyle = 'rgba(15,23,42,0.14)';

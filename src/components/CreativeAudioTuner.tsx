@@ -9,7 +9,7 @@ import {
   TEMPO_SCALE_PRESETS,
   VOICE_OPTIONS,
 } from '../workbench/engine/presets';
-import { THEMES } from '../workbench/engine/util';
+import { BALL_SKINS, normalizeBallSkin, THEMES } from '../workbench/engine/util';
 
 interface WorkbenchTunerProps {
   mode: 'workbench';
@@ -103,6 +103,7 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
     const scaleIdx = typeof params.scale === 'number' ? ((params.scale % SCALE_OPTIONS.length) + SCALE_OPTIONS.length) % SCALE_OPTIONS.length : 0;
     const transpose = typeof params.transpose === 'number' ? params.transpose : 0;
     const echoOn = typeof params.echo === 'boolean' ? params.echo : engine !== 'pi';
+    const ballSkin = normalizeBallSkin(params.ballSkin);
     const tailGap = typeof audioEndSec === 'number' ? durationSec - audioEndSec : null;
 
     const handleRandomSong = () => {
@@ -390,6 +391,36 @@ export const CreativeAudioTuner: React.FC<CreativeAudioTunerProps> = (props) => 
               </div>
             </div>
           )}
+        </div>
+
+        {/* Ball Material / Sports Skin Picker */}
+        <div>
+          <label htmlFor={`wb-skin-${engine}`} className="block font-medium text-slate-700 mb-1">
+            球体材质皮肤
+          </label>
+          <div className="flex flex-wrap gap-1.5" id={`wb-skin-${engine}`}>
+            {BALL_SKINS.map((sk) => {
+              const active = ballSkin === sk.id;
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  onClick={() => onChangeParams({ ballSkin: sk.id })}
+                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span
+                    className="h-3 w-3 rounded-full border border-black/20 shrink-0"
+                    style={{ background: sk.swatch }}
+                  />
+                  <span>{sk.labelZh}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Theme Picker */}

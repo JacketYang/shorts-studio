@@ -64,6 +64,9 @@ const VOICE_LABELS: Record<Voice, string> = {
   thud: 'low resonant strike',
   pad: 'warm harmonic pad',
   tick: 'chronometer tick',
+  billiard: 'billiard ball clack',
+  pingpong: 'ping-pong bounce',
+  tennis: 'tennis court thump',
 };
 
 const SCALE_LABELS = [

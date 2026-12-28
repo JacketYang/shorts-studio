@@ -765,6 +765,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
           ev.voice === 'kalimba' ? 1.15 :
           ev.voice === 'marimba' ? 0.95 :
           ev.voice === 'pluck' ? 0.9 :
+          ev.voice === 'tennis' ? 0.34 :
+          ev.voice === 'billiard' ? 0.28 :
+          ev.voice === 'pingpong' ? 0.22 :
           ev.voice === 'pad' ? (ev.d ?? 3.2) :
           0.5;
         maxEnd = Math.max(maxEnd, ev.t + tail);

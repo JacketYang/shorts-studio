@@ -1,6 +1,6 @@
 import type { AudioEvent, Builder } from '../engine/types.ts';
 import { PORTRAIT_LAYOUT } from '../engine/types.ts';
-import { TAU, ball, clamp, drawHudCard, fmtInt, halo, rrect, scaleFreqs, seriesColor, shockwave, text } from '../engine/util.ts';
+import { TAU, ball, ballSkinColor, clamp, drawHudCard, fmtInt, halo, rrect, scaleFreqs, seriesColor, shockwave, text } from '../engine/util.ts';
 
 /* ---------- Pendulum wave ---------- */
 export const buildPendWave: Builder = (c, p) => {
@@ -92,7 +92,8 @@ export const buildPendWave: Builder = (c, p) => {
         ctx.restore();
       }
       for (let i = 0; i < N; i++) {
-        const col = seriesColor(theme, i, N);
+        const baseCol = seriesColor(theme, i, N);
+        const col = ballSkinColor(baseCol);
         for (let j = 7; j >= 1; j--) {
           const [x, y] = xy(i, Math.max(0, t - j * 0.035));
           ctx.save();
@@ -108,7 +109,7 @@ export const buildPendWave: Builder = (c, p) => {
         const [x, y] = xy(i, t);
         if (fl > 0.08) shockwave(ctx, x, y, 1 - fl, r * 2.6, col, 2.6);
         if (!theme.isLight && fl > 0) halo(ctx, x, y, r * 2.4, col, fl * 0.65);
-        ball(ctx, x, y, r * (1 + 0.22 * fl), col, 1.5, theme.isLight);
+        ball(ctx, x, y, r * (1 + 0.22 * fl), baseCol, 1.5, theme.isLight);
       }
       if (t >= T - 0.15 && t <= T + 0.85) {
         shockwave(ctx, centerX, isLand ? 505 : 900, (t - (T - 0.15)) / 1.0, isLand ? 520 : 480, theme.successInk, 5);

@@ -168,3 +168,129 @@ test('drawFrame renders hook immediately visible at t=0 (alpha >= 0.85) and draw
   assert.ok(progressBg, 'Anticipation progress bar track should be drawn');
 });
 
+import { BALL_SKINS, ballSkinColor, getActiveBallSkin, normalizeBallSkin, withBallSkin } from '../engine/util';
+
+test('normalizeBallSkin and withBallSkin handle valid/invalid skins, unique slots, and restore cleanly on throw', () => {
+  assert.equal(normalizeBallSkin('billiard'), 'billiard');
+  assert.equal(normalizeBallSkin('tennis'), 'tennis');
+  assert.equal(normalizeBallSkin('pingpong'), 'pingpong');
+  assert.equal(normalizeBallSkin('marble'), 'marble');
+  assert.equal(normalizeBallSkin('unknown-skin'), 'classic');
+  assert.equal(normalizeBallSkin(null), 'classic');
+
+  assert.equal(getActiveBallSkin(), 'classic');
+  withBallSkin('billiard', () => {
+    assert.equal(getActiveBallSkin(), 'billiard');
+    // Distinct colors map sequentially to unique billiard palette slots (no collisions in 0..7)
+    const billiardCols = new Set(Array.from({ length: 8 }, (_, i) => ballSkinColor(`hsl(${i * 30},80%,60%)`)));
+    assert.equal(billiardCols.size, 8);
+    withBallSkin('tennis', () => {
+      assert.equal(getActiveBallSkin(), 'tennis');
+      assert.equal(ballSkinColor('#ff0000'), '#C8E61E');
+    });
+    assert.equal(getActiveBallSkin(), 'billiard');
+  });
+  withBallSkin('pingpong', () => {
+    const pp = Array.from({ length: 4 }, (_, i) => ballSkinColor(`c${i}`));
+    assert.equal(pp[0], '#F97316');
+    assert.equal(pp[1], '#ECE6DA');
+    assert.equal(pp[2], '#F97316');
+    assert.equal(pp[3], '#ECE6DA');
+  });
+  assert.equal(getActiveBallSkin(), 'classic');
+
+  assert.throws(() => {
+    withBallSkin('pingpong', () => {
+      assert.equal(getActiveBallSkin(), 'pingpong');
+      throw new Error('boom');
+    });
+  });
+  assert.equal(getActiveBallSkin(), 'classic');
+});
+
+test('buildScene draws every tactile ballSkin cleanly without leaking active skin', () => {
+  const gradStub = { addColorStop() {} };
+  const fakeCtx = {
+    font: '',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    shadowColor: '',
+    shadowBlur: 0,
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    clip() {},
+    createLinearGradient() { return gradStub; },
+    createRadialGradient() { return gradStub; },
+    measureText(s: string) { return { width: s.length * 10 }; },
+    fillRect() {},
+    strokeRect() {},
+    clearRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    arcTo() {},
+    ellipse() {},
+    bezierCurveTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    fill() {},
+    stroke() {},
+    fillText() {},
+    setLineDash() {},
+  } as unknown as CanvasRenderingContext2D;
+
+  for (const skin of BALL_SKINS) {
+    const spec: VideoSpec = {
+      id: `skin-${skin.id}`,
+      engine: 'pendwave',
+      params: { n: 12, dur: 18, ballSkin: skin.id },
+      seed: 42,
+      theme: 0,
+      category: 'music',
+      catLabel: 'Wave',
+      title: `Test ${skin.id}`,
+      hook: 'Watch',
+      description: 'Test',
+      tags: [],
+      filename: `skin-${skin.id}`,
+    };
+    const scene = buildScene(spec);
+    scene.draw(fakeCtx, 2.5);
+    assert.equal(getActiveBallSkin(), 'classic', `Skin ${skin.id} leaked after draw`);
+  }
+});
+
+test('tactile sports foley voices (billiard, pingpong, tennis) synthesize cleanly within limiter ceiling', () => {
+  for (const voice of ['billiard', 'pingpong', 'tennis'] as const) {
+    const { L, R } = synth(
+      [
+        { t: 0.05, f: 440, voice, v: 0.8 },
+        { t: 0.35, f: 660, voice, v: 0.9 },
+        { t: 0.7, f: 880, voice, v: 0.7 },
+      ],
+      1.4,
+      true
+    );
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < L.length; i++) {
+      peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
+      sumSq += L[i] * L[i];
+    }
+    const rms = Math.sqrt(sumSq / L.length);
+    assert.ok(Number.isFinite(peak) && peak <= 0.92, `${voice} peak out of range: ${peak}`);
+    assert.ok(rms > 0.02, `${voice} produced too quiet audio: ${rms}`);
+  }
+});
+
+
