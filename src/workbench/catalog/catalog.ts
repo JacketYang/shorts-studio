@@ -1384,6 +1384,112 @@ function physRecipes(): Recipe[] {
     );
   });
 
+  const escapeConfigs: Array<{
+    id: string;
+    rings: number;
+    dur: number;
+    ballSkin: 'pingpong' | 'billiard' | 'tennis';
+    voice: 'pingpong' | 'billiard' | 'tennis';
+    theme: number;
+    scale: number;
+    speedMul: number;
+    titles: string[];
+    hooks: string[];
+    intro: string[];
+  }> = [
+    {
+      id: 'escape-pingpong-5',
+      rings: 5,
+      dur: 25,
+      ballSkin: 'pingpong',
+      voice: 'pingpong',
+      theme: 2,
+      scale: 0,
+      speedMul: 1.0,
+      titles: [
+        'Can 1 Ping-Pong Ball Break All 5 Spinning Rings in 25s? 🏓',
+        '1 Ping-Pong Ball vs 5 Armored Rings — Wait for the Final Shatter',
+      ],
+      hooks: [
+        'Can 1 ball break 5 rings?',
+        '5 spinning rings · 25s limit',
+      ],
+      intro: [
+        'One ping-pong ball bounces inside 5 concentric spinning rings, gaining speed every time a wall shatters.',
+        'Every bounce plays a live note until all 5 rings break open at the finale.',
+      ],
+    },
+    {
+      id: 'escape-billiard-5',
+      rings: 5,
+      dur: 25,
+      ballSkin: 'billiard',
+      voice: 'billiard',
+      theme: 4,
+      scale: 3,
+      speedMul: 1.06,
+      titles: [
+        '1 Billiard Ball vs 5 Spinning Armored Rings — Can It Escape? 🎱',
+        'Watch This Billiard Ball Shatter 5 Rotating Steel Rings',
+      ],
+      hooks: [
+        '5 steel rings · 1 escape gap',
+        'Watch all 5 rings shatter',
+      ],
+      intro: [
+        'A numbered billiard ball ricochets inside 5 counter-rotating rings with shrinking exit gaps.',
+        'Each shattered ring triggers a faster spin and a brighter harmonic burst.',
+      ],
+    },
+    {
+      id: 'escape-tennis-6',
+      rings: 6,
+      dur: 26,
+      ballSkin: 'tennis',
+      voice: 'tennis',
+      theme: 1,
+      scale: 2,
+      speedMul: 1.1,
+      titles: [
+        'Tennis Ball Escapes 6 Tightening Rings Before 26s! 🎾',
+        '6 Rotating Rings, 1 Tennis Ball — Wait for Ring #6',
+      ],
+      hooks: [
+        '6 tightening rings · 1 ball',
+        'Wait for the final escape',
+      ],
+      intro: [
+        'Six alternating armored rings trap a single tennis ball as gravity and angular speed climb after every break.',
+        'Listen for the ascending chord burst each time a ring shatters into shards.',
+      ],
+    },
+  ];
+  escapeConfigs.forEach((ec) => {
+    out.push(
+      def({
+        id: ec.id,
+        engine: 'escape',
+        cat: 'phys',
+        vars: { rings: ec.rings, dur: ec.dur, skin: ec.ballSkin },
+        theme: ec.theme,
+        params: (v) => ({
+          rings: ec.rings,
+          dur: ec.dur,
+          ballSkin: ec.ballSkin,
+          voice: ec.voice,
+          scale: (ec.scale + v) % 8,
+          speedMul: ec.speedMul,
+        }),
+        titles: ec.titles,
+        hooks: ec.hooks,
+        intro: ec.intro,
+        detail: `${ec.rings} counter-rotating armored rings with locked gap gates escalate across a ${ec.dur}s deterministic 120Hz physics run (custom code simulation, ${ec.ballSkin} skin).`,
+        tags: ['ring escape', 'bouncing ball', ec.ballSkin, 'satisfying physics', 'shorts'],
+        hash: `#ringescape #${ec.ballSkin} #satisfying #physics`,
+      })
+    );
+  });
+
   return out;
 }
 

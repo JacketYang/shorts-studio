@@ -28,6 +28,7 @@ export const LAYOUT_ENGINES = new Set([
   'gravity',
   'polyrhythm',
   'torus3d',
+  'escape',
 ]);
 
 export const TEMPO_SCALE_PRESETS: readonly number[] = [0.75, 1, 1.25, 1.5, 1.75];

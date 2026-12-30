@@ -9,7 +9,8 @@ import { THEMES } from '../engine/util';
 
 function makeBoundsTrackingCtx() {
   let alpha = 1;
-  const stack: number[] = [];
+  let mat: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+  const stack: Array<{ alpha: number; mat: [number, number, number, number, number, number] }> = [];
   const gradStub = { addColorStop() {} };
   let drawOps = 0;
   let fgMinX = Infinity;
@@ -21,16 +22,22 @@ function makeBoundsTrackingCtx() {
 
   let recordingForeground = false;
 
+  const xform = (x: number, y: number): [number, number] => [
+    mat[0] * x + mat[2] * y + mat[4],
+    mat[1] * x + mat[3] * y + mat[5],
+  ];
+
   const trackPt = (x: number, y: number, kind: string) => {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      allBad.push(`${kind}: non-finite (${x}, ${y})`);
+    const [tx, ty] = xform(x, y);
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      allBad.push(`${kind}: non-finite (${tx}, ${ty})`);
       return;
     }
     if (!recordingForeground) return;
-    if (x < fgMinX) fgMinX = x;
-    if (x > fgMaxX) fgMaxX = x;
-    if (y < fgMinY) fgMinY = y;
-    if (y > fgMaxY) fgMaxY = y;
+    if (tx < fgMinX) fgMinX = tx;
+    if (tx > fgMaxX) fgMaxX = tx;
+    if (ty < fgMinY) fgMinY = ty;
+    if (ty > fgMaxY) fgMaxY = ty;
   };
 
   const ctx = {
@@ -46,8 +53,12 @@ function makeBoundsTrackingCtx() {
     shadowBlur: 0,
     get globalAlpha() { return alpha; },
     set globalAlpha(v: number) { alpha = v; },
-    save() { stack.push(alpha); },
-    restore() { alpha = stack.pop() ?? 1; },
+    save() { stack.push({ alpha, mat: [...mat] }); },
+    restore() {
+      const prev = stack.pop();
+      alpha = prev?.alpha ?? 1;
+      mat = prev?.mat ?? [1, 0, 0, 1, 0, 0];
+    },
     createLinearGradient() { return gradStub; },
     createRadialGradient() { return gradStub; },
     measureText(s: string) { return { width: s.length * 14 }; },
@@ -120,17 +131,41 @@ function makeBoundsTrackingCtx() {
       drawOps++;
       recordingForeground = true;
       trackPt(x, y, 'fillText');
-      textCoords.push({ text, x, y });
+      const [tx, ty] = xform(x, y);
+      textCoords.push({ text, x: tx, y: ty });
     },
     strokeText(text: string, x: number, y: number) {
       drawOps++;
       recordingForeground = true;
       trackPt(x, y, 'strokeText');
-      textCoords.push({ text, x, y });
+      const [tx, ty] = xform(x, y);
+      textCoords.push({ text, x: tx, y: ty });
     },
-    translate() {},
-    rotate() {},
-    scale() {},
+    translate(tx: number, ty: number) {
+      mat = [
+        mat[0],
+        mat[1],
+        mat[2],
+        mat[3],
+        mat[0] * tx + mat[2] * ty + mat[4],
+        mat[1] * tx + mat[3] * ty + mat[5],
+      ];
+    },
+    rotate(ang: number) {
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      mat = [
+        mat[0] * c + mat[2] * s,
+        mat[1] * c + mat[3] * s,
+        mat[0] * -s + mat[2] * c,
+        mat[1] * -s + mat[3] * c,
+        mat[4],
+        mat[5],
+      ];
+    },
+    scale(sx: number, sy = sx) {
+      mat = [mat[0] * sx, mat[1] * sx, mat[2] * sy, mat[3] * sy, mat[4], mat[5]];
+    },
     clip() {},
     setLineDash() {},
   } as unknown as CanvasRenderingContext2D;
@@ -143,15 +178,15 @@ function makeBoundsTrackingCtx() {
   };
 }
 
-test('LAYOUT_ENGINES covers all 26 engines in the catalog', () => {
+test('LAYOUT_ENGINES covers all 27 engines in the catalog', () => {
   const catalogEngines = new Set(buildCatalog().map((r) => r.engine));
-  assert.equal(catalogEngines.size, 26);
+  assert.equal(catalogEngines.size, 27);
   for (const eng of catalogEngines) {
     assert.ok(LAYOUT_ENGINES.has(eng), `LAYOUT_ENGINES missing engine: ${eng}`);
   }
 });
 
-test('all 26 engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
+test('all 27 engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
   const recipes = buildCatalog();
   const sampleSpecs: Array<{ label: string; spec: VideoSpec }> = [];
   const seenEngines = new Set<string>();
@@ -171,7 +206,7 @@ test('all 26 engines compose safely within 1920x1080 landscape canvas without po
   const pendRails = recipes.find((r) => r.engine === 'pendwave' && r.id.includes('rails'));
   if (pendRails) sampleSpecs.push({ label: 'pendwave:rails', spec: pendRails.spec(0) });
 
-  assert.equal(seenEngines.size, 26);
+  assert.equal(seenEngines.size, 27);
 
   for (const { label, spec } of sampleSpecs) {
     const scene = buildScene(spec, LANDSCAPE_LAYOUT);

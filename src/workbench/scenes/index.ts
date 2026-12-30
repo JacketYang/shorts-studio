@@ -11,6 +11,7 @@ import { buildEpicycle, buildLissa, buildPhyllo, buildSpiro, buildTimes } from '
 import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './sim.ts';
 import { buildCanon, buildRps, buildSortRace } from './arena_demos.ts';
 import { buildChladni, buildGravity, buildPolyrhythm, buildTorus3d } from './fields.ts';
+import { buildEscape } from './escape.ts';
 
 export const BUILDERS: Record<string, Builder> = {
   hop: buildHop,
@@ -39,6 +40,7 @@ export const BUILDERS: Record<string, Builder> = {
   galton: buildGalton,
   race: buildRace,
   sieve: buildSieve,
+  escape: buildEscape,
 };
 
 export function themeOf(spec: VideoSpec) {
