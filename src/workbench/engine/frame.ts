@@ -182,7 +182,7 @@ export function drawFrame(
     ctx.restore();
   }
 
-  if (hook) {
+  if (hook && !scene.hideHook) {
     ctx.save();
     ctx.font = `800 ${isLand ? 42 : 64}px ${FONT}`;
     ctx.textAlign = 'center';

@@ -178,7 +178,7 @@ function makeBoundsTrackingCtx() {
   };
 }
 
-test('LAYOUT_ENGINES covers all 27 engines in the catalog', () => {
+test('LAYOUT_ENGINES covers all 27 active engines in the catalog', () => {
   const catalogEngines = new Set(buildCatalog().map((r) => r.engine));
   assert.equal(catalogEngines.size, 27);
   for (const eng of catalogEngines) {
@@ -186,7 +186,7 @@ test('LAYOUT_ENGINES covers all 27 engines in the catalog', () => {
   }
 });
 
-test('all 27 engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
+test('all 27 active engines compose safely within 1920x1080 landscape canvas without portrait clipping', () => {
   const recipes = buildCatalog();
   const sampleSpecs: Array<{ label: string; spec: VideoSpec }> = [];
   const seenEngines = new Set<string>();

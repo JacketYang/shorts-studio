@@ -179,7 +179,7 @@ test('sanitizeYoutubeSnippet strips <, >, control chars, lone surrogates and kee
   assert.ok(badAudit.issues.some((i) => i.code === 'YT_INVALID_DESCRIPTION_CHAR'));
 });
 
-test('all 250 catalog recipes across 4 variants produce YouTube-API-clean titles, descriptions, and tags', () => {
+test('all 91 curated catalog recipes across 4 variants produce YouTube-API-clean titles, descriptions, and tags', () => {
   const catalog = buildCatalog();
   for (const recipe of catalog) {
     for (const v of [0, 1, 2, 3]) {

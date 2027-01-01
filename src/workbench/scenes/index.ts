@@ -12,6 +12,7 @@ import { buildDPend, buildGalton, buildLorenz, buildRace, buildSieve } from './s
 import { buildCanon, buildRps, buildSortRace } from './arena_demos.ts';
 import { buildChladni, buildGravity, buildPolyrhythm, buildTorus3d } from './fields.ts';
 import { buildEscape } from './escape.ts';
+import { buildChamfer } from './chamfer.ts';
 
 export const BUILDERS: Record<string, Builder> = {
   hop: buildHop,
@@ -41,6 +42,7 @@ export const BUILDERS: Record<string, Builder> = {
   race: buildRace,
   sieve: buildSieve,
   escape: buildEscape,
+  chamfer: buildChamfer,
 };
 
 export function themeOf(spec: VideoSpec) {
@@ -98,6 +100,8 @@ export function buildScene(spec: VideoSpec, layout: LayoutSpec = PORTRAIT_LAYOUT
     audio,
     echo,
     hideHudBar: raw.hideHudBar,
+    hideHook: raw.hideHook,
+    seamlessLoop: raw.seamlessLoop,
     draw(ctx, t) {
       withBallSkin(ballSkin, () => raw.draw(ctx, Math.min(raw.duration, Math.max(0, t * tempoScale))));
     },

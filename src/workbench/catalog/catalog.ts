@@ -46,19 +46,22 @@ interface Def {
   theme?: number;
 }
 
-const VOICES: readonly Voice[] = ['marimba', 'kalimba', 'celesta', 'rhodes', 'bell', 'pizzicato', 'pluck'];
+const VOICES: readonly Voice[] = ['piano', 'harp', 'musicbox', 'marimba', 'celesta', 'rhodes', 'kalimba', 'pluck'];
 const TRANSPOSES: readonly number[] = [0, 2, -2, 5, -5, 7, -3, 4];
 const LAYOUTS = ['flat', 'stairs', 'arc', 'wave'] as const;
 const PEG_LAYOUTS = ['grid', 'stagger', 'funnel', 'diamond'] as const;
 
 const VOICE_LABELS: Record<Voice, string> = {
-  marimba: 'wooden marimba',
-  kalimba: 'thumb kalimba',
-  celesta: 'glass celesta',
+  piano: 'grand piano',
+  harp: 'concert harp',
+  musicbox: 'music box',
+  marimba: 'warm marimba',
+  kalimba: 'wooden kalimba',
+  celesta: 'concert celesta',
   rhodes: 'electric Rhodes piano',
   bell: 'tubular chime bell',
   pizzicato: 'plucked string pizzicato',
-  pluck: 'warm acoustic pluck',
+  pluck: 'acoustic guitar pluck',
   click: 'crisp percussive click',
   blip: 'clean sine pulse',
   thud: 'low resonant strike',
@@ -157,93 +160,105 @@ const RING_SHAPES: [number, number][] = [
 
 function musicRecipes(): Recipe[] {
   const out: Recipe[] = [];
-  SONGS.forEach((song, i) => {
+  // Curated flagship classical hits only (drops nursery rhymes, lullabies & holiday filler while keeping SONGS intact for history)
+  const HOP_IDS = new Set(['ode', 'elise', 'canon', 'mountain', 'turkish']);
+  const ACCEL_IDS = new Set(['mountain', 'turkish', 'carol', 'beethoven5']);
+  const RAIN_IDS = new Set(['elise', 'canon', 'ode', 'prelude', 'moonlight', 'nachtmusik']);
+  const RING_IDS = new Set(['canon', 'elise', 'mountain', 'beethoven5', 'carol']);
+  const MULTIPLY_IDS = new Set(['mountain', 'turkish', 'prelude', 'beethoven5', 'ode', 'moonlight']);
+  const CURATED_IDS = new Set([...HOP_IDS, ...ACCEL_IDS, ...RAIN_IDS, ...RING_IDS, ...MULTIPLY_IDS]);
+
+  SONGS.filter((s) => CURATED_IDS.has(s.id)).forEach((song, i) => {
     const s = song.name;
     const vars = { s };
     const mel = `Piece: ${s} (public-domain score arranged for {voice}).`;
     const tagsM = ['melody', 'bouncing ball', 'classical music', s.toLowerCase()];
 
-    out.push(
-      def({
-        id: `hop-${song.id}`,
-        engine: 'hop',
-        cat: 'music',
-        vars,
-        theme: i,
-        params: (v) => ({
-          song,
-          layout: LAYOUTS[(i + v) % 4],
-          voice: VOICES[(i + v) % VOICES.length],
-          transpose: v === 0 && i % 5 === 0 ? 0 : TRANSPOSES[(i + v) % TRANSPOSES.length],
-        }),
-        titles: [
-          'Gravity Plays {s} on a Bouncing {voice} 🎶',
-          'Can One Bouncing Ball Play {s} Perfectly?',
-          'Every Bounce Hits the Exact Beat of {s}',
-          'One Ball, Zero Cuts: {s} on {voice}',
-          'Name {s} Before Bounce #8 on {voice}',
-          'Watch Gravity Perform {s} Note by Note',
-        ],
-        hooks: [
-          'Name this tune fast',
-          'Gravity sets the beat',
-          'Every bounce is real',
-          '1 ball, 0 cuts',
-        ],
-        intro: [
-          'A single ball leaps between tuned bars under pure gravity, hitting every note of {s} on {voice}.',
-          'Jump heights are solved from the sheet music so each landing locks cleanly onto the beat of {s}.',
-          'No hand-tuned keyframes: gravity alone sets the spacing and rhythm of {s} on {voice}.',
-        ],
-        detail:
-          'Vertical gravity pulls the striker onto each pitch bar at exact beat timestamps derived from the score.',
-        extra: mel,
-        tags: [...tagsM, 'xylophone'],
-        hash: '#kineticmusic #acoustics #sounddesign',
-      })
-    );
+    if (HOP_IDS.has(song.id)) {
+      out.push(
+        def({
+          id: `hop-${song.id}`,
+          engine: 'hop',
+          cat: 'music',
+          vars,
+          theme: i,
+          params: (v) => ({
+            song,
+            layout: LAYOUTS[(i + v) % 4],
+            voice: VOICES[(i + v) % VOICES.length],
+            transpose: v === 0 && i % 5 === 0 ? 0 : TRANSPOSES[(i + v) % TRANSPOSES.length],
+          }),
+          titles: [
+            'Gravity Plays {s} on a Bouncing {voice} 🎶',
+            'Can One Bouncing Ball Play {s} Perfectly?',
+            'Every Bounce Hits the Exact Beat of {s}',
+            'One Ball, Zero Cuts: {s} on {voice}',
+            'Name {s} Before Bounce #8 on {voice}',
+            'Watch Gravity Perform {s} Note by Note',
+          ],
+          hooks: [
+            'Name this tune fast',
+            'Gravity sets the beat',
+            'Every bounce is real',
+            '1 ball, 0 cuts',
+          ],
+          intro: [
+            'A single ball leaps between tuned bars under pure gravity, hitting every note of {s} on {voice}.',
+            'Jump heights are solved from the sheet music so each landing locks cleanly onto the beat of {s}.',
+            'No hand-tuned keyframes: gravity alone sets the spacing and rhythm of {s} on {voice}.',
+          ],
+          detail:
+            'Vertical gravity pulls the striker onto each pitch bar at exact beat timestamps derived from the score.',
+          extra: mel,
+          tags: [...tagsM, 'xylophone'],
+          hash: '#kineticmusic #acoustics #sounddesign',
+        })
+      );
+    }
 
-    out.push(
-      def({
-        id: `rain-${song.id}`,
-        engine: 'rain',
-        cat: 'music',
-        vars,
-        theme: i + 2,
-        params: (v) => ({
-          song,
-          voice: VOICES[(i + 2 + v) % VOICES.length],
-          transpose: TRANSPOSES[(i + 1 + v) % TRANSPOSES.length],
-        }),
-        titles: [
-          'Falling Spheres Play {s} Live on {voice} 🎹',
-          'Dropped From Different Heights to Play {s}',
-          'How Falling Balls Sync Every Chord of {s}',
-          'Freefall Choir: {s} Played by Dropping Spheres',
-          'Every Drop Height Equals One Note of {s}',
-          'Can Falling Gravity Hit Every Chord of {s}?',
-        ],
-        hooks: [
-          'Every drop hits a chord',
-          'Heights match the beat',
-          'Freefall plays every chord',
-          'Watch the chord drops',
-        ],
-        intro: [
-          'Spheres released from exact heights hit the keys together to play {s} on {voice}.',
-          'Higher drops take longer to fall so harmonies and bass notes land right on time.',
-          'Every chord of {s} emerges naturally from parallel freefall timing.',
-        ],
-        detail:
-          'Release altitudes are back-solved from each note timestamp so strikes align without quantized drift.',
-        extra: mel,
-        tags: [...tagsM, 'keyboard', 'falling spheres'],
-        hash: '#polyphony #gravitymusic #synthesizer',
-      })
-    );
+    if (RAIN_IDS.has(song.id)) {
+      out.push(
+        def({
+          id: `rain-${song.id}`,
+          engine: 'rain',
+          cat: 'music',
+          vars,
+          theme: i + 2,
+          params: (v) => ({
+            song,
+            voice: VOICES[(i + 2 + v) % VOICES.length],
+            transpose: TRANSPOSES[(i + 1 + v) % TRANSPOSES.length],
+          }),
+          titles: [
+            'Falling Spheres Play {s} Live on {voice} 🎹',
+            'Dropped From Different Heights to Play {s}',
+            'How Falling Balls Sync Every Chord of {s}',
+            'Freefall Choir: {s} Played by Dropping Spheres',
+            'Every Drop Height Equals One Note of {s}',
+            'Can Falling Gravity Hit Every Chord of {s}?',
+          ],
+          hooks: [
+            'Every drop hits a chord',
+            'Heights match the beat',
+            'Freefall plays every chord',
+            'Watch the chord drops',
+          ],
+          intro: [
+            'Spheres released from exact heights hit the keys together to play {s} on {voice}.',
+            'Higher drops take longer to fall so harmonies and bass notes land right on time.',
+            'Every chord of {s} emerges naturally from parallel freefall timing.',
+          ],
+          detail:
+            'Release altitudes are back-solved from each note timestamp so strikes align without quantized drift.',
+          extra: mel,
+          tags: [...tagsM, 'keyboard', 'falling spheres'],
+          hash: '#polyphony #gravitymusic #synthesizer',
+        })
+      );
+    }
 
-    if (i % 2 === 0) {
-      const [k, m] = RING_SHAPES[(i >> 1) % RING_SHAPES.length];
+    if (RING_IDS.has(song.id)) {
+      const [k, m] = RING_SHAPES[i % RING_SHAPES.length];
       out.push(
         def({
           id: `ring-${song.id}`,
@@ -282,7 +297,9 @@ function musicRecipes(): Recipe[] {
           hash: '#geometricart #acoustics #harmonicmotion',
         })
       );
-    } else {
+    }
+
+    if (ACCEL_IDS.has(song.id)) {
       out.push(
         def({
           id: `accel-${song.id}`,
@@ -325,7 +342,7 @@ function musicRecipes(): Recipe[] {
       );
     }
 
-    if (i % 2 === 1 || i % 3 === 0) {
+    if (MULTIPLY_IDS.has(song.id)) {
       out.push(
         def({
           id: `multiply-${song.id}`,
@@ -400,20 +417,6 @@ function musicRecipes(): Recipe[] {
         'One line plays 4 parts',
       ],
     },
-    {
-      id: 'canon-frere-jacques-3v',
-      preset: 'frere',
-      voices: 3,
-      label: '3-Part Round Canon',
-      titles: [
-        'Why a 3-Voice Musical Round Never Clashes on Beat',
-        'Watch 3 Delayed Voices Interlock Over One Ground Bass',
-      ],
-      hooks: [
-        '3 voices from 1 tune',
-        'Watch harmony stack live',
-      ],
-    },
   ];
   canonConfigs.forEach((cc, ci) => {
     out.push(
@@ -448,13 +451,7 @@ function musicRecipes(): Recipe[] {
 function sortRecipes(): Recipe[] {
   const cfg: [number, number, number][] = [
     [16, 4, 0.42],
-    [12, 3, 0.45],
     [20, 5, 0.34],
-    [24, 4, 0.3],
-    [18, 3, 0.36],
-    [15, 5, 0.4],
-    [20, 4, 0.34],
-    [10, 5, 0.5],
     [30, 5, 0.24],
   ];
   return cfg.map(([n, b, gap], i) =>
@@ -501,23 +498,18 @@ function sortRecipes(): Recipe[] {
 
 const ALGO_CFG: { algo: string; n: [number, number]; views: [string, string]; tag: string; blurb: string }[] = [
   { algo: 'bubble', n: [48, 60], views: ['bars', 'dots'], tag: 'Adjacent Swap', blurb: 'Bubble sort compares neighbours and swaps them, sweeping large values monotonically to the tail.' },
-  { algo: 'insertion', n: [64, 56], views: ['pyramid', 'dots'], tag: 'Prefix Shift', blurb: 'Insertion sort slides each new element leftward across the already-sorted prefix.' },
-  { algo: 'selection', n: [56, 64], views: ['bars', 'circle'], tag: 'Min Scan', blurb: 'Selection sort scans the remaining suffix for its minimum and locks it into position.' },
-  { algo: 'quick', n: [128, 100], views: ['circle', 'bars'], tag: 'Pivot Split', blurb: 'Quick sort partitions values around a chosen pivot and recurses on both subarrays.' },
+  { algo: 'quick', n: [128, 100], views: ['bars', 'circle'], tag: 'Pivot Split', blurb: 'Quick sort partitions values around a chosen pivot and recurses on both subarrays.' },
   { algo: 'merge', n: [128, 96], views: ['pyramid', 'dots'], tag: 'Divide & Merge', blurb: 'Merge sort recursively splits ranges in half and interleaves sorted runs in linear time.' },
   { algo: 'heap', n: [100, 80], views: ['circle', 'pyramid'], tag: 'Binary Heap', blurb: 'Heap sort constructs a max-heap tree and extracts peak elements back into the sorted tail.' },
   { algo: 'shell', n: [100, 120], views: ['bars', 'circle'], tag: 'Shrinking Gap', blurb: 'Shell sort runs gapped passes with diminishing step sizes before a fast final sweep.' },
-  { algo: 'comb', n: [100, 128], views: ['dots', 'bars'], tag: '1.3 Shrink', blurb: 'Comb sort eliminates small trailing inversions using a 1.3 gap-shrink factor.' },
-  { algo: 'cocktail', n: [48, 40], views: ['bars', 'pyramid'], tag: 'Bidirectional', blurb: 'Cocktail shaker sort alternates ascending and descending neighbor sweeps each pass.' },
   { algo: 'radix', n: [128, 100], views: ['circle', 'dots'], tag: 'Base-10 Buckets', blurb: 'Radix sort distributes keys digit by digit through stable buckets without element comparisons.' },
-  { algo: 'oddeven', n: [40, 48], views: ['pyramid', 'bars'], tag: 'Brick Parallel', blurb: 'Odd-even sort alternates disjoint odd and even neighbor pairs suited for parallel hardware.' },
 ];
 
 function algoRecipes(): Recipe[] {
   const out: Recipe[] = [];
   ALGO_CFG.forEach((a, ai) => {
     const info = ALGOS[a.algo];
-    [0, 1].forEach((k) => {
+    [0].forEach((k) => {
       out.push(
         def({
           id: `algo-${a.algo}-${a.views[k]}`,
@@ -605,20 +597,6 @@ function algoRecipes(): Recipe[] {
       ],
     },
     {
-      id: 'sortrace-comb-cocktail',
-      left: 'cocktail',
-      right: 'comb',
-      n: 36,
-      titles: [
-        'Cocktail Shaker vs Comb Sort: Same 36 Numbers',
-        'Bidirectional Swaps vs 1.3 Gap Shrink — Who Wins?',
-      ],
-      hooks: [
-        'Cocktail vs Comb Sort',
-        'Bidirectional vs gap-shrink',
-      ],
-    },
-    {
       id: 'sortrace-shell-radix',
       left: 'shell',
       right: 'radix',
@@ -671,13 +649,7 @@ function physRecipes(): Recipe[] {
   const out: Recipe[] = [];
   const pw: [number, number, number, 'rails' | 'wave'][] = [
     [15, 19, 12, 'rails'],
-    [20, 22, 15, 'wave'],
-    [24, 24, 15, 'rails'],
     [30, 25, 18, 'wave'],
-    [18, 18, 12, 'wave'],
-    [12, 16, 10, 'rails'],
-    [32, 24, 18, 'rails'],
-    [25, 21, 16, 'wave'],
   ];
   pw.forEach(([n, T, K, view], i) =>
     out.push(
@@ -797,7 +769,22 @@ function physRecipes(): Recipe[] {
     );
   });
 
-  [0, 1, 2, 3].forEach((d) => {
+  const PI_TITLES: Record<number, string[]> = {
+    1: [
+      '100 kg Slams 1 kg Near a Wall — Total Bounces? 31 (π ≈ 3.1)',
+      'Why a 100× Heavier Block Bounces Exactly 31 Times',
+    ],
+    2: [
+      'Counting 314 Collisions Spells Out Pi (10,000 kg Block)',
+      'Watch Two Blocks Compute 3.14 Without Using π Anywhere',
+    ],
+    3: [
+      'One Million kg vs 1 kg: Pure Mechanics Counts to 3,141',
+      '3,141 Elastic Bounces — Galperin’s Wildest Proof of π = 3.141',
+    ],
+  };
+
+  [1, 2, 3].forEach((d) => {
     const N = ['3', '31', '314', '3,141'][d];
     const mass = ['1 kg', '100 kg', '10,000 kg', '1,000,000 kg'][d];
     out.push(
@@ -812,12 +799,7 @@ function physRecipes(): Recipe[] {
           scale: (d + v) % 8,
           voice: VOICES[(d + 2 + v) % VOICES.length],
         }),
-        titles: [
-          '{mass} vs 1 kg: Why It Hits Exactly {N} Times (π = {pi})',
-          'Counting {N} Collisions Spells Out Pi ({mass} Block)',
-          'Two Sliding Blocks Secretly Count {N} = Digits of Pi',
-          'How {mass} vs 1 kg Computes π = {pi} With Zero Code for Pi',
-        ],
+        titles: PI_TITLES[d],
         hooks: [
           '{mass} vs 1 kg block',
           '{N} hits = digits of π',
@@ -838,13 +820,7 @@ function physRecipes(): Recipe[] {
 
   const orb: [number, number, number, boolean][] = [
     [14, 22, 3, true],
-    [10, 20, 4, true],
     [20, 24, 2, true],
-    [8, 18, 5, true],
-    [16, 22, 3, true],
-    [12, 24, 2, false],
-    [24, 25, 2, true],
-    [6, 16, 6, false],
   ];
   orb.forEach(([n, T, K, connect], i) =>
     out.push(
@@ -888,11 +864,7 @@ function physRecipes(): Recipe[] {
 
   const dp: [number, number, 'lines' | 'tips', number][] = [
     [40, 23, 'lines', 1e-5],
-    [60, 24, 'tips', 1e-5],
-    [30, 21, 'lines', 1e-4],
     [80, 25, 'tips', 1e-6],
-    [25, 21, 'lines', 3e-5],
-    [50, 23, 'tips', 2e-5],
   ];
   dp.forEach(([n, dur, mode, eps], i) =>
     out.push(
@@ -935,11 +907,8 @@ function physRecipes(): Recipe[] {
   );
 
   const gb: [number, number][] = [
-    [12, 250],
     [10, 200],
     [14, 400],
-    [8, 150],
-    [12, 350],
   ];
   gb.forEach(([rows, B], i) =>
     out.push(
@@ -989,14 +958,6 @@ function physRecipes(): Recipe[] {
       detail: 'The inverted cycloid minimizes travel time under uniform gravity via calculus of variations.',
     },
     {
-      id: 'brachi-b',
-      mode: 'brachi',
-      curves: ['line', 'cycloid', 'parab', 'arc', 'steep'],
-      drop: 0.35,
-      titles: ['5 Ramps Race Gravity — A Longer Curve Wins Easily', 'Can Any Track Beat the Cycloid Downhill? 🏁'],
-      detail: 'Early gravitational acceleration along the cycloid outweighs its slightly longer arc length.',
-    },
-    {
       id: 'brachi-c',
       mode: 'brachi',
       curves: ['line', 'cycloid', 'parab'],
@@ -1005,26 +966,11 @@ function physRecipes(): Recipe[] {
       detail: 'Posed by Bernoulli in 1696 and solved by Newton, Leibniz, and l’Hôpital using variational methods.',
     },
     {
-      id: 'brachi-d',
-      mode: 'brachi',
-      curves: ['line', 'cycloid', 'steep', 'parab', 'arc'],
-      drop: 0.4,
-      titles: ['Drop First, Win Faster: 5-Curve Gravity Showdown 🏁', 'Why Diving Steep Beat Every Direct Ramp Downhill'],
-      detail: 'Matching Snell’s optical refraction law through layered gravitational speed yields the optimal cycloid.',
-    },
-    {
       id: 'tauto-8',
       mode: 'tauto',
       n: 8,
       titles: ['Drop 8 Balls at Different Heights — All 8 Tie at Bottom 🥣', 'Farther Up, Still Ties: Magic Cycloid Bowl With 8 Balls'],
       detail: 'On a tautochrone cycloid, restoring acceleration scales linearly with arc distance — making period amplitude-independent.',
-    },
-    {
-      id: 'tauto-6',
-      mode: 'tauto',
-      n: 6,
-      titles: ['Only 1 Bowl Shape Makes 6 Unequal Drops Tie Exactly', 'Why a Circle Fails the Equal-Time Bowl Test'],
-      detail: 'Christiaan Huygens proved in 1659 that circular pendulums drift with amplitude while cycloids stay exact.',
     },
   ];
   rc.forEach((r, i) =>
@@ -1063,18 +1009,6 @@ function physRecipes(): Recipe[] {
 
   // D4 Rock-Paper-Scissors Physics Arena (Experimental <=10%)
   const rpsConfigs: Array<{ id: string; perFaction: number; titles: string[]; hooks: string[] }> = [
-    {
-      id: 'rps-arena-75',
-      perFaction: 25,
-      titles: [
-        '75 Bouncing Rock-Paper-Scissors: Who Survives? ⚔️',
-        '25 Rock vs 25 Paper vs 25 Scissors in One Box — Last Standing Wins',
-      ],
-      hooks: [
-        '75 agents · who survives?',
-        'Pick your side at 0:01',
-      ],
-    },
     {
       id: 'rps-arena-60',
       perFaction: 20,
@@ -1145,34 +1079,6 @@ function physRecipes(): Recipe[] {
       ],
     },
     {
-      id: 'chladni-deep-modes',
-      modes: [[1, 3, 1, -1], [2, 5, 1, 1], [3, 7, 1, -1], [6, 9, 1, 1]],
-      freqs: [196, 293.66, 392, 523.25],
-      label: '196 → 523 Hz',
-      titles: [
-        'Why Sound Frequencies Hide Geometry Inside Silent Nodal Lines',
-        'Watch 1,100 Grains Flee Vibration Into Chladni Mandalas',
-      ],
-      hooks: [
-        'Silent lines trap sand',
-        '4 resonance frequencies',
-      ],
-    },
-    {
-      id: 'chladni-crystal-grid',
-      modes: [[2, 4, 1, 1], [3, 6, 1, -1], [5, 7, 1, 1], [4, 9, 1, -1]],
-      freqs: [246.94, 369.99, 493.88, 659.25],
-      label: '247 → 659 Hz',
-      titles: [
-        'Higher Frequencies, Sharper Geometry: Live Chladni Resonance Plate',
-        'Every Chord Change Explodes and Reforms This Sand Mandala',
-      ],
-      hooks: [
-        'Chord shifts morph sand',
-        'High-frequency geometry',
-      ],
-    },
-    {
       id: 'chladni-octave-sweep',
       modes: [[1, 2, 1, 1], [3, 4, 1, -1], [4, 6, 1, 1], [6, 8, 1, -1]],
       freqs: [261.63, 392, 523.25, 783.99],
@@ -1216,87 +1122,8 @@ function physRecipes(): Recipe[] {
     );
   });
 
-  // N-Body / 3-Body Gravitational Dance
-  const gravityConfigs: Array<{ id: string; preset: 'figure8' | 'lagrange' | 'slingshot' | 'pythagorean'; label: string; titles: string[]; hooks: string[] }> = [
-    {
-      id: 'gravity-figure8',
-      preset: 'figure8',
-      label: 'Figure-8 3-Body',
-      titles: [
-        '3 Equal Stars Chase Along One Impossible Figure-8 Gravity Loop 🪐',
-        'The Famous Three-Body Figure-8 Solution in Real-Time Gravity',
-      ],
-      hooks: [
-        '3 stars · 1 figure-8 loop',
-        'Exact 3-body balance',
-      ],
-    },
-    {
-      id: 'gravity-slingshot',
-      preset: 'slingshot',
-      label: 'Binary Slingshot',
-      titles: [
-        'Rogue Planet Caught Between Twin Stars: Watch Every Gravity Slingshot',
-        'How Two Orbiting Suns Whip a Smaller World Across Space',
-      ],
-      hooks: [
-        'Twin suns vs rogue planet',
-        'Watch the gravity slingshot',
-      ],
-    },
-    {
-      id: 'gravity-lagrange',
-      preset: 'lagrange',
-      label: 'Lagrange 4-Body',
-      titles: [
-        '3 Co-Orbital Stars Trap a 4th Body Inside Their Gravity Triangle',
-        'Lagrange Symmetry: 4 Gravity Bodies Weaving Glowing Ribbons',
-      ],
-      hooks: [
-        '4-body gravity triangle',
-        'Watch the center trap',
-      ],
-    },
-    {
-      id: 'gravity-pythagorean',
-      preset: 'pythagorean',
-      label: 'Pythagorean Chaos',
-      titles: [
-        'Three Unequal Stars Start Calm — Then Gravity Slingshots Explode',
-        'Why the Classic 3-Body Problem Never Repeats the Same Path',
-      ],
-      hooks: [
-        '3 unequal masses collide near',
-        'Chaos inside pure gravity',
-      ],
-    },
-  ];
-  gravityConfigs.forEach((gc, gi) => {
-    out.push(
-      def({
-        id: gc.id,
-        engine: 'gravity',
-        cat: 'phys',
-        vars: { label: gc.label },
-        theme: [4, 1, 7, 3][gi % 4],
-        params: (v) => ({
-          preset: gc.preset,
-          dur: 24,
-          scale: (gi + 1 + v) % 8,
-          voice: VOICES[(gi + 3 + v) % VOICES.length],
-        }),
-        titles: gc.titles,
-        hooks: gc.hooks,
-        intro: [
-          `Pure Newtonian gravity integrated with symplectic Velocity-Verlet steps traces glowing orbital ribbons in ${gc.label}.`,
-          `Close gravitational passes trigger stereo-panned chimes scaled by orbital speed.`,
-        ],
-        detail: 'Every frame evolves under inverse-square mutual attraction F = G·m₁·m₂ / r² without scripted tracks.',
-        tags: ['three body problem', 'orbital mechanics', 'gravity slingshot', 'astrophysics'],
-        hash: '#threebodyproblem #gravity #astrophysics #physics',
-      })
-    );
-  });
+  // N-Body / 3-Body gravity removed from workbench catalog (real data: jiB0ADTtZMg flopped at 6.5% stayed-to-watch).
+  // BUILDERS.gravity remains registered for historical replay/reconciliation.
 
   // Euclidean Polyrhythm Mandala
   const polyConfigs: Array<{ id: string; ratios: number[]; T: number; label: string; titles: string[]; hooks: string[] }> = [
@@ -1326,34 +1153,6 @@ function physRecipes(): Recipe[] {
       hooks: [
         'Fibonacci 2:3:5:8:13 beats',
         'Sync lock at 22.0s',
-      ],
-    },
-    {
-      id: 'polyrhythm-odd-prime',
-      ratios: [3, 5, 7, 9, 11],
-      T: 23,
-      label: '3:5:7:9:11',
-      titles: [
-        'Odd Polyrhythms (3:5:7:9:11) Weave a Living Mandala Before Unison',
-        'Can Your Ears Track All 5 Odd-Number Rhythms Before 23s?',
-      ],
-      hooks: [
-        'Odd rhythms 3:5:7:9:11',
-        'Full mandala sync @ 23s',
-      ],
-    },
-    {
-      id: 'polyrhythm-dense-wheel',
-      ratios: [4, 5, 6, 7, 9, 11],
-      T: 24,
-      label: '4:5:6:7:9:11',
-      titles: [
-        '6 Polygons Spin at 4:5:6:7:9:11 Speeds — Wait for 24.0s Convergence',
-        'Why 6 Independent Polygons Sound Like a Shifting Chord Web',
-      ],
-      hooks: [
-        '6-ring polyrhythm wheel',
-        'Wait for 24.0s lock',
       ],
     },
   ];
@@ -1490,6 +1289,128 @@ function physRecipes(): Recipe[] {
     );
   });
 
+  const chamferConfigs: Array<{
+    id: string;
+    startSides: number;
+    targetSides: number;
+    dur: number;
+    voice: Voice;
+    theme: number;
+    scale: number;
+    titles: string[];
+    hooks: string[];
+    intro: string[];
+  }> = [
+    {
+      id: 'chamfer-tri-360',
+      startSides: 3,
+      targetSides: 360,
+      dur: 20,
+      voice: 'piano',
+      theme: 4,
+      scale: 0,
+      titles: [
+        'Every Bounce Cuts 1 Corner: 3 Sides to 360 Wheel (Loops Forever)',
+        'How Many Corners Until a Triangle Rolls Smooth? (3 → 360)',
+      ],
+      hooks: [
+        'Every bounce cuts 1 corner',
+        'How many until it rolls?',
+      ],
+      intro: [
+        'A sharp triangle tumbles down a curved ramp, shaving off one corner on every bounce: 3, 4, 6, 10, 20 all the way to a smooth 360 wheel.',
+        'At 360, the wheel loops seamlessly back into frame one as the next triangle drops.',
+      ],
+    },
+    {
+      id: 'chamfer-sq-360',
+      startSides: 4,
+      targetSides: 360,
+      dur: 21,
+      voice: 'harp',
+      theme: 2,
+      scale: 0,
+      titles: [
+        'A Square Loses 1 Corner Every Bounce Until It Rolls (4 → 360)',
+        'When Does a Square Become a Smooth Wheel? (Seamless Loop)',
+      ],
+      hooks: [
+        'Every bounce cuts 1 corner',
+        'When does a square roll?',
+      ],
+      intro: [
+        'Start with a clunking square on a curved Bauhaus ramp. Each bounce leaves a shaved corner wedge behind until it becomes a clean rolling wheel.',
+        'Watch the smooth handoff right back to the opening ledge so the cycle never breaks.',
+      ],
+    },
+    {
+      id: 'chamfer-pent-360',
+      startSides: 5,
+      targetSides: 360,
+      dur: 22,
+      voice: 'musicbox',
+      theme: 1,
+      scale: 0,
+      titles: [
+        'Pentagon to 360 Wheel: Every Hit Leaves a Corner Behind',
+        '5 Sharp Edges Shaved Down an Engineering Ramp to 360',
+      ],
+      hooks: [
+        'Every bounce cuts 1 corner',
+        'When does a pentagon roll?',
+      ],
+      intro: [
+        'Starting from a pentagon on a blueprint slope, every bounce shaves off a triangular wedge until the polygon rolls effortlessly.',
+        'At 360 sides, the finished wheel loops directly back into the target ring for the next run.',
+      ],
+    },
+    {
+      id: 'chamfer-hex-360',
+      startSides: 6,
+      targetSides: 360,
+      dur: 23,
+      voice: 'marimba',
+      theme: 7,
+      scale: 0,
+      titles: [
+        'Hexagon to Perfect Wheel: 6 Sides to 360 (Seamless Loop)',
+        'Watch a 6-Sided Hexagon Smooth Into a Circle in 23s',
+      ],
+      hooks: [
+        'Every bounce cuts 1 corner',
+        'How fast does a hexagon roll?',
+      ],
+      intro: [
+        'Starting smoother with 6 sides, each impact slices off corners faster down the ramp until the wheel hits 360.',
+        'The ending glides straight back into the opening shot so it plays on an endless loop.',
+      ],
+    },
+  ];
+  chamferConfigs.forEach((cc) => {
+    out.push(
+      def({
+        id: cc.id,
+        engine: 'chamfer',
+        cat: 'phys',
+        vars: { start: cc.startSides, target: cc.targetSides, dur: cc.dur },
+        theme: cc.theme,
+        params: (v) => ({
+          startSides: cc.startSides,
+          targetSides: cc.targetSides,
+          dur: cc.dur,
+          voice: cc.voice,
+          scale: (cc.scale + v) % 8,
+        }),
+        titles: cc.titles,
+        hooks: cc.hooks,
+        intro: cc.intro,
+        detail: `Seamless-loop slope rolls a polygon from ${cc.startSides} to ${cc.targetSides} sides in ${cc.dur}s, leaving every shaved corner wedge behind on the track (custom code simulation).`,
+        tags: ['geometry', 'satisfying physics', 'polygon to circle', 'seamless loop', 'shorts'],
+        hash: '#geometry #satisfying #physics #loop',
+      })
+    );
+  });
+
   return out;
 }
 
@@ -1497,13 +1418,7 @@ function mathRecipes(): Recipe[] {
   const out: Recipe[] = [];
   const hy: [number, number, number][] = [
     [7, 2, 0.9],
-    [8, 3, 0.8],
-    [9, 4, 0.85],
     [11, 4, 0.8],
-    [13, 5, 0.75],
-    [5, 3, 0.8],
-    [10, 3, 0.9],
-    [12, 5, 0.8],
   ];
   hy.forEach(([R, r, d], i) =>
     out.push(
@@ -1546,12 +1461,8 @@ function mathRecipes(): Recipe[] {
   );
 
   const rose: [number, number][] = [
-    [3, 1],
     [5, 2],
     [7, 3],
-    [4, 3],
-    [9, 4],
-    [6, 5],
   ];
   rose.forEach(([n, d], i) =>
     out.push(
@@ -1593,12 +1504,6 @@ function mathRecipes(): Recipe[] {
   const ls: [number, number][] = [
     [3, 2],
     [5, 4],
-    [3, 4],
-    [1, 2],
-    [2, 3],
-    [3, 5],
-    [4, 5],
-    [5, 6],
   ];
   ls.forEach(([a, b], i) =>
     out.push(
@@ -1641,12 +1546,8 @@ function mathRecipes(): Recipe[] {
 
   const ep: { id: string; shape: string; name: string; hue: number }[] = [
     { id: 'heart', shape: 'heart', name: 'Cardioid Heart', hue: 340 },
-    { id: 'infinity', shape: 'infinity', name: 'Lemniscate Infinity', hue: 190 },
     { id: 'star', shape: 'star', name: 'Five-Point Star', hue: 50 },
-    { id: 'trefoil', shape: 'trefoil', name: 'Trefoil Knot', hue: 270 },
     { id: 'butterfly', shape: 'butterfly', name: 'Butterfly Curve', hue: 20 },
-    { id: 'clover', shape: 'clover', name: 'Four-Leaf Clover', hue: 130 },
-    { id: 'wave', shape: 'wave', name: 'Harmonic Blossom', hue: 300 },
   ];
   ep.forEach((e, i) =>
     out.push(
@@ -1690,11 +1591,7 @@ function mathRecipes(): Recipe[] {
 
   const tm: [number, number, number][] = [
     [200, 10, 22],
-    [300, 20, 24],
-    [180, 8, 20],
     [240, 34, 24],
-    [360, 12, 22],
-    [150, 6, 19],
   ];
   tm.forEach(([n, k1, dur], i) =>
     out.push(
@@ -1746,17 +1643,6 @@ function mathRecipes(): Recipe[] {
       ],
       hooks: ['Times table 2 → 8 loop', 'Watch the heart multiply'],
     },
-    {
-      id: 'times-morph-2-6',
-      n: 240,
-      k1: 6,
-      dur: 26,
-      titles: [
-        'Times Table 2 → 6 Breathing Loop on 240 Chords',
-        'From Heart to Five-Cusped Lotus and Back in 26s',
-      ],
-      hooks: ['240 chords morph cleanly', 'Count every new cusp'],
-    },
   ];
   tmLoop.forEach((m, i) =>
     out.push(
@@ -1789,12 +1675,6 @@ function mathRecipes(): Recipe[] {
 
   const ph: { id: string; mode: 'grow' | 'sweep'; n: number; a0?: number; a1?: number; title: string[] }[] = [
     {
-      id: 'grow-1400',
-      mode: 'grow',
-      n: 1400,
-      title: ['Why Sunflowers Pack 1,400 Seeds at Exactly 137.5° 🌻', 'Watch 1,400 Seeds Bloom Into Golden Spirals'],
-    },
-    {
       id: 'grow-2200',
       mode: 'grow',
       n: 2200,
@@ -1807,22 +1687,6 @@ function mathRecipes(): Recipe[] {
       a0: 137.3,
       a1: 137.7,
       title: ['Change 137.5° by Just 0.2° and the Spirals Shatter 🌻', '137.3° vs 137.5°: Watch 1,400 Seeds Snap Into Place'],
-    },
-    {
-      id: 'sweep-b',
-      mode: 'sweep',
-      n: 1800,
-      a0: 136.8,
-      a1: 138.2,
-      title: ['Why Nature Refuses Any Angle Except 137.508° 🌻', 'Sweeping 136.8° to 138.2° Over 1,800 Seeds'],
-    },
-    {
-      id: 'sweep-c',
-      mode: 'sweep',
-      n: 1200,
-      a0: 137.0,
-      a1: 138.0,
-      title: ['0.5° Error Breaks Every Spiral in This Sunflower 🌻', 'Watch 1,200 Seeds Snap at Exactly 137.5°'],
     },
   ];
   ph.forEach((e, i) =>
@@ -1864,8 +1728,6 @@ function mathRecipes(): Recipe[] {
   const sv: [number, number][] = [
     [100, 10],
     [150, 10],
-    [120, 10],
-    [60, 10],
   ];
   sv.forEach(([n, cols], i) =>
     out.push(
@@ -1905,8 +1767,6 @@ function mathRecipes(): Recipe[] {
 
   const lz: [number, number][] = [
     [8, 2e-4],
-    [12, 1e-4],
-    [6, 5e-4],
     [16, 1e-4],
   ];
   lz.forEach(([n, eps], i) =>
@@ -1962,34 +1822,6 @@ function mathRecipes(): Recipe[] {
       hooks: [
         '3D (2,3) trefoil knot',
         '6 beads orbit 3D loop',
-      ],
-    },
-    {
-      id: 'torus3d-cinquefoil-3-5',
-      pq: [3, 5],
-      beads: 7,
-      name: '(3,5) Cinquefoil Knot',
-      titles: [
-        '3D (3,5) Torus Knot Spins Through Perspective Space With Stereo Chimes',
-        '5 Braided Star Loops Floating on an Invisible 3D Donut',
-      ],
-      hooks: [
-        '3D (3,5) star knot',
-        'Depth-sorted 3D orbit',
-      ],
-    },
-    {
-      id: 'torus3d-star-4-7',
-      pq: [4, 7],
-      beads: 8,
-      name: '(4,7) Star Braid',
-      titles: [
-        'Watch a (4,7) 3D Torus Braid Unfold Loop by Loop in Space',
-        'Co-Prime Ratio 4:7 Guarantees One Unbroken 3D Harmonic Loop',
-      ],
-      hooks: [
-        '(4,7) unbroken 3D braid',
-        '8 orbiting light beads',
       ],
     },
     {

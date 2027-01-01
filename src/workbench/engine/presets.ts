@@ -29,26 +29,30 @@ export const LAYOUT_ENGINES = new Set([
   'polyrhythm',
   'torus3d',
   'escape',
+  'chamfer',
 ]);
 
 export const TEMPO_SCALE_PRESETS: readonly number[] = [0.75, 1, 1.25, 1.5, 1.75];
 
 export const VOICE_OPTIONS: ReadonlyArray<{ id: Voice; labelZh: string }> = [
-  { id: 'marimba', labelZh: '马林巴木琴 (Marimba)' },
+  { id: 'piano', labelZh: '三角钢琴 (Grand Piano)' },
+  { id: 'harp', labelZh: '音乐会竖琴 (Harp)' },
+  { id: 'musicbox', labelZh: '八音盒 (Music Box)' },
+  { id: 'marimba', labelZh: '温暖马林巴 (Marimba)' },
   { id: 'kalimba', labelZh: '拇指琴 (Kalimba)' },
-  { id: 'celesta', labelZh: '玻璃钢片琴 (Celesta)' },
+  { id: 'celesta', labelZh: '钢片琴 (Celesta)' },
   { id: 'rhodes', labelZh: '温暖电钢 (Rhodes)' },
-  { id: 'bell', labelZh: '教堂管钟 (Bell)' },
+  { id: 'bell', labelZh: '清亮钟琴 (Bell)' },
   { id: 'pizzicato', labelZh: '弦乐拨奏 (Pizzicato)' },
-  { id: 'pluck', labelZh: '原声拨弦 (Pluck)' },
+  { id: 'pluck', labelZh: '原声吉他拨弦 (Pluck)' },
   { id: 'click', labelZh: '清脆木击 (Click)' },
-  { id: 'blip', labelZh: '合成脉冲 (Blip)' },
-  { id: 'thud', labelZh: '低频共振鼓 (Thud)' },
-  { id: 'pad', labelZh: '空间铺底音 (Pad)' },
+  { id: 'blip', labelZh: '柔和脉冲 (Blip)' },
+  { id: 'thud', labelZh: '低频木鼓 (Thud)' },
+  { id: 'pad', labelZh: '温暖铺底 (Pad)' },
   { id: 'tick', labelZh: '精密滴答 (Tick)' },
-  { id: 'billiard', labelZh: '台球清脆撞击 (Billiard)' },
-  { id: 'pingpong', labelZh: '乒乓空心弹响 (Ping-Pong)' },
-  { id: 'tennis', labelZh: '网球弹性闷击 (Tennis)' },
+  { id: 'billiard', labelZh: '台球撞击 (Billiard)' },
+  { id: 'pingpong', labelZh: '乒乓弹响 (Ping-Pong)' },
+  { id: 'tennis', labelZh: '网球闷击 (Tennis)' },
 ];
 
 export const SCALE_OPTIONS: ReadonlyArray<{ id: number; labelZh: string }> = [

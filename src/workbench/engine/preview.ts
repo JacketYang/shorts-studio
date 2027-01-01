@@ -36,14 +36,27 @@ export function startPreview(
     src.start();
   };
   if (withSound) {
-    buf = makeAudioBuffer(scene.audio, scene.duration, scene.echo ?? true);
+    buf = makeAudioBuffer(
+      scene.audio,
+      scene.duration,
+      scene.echo ?? true,
+      scene.seamlessLoop ? 0.01 : 0.25
+    );
     startAudio();
   }
   t0 = performance.now();
+  let rafId = 0;
   const loop = () => {
     if (stopped) return;
     let t = (performance.now() - t0) / 1000;
-    if (t > scene.duration + 0.6) {
+    if (scene.seamlessLoop && scene.duration > 0) {
+      if (t >= scene.duration) {
+        const wraps = Math.floor(t / scene.duration);
+        t0 += wraps * scene.duration * 1000;
+        t = t % scene.duration;
+        startAudio();
+      }
+    } else if (t > scene.duration + 0.6) {
       t0 = performance.now();
       t = 0;
       startAudio();
@@ -52,12 +65,13 @@ export function startPreview(
     ctx.save();
     drawFrame(ctx, scene, theme, hook, Math.min(t, scene.duration), layout, chapter);
     ctx.restore();
-    requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(loop);
   };
   loop();
   return {
     stop() {
       stopped = true;
+      cancelAnimationFrame(rafId);
       try {
         src?.stop();
       } catch { /* noop */ }

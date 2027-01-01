@@ -43,7 +43,12 @@ export function webCodecsAvailable() {
 export async function renderVideo(scene: Scene, theme: Theme, hook: string, o: RenderOpts): Promise<RenderResult> {
   o.onProgress(0, '合成音频');
   await yieldUI();
-  const audio = makeAudioBuffer(scene.audio, scene.duration, scene.echo ?? true);
+  const audio = makeAudioBuffer(
+    scene.audio,
+    scene.duration,
+    scene.echo ?? true,
+    scene.seamlessLoop ? 0.01 : 0.25
+  );
   if (webCodecsAvailable()) {
     try {
       return await encodeWebCodecs(scene, theme, hook, audio, o);

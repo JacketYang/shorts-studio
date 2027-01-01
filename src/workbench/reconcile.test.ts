@@ -46,10 +46,10 @@ test('normalizeTitleKey strips hashtags, emojis, diacritics, and punctuation con
 
 test('reconcileRemoteVideosToWorkbench matches exact titles, variants, and real YouTube signatures accurately', () => {
   const rainEliseExactTitle = CATALOG.find((r) => r.id === 'rain-elise')!.spec(0).title;
-  const combRecipe = CATALOG.find((r) => r.id === 'algo-comb-bars')!;
-  const combVariantTitle =
-    [1, 2, 3, 4, 5].map((v) => combRecipe.spec(v).title).find((t) => normalizeTitleKey(t) !== normalizeTitleKey(combRecipe.spec(0).title)) ??
-    combRecipe.spec(1).title;
+  const shellRecipe = CATALOG.find((r) => r.id === 'algo-shell-bars')!;
+  const shellVariantTitle =
+    [1, 2, 3, 4, 5].map((v) => shellRecipe.spec(v).title).find((t) => normalizeTitleKey(t) !== normalizeTitleKey(shellRecipe.spec(0).title)) ??
+    shellRecipe.spec(1).title;
 
   const remoteVideos: RemoteVideo[] = [
     // Exact catalog title (Rain Für Elise)
@@ -58,10 +58,10 @@ test('reconcileRemoteVideosToWorkbench matches exact titles, variants, and real 
       title: rainEliseExactTitle,
       views: 4200,
     }),
-    // Variant catalog title (Comb Sort 128)
+    // Variant catalog title (Shell Sort 100)
     makeRemote({
-      yt_video_id: 'combReal002',
-      title: combVariantTitle,
+      yt_video_id: 'shellReal02',
+      title: shellVariantTitle,
       views: 1800,
     }),
     // Signature match: Double Pendulum chaos must NOT falsely map to pendwave
@@ -120,7 +120,7 @@ test('reconcileRemoteVideosToWorkbench matches exact titles, variants, and real 
 
   // Exact / variant / signature checks
   assert.equal(result.byBaseId.get('rain-elise')?.confidence, 'exact_title');
-  assert.equal(result.byBaseId.get('algo-comb-bars')?.confidence, 'variant_title');
+  assert.equal(result.byBaseId.get('algo-shell-bars')?.confidence, 'variant_title');
   assert.equal(result.byBaseId.get('orbits-14-22')?.yt_video_id, 'orbitsReal4');
   assert.equal(result.byBaseId.get('pi-3')?.yt_video_id, 'piDigits314');
   assert.equal(result.byBaseId.get('algo-quick-bars')?.yt_video_id, 'quickSort05');

@@ -62,6 +62,7 @@ const ENGINE_TO_TEMPLATE: Record<string, string> = {
   polyrhythm: 'orbit-sync',
   torus3d: 'orbit-sync',
   escape: 'ball-sort',
+  chamfer: 'ball-sort',
 };
 
 const DEFAULT_ENGINE_VOICE: Record<string, string> = {
@@ -92,6 +93,7 @@ const DEFAULT_ENGINE_VOICE: Record<string, string> = {
   race: 'celesta',
   sieve: 'marimba',
   escape: 'pingpong',
+  chamfer: 'marimba',
 };
 
 const CANONICAL_SONG_ID: Record<string, string> = {
@@ -155,6 +157,7 @@ function extractArena(item: WorkbenchEnqueueItem): string {
   else if (item.engine === 'polyrhythm') layout = `mandala-${Array.isArray(p.ratios) ? p.ratios.length : 6}r`;
   else if (item.engine === 'torus3d') layout = `knot-${Array.isArray(p.pq) ? p.pq.join('x') : `${p.p ?? 3}x${p.q ?? 5}`}`;
   else if (item.engine === 'escape') layout = `escape-${p.rings ?? 5}r`;
+  else if (item.engine === 'chamfer') layout = `chamfer-${p.startSides ?? 3}-to-${p.targetSides ?? 360}`;
   return `${layout}@${th.style}-${th.isLight ? 'light' : 'dark'}`;
 }
 
@@ -215,6 +218,8 @@ function extractRule(item: WorkbenchEnqueueItem): string {
       return `n${p.n ?? 100}-c${p.cols ?? 10}`;
     case 'escape':
       return `escape-${p.rings ?? 5}r-${String(p.ballSkin ?? 'classic')}`;
+    case 'chamfer':
+      return `chamfer-${p.startSides ?? 3}-to-${p.targetSides ?? 360}`;
     default:
       return `seed-${item.seed}`;
   }
@@ -241,6 +246,7 @@ function inferHookStyle(item: WorkbenchEnqueueItem): HookStyle {
     item.engine === 'canon' ||
     item.engine === 'chladni' ||
     item.engine === 'escape' ||
+    item.engine === 'chamfer' ||
     (item.engine === 'hop' && Boolean(asObj(item.params).rounds)) ||
     /speedup|acceleration|compress|climb|cascade|faster|speeds up|[34]×|3 voices|hz/.test(text)
   ) {
@@ -414,6 +420,12 @@ function buildFirstComment(item: WorkbenchEnqueueItem): string {
         `Which ring had the nastiest near-miss before the final shatter? Drop the timestamp below 👇`,
         `Should the next escape challenge use 7 rings, faster spin, or a billiard ball instead?`,
         `Count how many bounces it took to break Ring #1 vs the final ring — speed climbs fast!`,
+      ]);
+    case 'chamfer':
+      return pickBySeed([
+        `At how many sides did it start looking like a real wheel to you — 14, 28, or 57?`,
+        `Wait… so is a circle actually just a polygon with 360+ corners? Drop your take below.`,
+        `Look at all those shaved corners piling up behind it — which bounce felt the smoothest?`,
       ]);
     default:
       return pickBySeed([
@@ -673,6 +685,7 @@ export const WORKBENCH_ENGINE_LABELS: Record<string, string> = {
   race: '随机物理赛道竞速 (Race)',
   sieve: '埃拉托色尼质数筛音画 (Prime Sieve)',
   escape: '多层旋转破环逃生 (Ring Escape)',
+  chamfer: '切角变圆滚动演化 (Corner-Cut to Circle)',
 };
 
 export function workbenchMetaToWorkbenchSpec(
@@ -755,6 +768,7 @@ const HIGH_IMPACT_ENGINES = new Set([
   'polyrhythm',
   'torus3d',
   'escape',
+  'chamfer',
 ]);
 
 const HIGH_ENERGY_SONGS = [

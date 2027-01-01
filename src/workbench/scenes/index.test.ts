@@ -74,10 +74,10 @@ import { drawFrame } from '../engine/frame';
 import { THEMES } from '../engine/util';
 import { ALGOS } from './sorting';
 
-test('all 250 catalog recipes across 27 engines and 11 sorting algos deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
+test('all 91 curated catalog recipes across 27 engines and 11 sorting algos deliver immediate audio onset (<=0.35s) and Shorts sweet-spot duration', () => {
   const recipes = buildCatalog();
   const checkedEngines = new Set<string>();
-  assert.equal(recipes.length, 250);
+  assert.equal(recipes.length, 91);
   assert.equal(Object.keys(ALGOS).length, 11);
 
   for (const r of recipes) {

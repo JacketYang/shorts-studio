@@ -2,6 +2,9 @@ export const W = 1080;
 export const H = 1920;
 
 export type Voice =
+  | 'piano'
+  | 'harp'
+  | 'musicbox'
   | 'marimba'
   | 'bell'
   | 'pluck'
@@ -53,6 +56,8 @@ export interface Scene {
   audio: AudioEvent[];
   echo?: boolean;
   hideHudBar?: boolean;
+  hideHook?: boolean;
+  seamlessLoop?: boolean;
   draw: (ctx: Ctx, t: number) => void;
 }
 

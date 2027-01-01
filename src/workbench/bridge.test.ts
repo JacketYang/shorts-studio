@@ -12,11 +12,11 @@ import {
 } from './bridge';
 import type { RenderRecord, SpecRecord, VideoRecord } from '../domain/types';
 
-test('video-workbench catalog builds 250 recipes and every engine exists in BUILDERS', () => {
+test('video-workbench catalog builds 91 curated recipes and every engine exists in BUILDERS', () => {
   const recipes = buildCatalog();
-  assert.equal(recipes.length, 250);
+  assert.equal(recipes.length, 91);
   assert.ok(BUILDERS.canon && BUILDERS.sortrace && BUILDERS.rps);
-  assert.ok(BUILDERS.chladni && BUILDERS.gravity && BUILDERS.polyrhythm && BUILDERS.torus3d && BUILDERS.escape);
+  assert.ok(BUILDERS.chladni && BUILDERS.gravity && BUILDERS.polyrhythm && BUILDERS.torus3d && BUILDERS.escape && BUILDERS.chamfer);
   for (const r of recipes) {
     assert.ok(BUILDERS[r.engine], `Missing builder for engine ${r.engine}`);
     const spec = r.spec(0);
@@ -163,7 +163,7 @@ test('matchWorkbenchChannelStatus tracks available, scheduled, mediaReady, and p
 
 test('workbench bridge extracts real distinct axes (music_piece, instrument, arena, rule, series=null) instead of hardcoded stubs', () => {
   const recipes = buildCatalog();
-  const sampleIndices = [0, 1, 2, 100, 130, 155, 190];
+  const sampleIndices = [0, 1, 2, 18, 36, 54, 78];
   const mapped = sampleIndices.map((idx) => {
     const spec = recipes[idx].spec(0);
     const scene = buildScene(spec);

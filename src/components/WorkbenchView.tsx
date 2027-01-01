@@ -780,7 +780,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         <div className="min-w-0 space-y-1">
           <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-slate-900">
             <span aria-hidden="true">🎬</span>
-            <span>Shorts 爆款创意视频工坊（26 种音画引擎）</span>
+            <span>Shorts 爆款创意视频工坊（27 种音画引擎）</span>
           </h2>
           <p className="text-xs text-slate-600">
             共 <span className="font-mono font-semibold text-slate-900">{specs.length}</span> 条音画创意（支持 9:16 竖屏与 16:9 横版双布局 · MP4）· 成片统一存入{' '}

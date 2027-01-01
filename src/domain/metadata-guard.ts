@@ -1053,6 +1053,18 @@ function buildTitleAndHookPool(input: DiversifyMetadataInput, subj: ExtractedSub
         pattern: 'question',
         body: `Zero π constants typed in — conservation laws alone count ${cols} hits.`,
       },
+      {
+        title: `Galperin’s Elastic Proof: ${cols} Bounces From One ${mass} Push`,
+        hook: `${mass} block proof`,
+        pattern: 'statement',
+        body: `Watch pure energy and momentum conservation land on exactly ${cols} collisions.`,
+      },
+      {
+        title: `Count Every Clack Until It Stops (${cols} Hits Hide π)`,
+        hook: `Wait for hit #${cols}`,
+        pattern: 'challenge',
+        body: `Each impact locks the system onto a phase-space circle producing ${cols} total bounces.`,
+      },
     ];
   }
 

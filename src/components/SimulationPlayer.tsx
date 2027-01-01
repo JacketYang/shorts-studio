@@ -144,7 +144,12 @@ export const SimulationPlayer: React.FC<SimulationPlayerProps> = ({
       const key = `${wbBundle.wbSpec.id}:${wbBundle.wbSpec.seed}:${wbBundle.wbSpec.theme}:${JSON.stringify(wbBundle.wbSpec.params ?? {})}:${wbBundle.scene.duration.toFixed(3)}`;
       let buf = wbAudioBufRef.current?.sceneKey === key ? wbAudioBufRef.current.buffer : null;
       if (!buf) {
-        buf = makeAudioBuffer(wbBundle.scene.audio, wbBundle.scene.duration, wbBundle.scene.echo ?? true);
+        buf = makeAudioBuffer(
+          wbBundle.scene.audio,
+          wbBundle.scene.duration,
+          wbBundle.scene.echo ?? true,
+          wbBundle.scene.seamlessLoop ? 0.01 : 0.25
+        );
         wbAudioBufRef.current = { sceneKey: key, buffer: buf };
       }
       const src = ctx.createBufferSource();
